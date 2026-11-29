@@ -5,6 +5,15 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.3] - 2026-11-29 05:19
+
+### Added
+- **Binary cache for the development shell**: `nix develop` downloads what the CI already built from https://cache.froment.software.
+
+### Changed
+- **The programs' latest versions**: atelier now carries Papier 0.43.2, Classeur 0.52.2, Inspecteur 0.30.1, Feuille 0.19.2, Plume 0.4.1, Galerie 0.3.2, Ardoise 0.3.0, Tower 0.93.1.
+- **Tower's label**: Tower is now listed as a coding agent client, since it drives several agents and not only opencode.
+
 ## [0.12.2] - 2026-11-28 15:53
 
 ### Changed
@@ -251,6 +260,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.12.3]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.3
 [0.12.2]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.2
 [0.12.1]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.1
 [0.12.0]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.0
