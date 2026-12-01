@@ -111,10 +111,8 @@ title_bar :: proc(app: ^App, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.6))})
 	if ui.title_bar("###titlebar") {
 		ui.space(ui.SPACE_3)
-		if app.logo_size != {} {
-			image(app.logo, app.logo_size, math.round(em * 1.6), "###logo")
-			ui.space(ui.ICON_GAP)
-		}
+		ui.logo("###logo", math.round(em * 1.6))
+		ui.space(ui.ICON_GAP)
 		ui.next({width = ui.text_size(), height = ui.pct(1), text_pad = 0, font_size = math.round(em * 1.1)})
 		ui.label(APP_TITLE + "###name")
 		// (the middle, centred in what the name and the buttons leave: a share that asks for no width (.Fits_Width), so
@@ -252,10 +250,8 @@ welcome_view :: proc(app: ^App, em: f32) {
 	// atelier's mark, its name and who makes it
 	line_next()
 	if ui.row(.Center, id = "###head") {
-		if app.logo_size != {} {
-			image(app.logo, app.logo_size, math.round(em * 3), "###logo")
-			ui.space(ui.SPACE_4)
-		}
+		ui.logo("###logo", math.round(em * 3))
+		ui.space(ui.SPACE_4)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column(id = "###words") {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), font_size = math.round(em * 1.45), text_pad = 0})

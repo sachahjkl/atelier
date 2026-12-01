@@ -34,7 +34,6 @@ about_build :: proc(app: ^App) {
 		version      = APP_VERSION,
 		licence      = "MIT",
 		copyright    = "© 2026 Froment Software",
-		logo         = app.logo,
 		on_whats_new = proc(user: rawptr) { open_whats_new((^App)(user)) },
 		website_url  = "https://atelier.froment.software/",
 		releases_url = "https://atelier.froment.software/changelog/",

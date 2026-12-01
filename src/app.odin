@@ -183,6 +183,8 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	h.before_input = proc(h: ^host.Host) { app := (^App)(h.user); devtools.service(app.devtools, &h.state, &app.shared.r) }
 	// (the window where it was, at its size: the toolkit's window.placement; Wayland places it itself)
 	if !app.demo { prefs_page.placement_restore(&app.placement, &app.prefs, h.win) }
+	// (the title bar, the welcome and About draw the toolkit's logo: decoded once, on a chore)
+	ui.set_logo(&h.state, {ICON_PNGS[1].png, ICON_PNGS[2].png, ICON_PNGS[3].png})
 	if logo, ok := setup.logo_make(&app.shared.r, LOGO_PNG); ok {
 		app.logo, app.logo_size = logo.texture, logo.size
 		app.install.logo = logo
