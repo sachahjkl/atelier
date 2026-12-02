@@ -30,15 +30,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: Mic92/niks3-action@v1
-        with:
-          server-url: https://cache.froment.software
-
-      - uses: actions/cache@v4
-        with:
-          path: ext/gui_toolkit/build/text
-          key: text-linux-nix-${{ hashFiles('ext/gui_toolkit/native/text/**', 'flake.lock') }}
+      - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
       # (the shell's dbus reads its session bus's configuration where NixOS keeps it, /etc/dbus-1, which this runner does not
       # have: a session bus of its own for sway's dbus-run-session)
@@ -105,6 +97,16 @@ jobs:
 
       - uses: ./ext/gui_toolkit/.github/actions/setup-odin
 
+      - name: Restore D3D12 runtime cache
+        id: cache-d3d12
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ext/gui_toolkit/build/D3D12
+            ext/gui_toolkit/build/d3d10warp.dll
+            ext/gui_toolkit/build/LICENSE-WARP.txt
+          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
+
       - name: ateliertool check, package
         shell: pwsh
         run: |
@@ -119,6 +121,17 @@ jobs:
           $exe = (Get-ChildItem build/dist/atelier-*-windows-x64.exe).FullName
           & $exe list | Out-Host
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Save D3D12 runtime cache
+        if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ext/gui_toolkit/build/D3D12
+            ext/gui_toolkit/build/d3d10warp.dll
+            ext/gui_toolkit/build/LICENSE-WARP.txt
+          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
 
       - uses: actions/upload-artifact@v4
         if: always()

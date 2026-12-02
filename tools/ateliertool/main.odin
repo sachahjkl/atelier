@@ -3,7 +3,7 @@
 //   odin run tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -- <command>
 //   (build.sh and build.bat are its shortcuts)
 //
-// What it needs is on the path: git, odin, cargo (the toolkit's text library), curl and gh (the programs' releases).
+// What it needs is on the path: git, odin, curl and gh (the programs' releases).
 // GT=<folder>: another checkout of gui_toolkit (its root, not its src).
 package ateliertool
 

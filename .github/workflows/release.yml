@@ -1,12 +1,12 @@
 name: Release
 
-# A version tag vX.Y.Z (ateliertool ship makes it) builds atelier and publishes it: on Linux and on Windows, the release
-# build with that system's bundle after it (the programs' latest releases, each checked against its SHA-256), its
-# SHA-256, its manifest, and the update manifest of that whole file (update-<platform>.json and .sig, signed by the
-# secret UPDATE_SIGNING_KEY: what installed copies update themselves from), on a GitHub release whose notes are the
-# changelog's section of that version followed by the
-# versions carried. The Linux job makes the release; the Windows job adds its files. The tag must be APP_VERSION's
-# (ateliertool package checks). refresh.yml calls it with the tag it shipped; by hand, it builds without publishing.
+# A version tag vX.Y.Z (ateliertool ship makes it) builds atelier on Linux and Windows in parallel and publishes it:
+# on Linux and on Windows, the release build with that system's bundle after it (the programs' latest releases, each
+# checked against its SHA-256), its SHA-256, its manifest, and the update manifest of that whole file
+# (update-<platform>.json and .sig, signed by the secret UPDATE_SIGNING_KEY: what installed copies update themselves
+# from), on a GitHub release whose notes are the changelog's section of that version followed by the versions carried.
+# The tag must be APP_VERSION's (ateliertool package checks). refresh.yml calls it with the tag it shipped; by hand,
+# it builds without publishing.
 on:
   push:
     tags: ['v*']
@@ -30,18 +30,18 @@ env:
 
 jobs:
   # Linux: built in Debian 12 (glibc 2.36): atelier starts on Debian 12, Ubuntu 22.04 and later.
+  # tk build_native auto-fetches gui_toolkit's prebuilt glibc 2.36 gt-native-linux-x64.tar.gz (no Rust/Cargo install).
   release:
+    name: Linux x64
     runs-on: ubuntu-24.04
     container: debian:bookworm
     timeout-minutes: 40
     steps:
-      - name: git, curl, the GitHub CLI, Rust
+      - name: git, curl, the GitHub CLI
         run: |
           apt-get update -qq
-          apt-get install -y -qq git ca-certificates curl jq gh binutils xz-utils unzip >/dev/null
+          apt-get install -y -qq git ca-certificates curl jq gh binutils xz-utils >/dev/null
           git config --global --add safe.directory '*'
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
         with:
@@ -52,6 +52,7 @@ jobs:
 
       - name: Build and test
         run: |
+          mkdir -p build
           odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -vet
           build/ateliertool check
 
@@ -60,32 +61,31 @@ jobs:
       - name: Package
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: build/ateliertool package $TAG
-
-      - uses: actions/upload-artifact@v4
-        if: env.TAG == ''
-        with:
-          name: atelier-linux-x64-try
-          path: build/dist/*
-
-      - name: Publish
-        if: env.TAG != ''
         run: |
-          build/ateliertool notes "$TAG" > build/notes.md
-          {
-            echo
-            echo "### What this release carries"
-            echo
-            jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
-          } >> build/notes.md
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/dist/* --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" build/dist/* --title "atelier ${TAG#v}" --notes-file build/notes.md --repo "$GITHUB_REPOSITORY"
+          build/ateliertool package $TAG
+          if [ -n "$TAG" ]; then
+            build/ateliertool notes "$TAG" > build/notes.md
+            {
+              echo
+              echo "### What this release carries"
+              echo
+              jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
+            } >> build/notes.md
           fi
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TAG != '' && 'atelier-linux-x64' || 'atelier-linux-x64-try' }}
+          path: build/dist/*
+
+      - uses: actions/upload-artifact@v4
+        if: env.TAG != ''
+        with:
+          name: release-notes
+          path: build/notes.md
+
   windows:
-    needs: release
+    name: Windows x64
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
     runs-on: windows-2025
     timeout-minutes: 30
@@ -96,6 +96,16 @@ jobs:
           submodules: recursive
 
       - uses: ./ext/gui_toolkit/.github/actions/setup-odin
+
+      - name: Restore D3D12 runtime cache
+        id: cache-d3d12
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ext/gui_toolkit/build/D3D12
+            ext/gui_toolkit/build/d3d10warp.dll
+            ext/gui_toolkit/build/LICENSE-WARP.txt
+          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
 
       - name: Build, test, package
         shell: pwsh
@@ -110,6 +120,48 @@ jobs:
           build/ateliertool.exe package $env:TAG
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Save D3D12 runtime cache
+        if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ext/gui_toolkit/build/D3D12
+            ext/gui_toolkit/build/d3d10warp.dll
+            ext/gui_toolkit/build/LICENSE-WARP.txt
+          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atelier-windows-x64
+          path: build/dist/*
+
+  publish:
+    name: Publish
+    needs: [release, windows]
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: atelier-linux-x64
+          path: dist/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: atelier-windows-x64
+          path: dist/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist/notes
+
       - name: Publish
-        shell: pwsh
-        run: gh release upload $env:TAG (Get-ChildItem build/dist/*).FullName --clobber --repo $env:GITHUB_REPOSITORY
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/linux/* dist/windows/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/linux/* dist/windows/* --title "atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
+          fi

@@ -2,8 +2,8 @@
 
 ## The tools
 
-- Linux: `nix develop` gives Odin (pinned), Rust (the toolkit's text library), sway (the pictures), `gh` and `curl`.
-- Windows: Odin `dev-2026-11a`, Visual Studio's C++ tools, Rust, `gh` and `curl` on the PATH.
+- Linux: `nix develop` gives Odin (pinned), prebuilt `gt_native`, sway (the pictures), `gh`, `curl`, and `libwebp`.
+- Windows: Odin `dev-2026-11a`, Visual Studio's C++ tools, `gh` and `curl` on the PATH (`tk build_native` fetches the prebuilt native library; Rust is needed only to rebuild it locally with `GT_NATIVE_BUILD_LOCAL=1`).
 
 Every step is a command of `tools/ateliertool`:
 
