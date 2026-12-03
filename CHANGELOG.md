@@ -5,6 +5,11 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.9] - 2026-12-03 05:27
+
+### Changed
+- **The programs' latest versions**: atelier now carries Classeur 0.56.0, Cliche 0.34.0, Feuille 0.22.0, Plume 0.6.0, Galerie 0.3.5.
+
 ## [0.12.8] - 2026-12-02 23:17
 
 ### Changed
@@ -285,6 +290,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.12.9]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.9
 [0.12.8]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.8
 [0.12.7]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.7
 [0.12.6]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.6
