@@ -285,7 +285,7 @@ atelier_trigger_feed_check :: proc(app: ^Atelier_App) {
 	}
 	if app.shared.pool == nil do return
 	t := catalog_submit_feed_fetch(app.shared.pool, &app.catalog, &app.feed_job)
-	if t.ok {
+	if tasks.ticket_ok(t) {
 		ui.toast_push(&app.toasts, "Checking release feed...", .Info, 2.5)
 	} else {
 		ui.toast_push(&app.toasts, "Could not start feed refresh", .Danger, 3.0)
@@ -296,7 +296,7 @@ atelier_trigger_install :: proc(app: ^Atelier_App, app_index: int) {
 	if app == nil || app.shared.pool == nil do return
 	if app_index < 0 || app_index >= app.catalog.count do return
 	t := catalog_submit_install(app.shared.pool, &app.catalog, app_index, &app.app_jobs[app_index])
-	if t.ok {
+	if tasks.ticket_ok(t) {
 		msg_buf: [96]u8
 		a := memory.arena_make(msg_buf[:])
 		args := [1]format.Value{format.value(app_name(&app.catalog.apps[app_index]))}
@@ -310,7 +310,7 @@ atelier_trigger_remove :: proc(app: ^Atelier_App, app_index: int) {
 	if app == nil || app.shared.pool == nil do return
 	if app_index < 0 || app_index >= app.catalog.count do return
 	t := catalog_submit_remove(app.shared.pool, &app.catalog, app_index, &app.app_jobs[app_index])
-	if t.ok {
+	if tasks.ticket_ok(t) {
 		msg_buf: [96]u8
 		a := memory.arena_make(msg_buf[:])
 		args := [1]format.Value{format.value(app_name(&app.catalog.apps[app_index]))}
@@ -326,7 +326,7 @@ atelier_trigger_update_all :: proc(app: ^Atelier_App) {
 	for index in 0 ..< app.catalog.count {
 		if app.catalog.apps[index].status == .Update_Available {
 			t := catalog_submit_install(app.shared.pool, &app.catalog, index, &app.app_jobs[index])
-			if t.ok do started += 1
+			if tasks.ticket_ok(t) do started += 1
 		}
 	}
 	if started > 0 {
@@ -369,7 +369,7 @@ atelier_poll_tasks :: proc(app: ^Atelier_App, state: ^ui.State) -> int {
 
 		if res.channel == CHANNEL_FEED {
 			job := (^Feed_Fetch_Job)(res.value_ptr)
-			if job != nil && res.ok && job.ok && job.body_len > 0 {
+			if job != nil && res.status == .Ok && job.ok && job.body_len > 0 {
 				json_text := transmute(string)(job.body_slab[:job.body_len])
 				parsed, ok := catalog_parse_manifest_json(&app.catalog, json_text)
 				if ok {
@@ -397,7 +397,7 @@ atelier_poll_tasks :: proc(app: ^Atelier_App, state: ^ui.State) -> int {
 				ui.toast_push(&app.toasts, err_txt, .Danger, 4.0)
 			}
 		} else if res.channel == CHANNEL_CONFIG_SAVE {
-			if !res.ok {
+			if res.status != .Ok {
 				ui.toast_push(&app.toasts, "Failed to save preferences", .Danger, 3.5)
 			}
 		} else if res.channel >= CHANNEL_APP_BASE {
@@ -405,7 +405,7 @@ atelier_poll_tasks :: proc(app: ^Atelier_App, state: ^ui.State) -> int {
 			if job != nil && job.app_index >= 0 && job.app_index < app.catalog.count {
 				entry := &app.catalog.apps[job.app_index]
 				if job.action == .Remove {
-					if res.ok && job.ok {
+					if res.status == .Ok && job.ok {
 						app_set_installed_version(entry, "")
 						entry.status = .Not_Installed
 						entry.progress = 0.0
@@ -427,7 +427,7 @@ atelier_poll_tasks :: proc(app: ^Atelier_App, state: ^ui.State) -> int {
 						ui.toast_push(&app.toasts, err_txt, .Danger, 4.0)
 					}
 				} else {
-					if res.ok && job.ok {
+					if res.status == .Ok && job.ok {
 						ver := transmute(string)(job.target_ver_buf[:job.target_ver_len])
 						app_set_installed_version(entry, ver)
 						entry.status = .Up_To_Date

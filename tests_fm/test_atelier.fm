@@ -447,7 +447,7 @@ test_live_http_install_all_archives_and_sha256 :: proc() -> int {
 
 	// 4. Fetch feed asynchronously on worker thread (bounded wait, never fixed delay).
 	ft := atelier.catalog_submit_feed_fetch(app.shared.pool, &app.catalog, &app.feed_job)
-	if !ft.ok do return 27
+	if ft.status != .Ok do return 27
 
 	feed_done := false
 	for _ in 0 ..< 500 {
@@ -463,7 +463,7 @@ test_live_http_install_all_archives_and_sha256 :: proc() -> int {
 	// 5. Submit all 4 installs concurrently on `gt:tasks` workers!
 	for i in 0 ..< 4 {
 		t := atelier.catalog_submit_install(app.shared.pool, &app.catalog, i, &app.app_jobs[i])
-		if !t.ok do return 29
+		if t.status != .Ok do return 29
 	}
 
 	all_done := false
@@ -527,7 +527,7 @@ test_live_http_install_all_archives_and_sha256 :: proc() -> int {
 
 	// 6. Test uninstall (`Remove`) of `papier` on worker thread.
 	rt := atelier.catalog_submit_remove(app.shared.pool, &app.catalog, idx_p, &app.app_jobs[idx_p])
-	if !rt.ok do return 48
+	if rt.status != .Ok do return 48
 	rem_done := false
 	for _ in 0 ..< 500 {
 		_ = atelier.atelier_poll_tasks(app, nil)

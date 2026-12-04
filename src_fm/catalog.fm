@@ -37,9 +37,9 @@ PATH_CAPACITY     :: 320
 ERROR_CAPACITY    :: 192
 
 // Dedicated `gt:tasks` channels so concurrent app installs never cancel each other.
-CHANNEL_FEED        :: u32(0)
-CHANNEL_CONFIG_SAVE :: u32(1)
-CHANNEL_APP_BASE    :: u32(2)
+CHANNEL_FEED        :: tasks.Channel(0)
+CHANNEL_CONFIG_SAVE :: tasks.Channel(1)
+CHANNEL_APP_BASE    :: tasks.Channel(2)
 
 // Maximum archive and feed payload sizes accepted over HTTP.
 MAX_FEED_BYTES    :: 256 * 1024
@@ -1266,7 +1266,7 @@ feed_fetch_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 	push_context ctx {
 		job := (^Feed_Fetch_Job)(user_data)
 		if job == nil || job.feed_url_len <= 0 || len(job.body_slab) == 0 {
-			res.ok = false
+			res.status = .Failed
 			return
 		}
 		url := transmute(string)(job.feed_url_buf[:job.feed_url_len])
@@ -1287,7 +1287,7 @@ feed_fetch_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 		} else {
 			job.error_len = 0
 		}
-		res.ok = ok
+		res.status = .Ok if ok else .Failed
 		res.value_int = i64(body_len)
 		res.value_ptr = user_data
 	}
@@ -1299,15 +1299,15 @@ catalog_submit_feed_fetch :: proc(
 	catalog: ^Catalog,
 	job:     ^Feed_Fetch_Job,
 ) -> tasks.Task_Ticket {
-	if pool == nil || catalog == nil || job == nil do return tasks.Task_Ticket{ok = false}
+	if pool == nil || catalog == nil || job == nil do return tasks.Task_Ticket{channel = CHANNEL_FEED, status = .Failed}
 	url := catalog_feed_url(catalog)
-	if len(url) == 0 do return tasks.Task_Ticket{ok = false}
+	if len(url) == 0 do return tasks.Task_Ticket{channel = CHANNEL_FEED, status = .Failed}
 
 	// Cancel any in-flight feed fetch safely before reusing `job.body_slab`.
 	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_FEED)
 	if len(job.body_slab) == 0 {
 		slab, alloc_ok := os.memory_allocate(MAX_FEED_BYTES)
-		if !alloc_ok do return tasks.Task_Ticket{ok = false}
+		if !alloc_ok do return tasks.Task_Ticket{channel = CHANNEL_FEED, status = .Failed}
 		job.body_slab = slab
 	}
 	job.feed_url_len = copy_fixed(job.feed_url_buf[:], url)
@@ -1327,7 +1327,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 	push_context ctx {
 		job := (^App_Action_Job)(user_data)
 		if job == nil {
-			res.ok = false
+			res.status = .Failed
 			return
 		}
 		job.ok = false
@@ -1339,20 +1339,20 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 			id := transmute(string)(job.id_buf[:job.id_len])
 			if len(id) == 0 || !archive_entry_path_safe(id) || len(target_dir) == 0 {
 				job.error_len = copy_fixed(job.error_buf[:], "Refused unsafe uninstall path")
-				res.ok = false
+				res.status = .Failed
 				res.value_ptr = user_data
 				return
 			}
 			if os.path_exists(target_dir) {
 				if !os.remove_tree(target_dir) {
 					job.error_len = copy_fixed(job.error_buf[:], "Failed to remove install directory")
-					res.ok = false
+					res.status = .Failed
 					res.value_ptr = user_data
 					return
 				}
 			}
 			job.ok = true
-			res.ok = true
+			res.status = .Ok
 			res.value_ptr = user_data
 			return
 		}
@@ -1367,7 +1367,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 		dl_slab, alloc_ok := os.memory_allocate(MAX_ARCHIVE_BYTES)
 		if !alloc_ok {
 			job.error_len = copy_fixed(job.error_buf[:], "Out of memory allocating download buffer")
-			res.ok = false
+			res.status = .Failed
 			res.value_ptr = user_data
 			return
 		}
@@ -1384,7 +1384,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 			} else {
 				job.error_len = copy_fixed(job.error_buf[:], "Download failed: unable to reach release URL")
 			}
-			res.ok = false
+			res.status = .Failed
 			res.value_ptr = user_data
 			return
 		}
@@ -1394,7 +1394,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 		archive_slice := dl_slab[:archive_len]
 		if !sha256_verify(archive_slice, expected_sha) {
 			job.error_len = copy_fixed(job.error_buf[:], "SHA-256 verification failed: archive rejected")
-			res.ok = false
+			res.status = .Failed
 			res.value_ptr = user_data
 			return
 		}
@@ -1412,7 +1412,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 			case .Unsafe_Path:      job.error_len = copy_fixed(job.error_buf[:], "Archive rejected: unsafe path traversal entry")
 			case .Io_Error:         job.error_len = copy_fixed(job.error_buf[:], "Filesystem write error during atomic install")
 			}
-			res.ok = false
+			res.status = .Failed
 			res.value_ptr = user_data
 			return
 		}
@@ -1420,7 +1420,7 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 		if job.live_progress_milli != nil do job.live_progress_milli.store(1000, .Release)
 		job.files_written = files_written
 		job.ok = true
-		res.ok = true
+		res.status = .Ok
 		res.value_int = i64(files_written)
 		res.value_ptr = user_data
 	}
@@ -1434,14 +1434,14 @@ catalog_submit_install :: proc(
 	job:       ^App_Action_Job,
 ) -> tasks.Task_Ticket {
 	if pool == nil || catalog == nil || job == nil || app_index < 0 || app_index >= catalog.count {
-		return tasks.Task_Ticket{ok = false}
+		return tasks.Task_Ticket{status = .Failed}
 	}
 	entry := &catalog.apps[app_index]
 	if entry.status == .Downloading || entry.status == .Installing {
-		return tasks.Task_Ticket{ok = false}
+		return tasks.Task_Ticket{status = .Failed}
 	}
 	catalog_refresh_entry_install_path(catalog, entry)
-	ch := CHANNEL_APP_BASE + u32(app_index)
+	ch := tasks.Channel(u32(CHANNEL_APP_BASE) + u32(app_index))
 
 	job^ = App_Action_Job{
 		app_index           = app_index,
@@ -1472,14 +1472,14 @@ catalog_submit_remove :: proc(
 	job:       ^App_Action_Job,
 ) -> tasks.Task_Ticket {
 	if pool == nil || catalog == nil || job == nil || app_index < 0 || app_index >= catalog.count {
-		return tasks.Task_Ticket{ok = false}
+		return tasks.Task_Ticket{status = .Failed}
 	}
 	entry := &catalog.apps[app_index]
 	if entry.status == .Downloading || entry.status == .Installing {
-		return tasks.Task_Ticket{ok = false}
+		return tasks.Task_Ticket{status = .Failed}
 	}
 	catalog_refresh_entry_install_path(catalog, entry)
-	ch := CHANNEL_APP_BASE + u32(app_index)
+	ch := tasks.Channel(u32(CHANNEL_APP_BASE) + u32(app_index))
 
 	job^ = App_Action_Job{
 		app_index           = app_index,
@@ -1506,6 +1506,6 @@ catalog_cancel_and_wait_all :: proc(pool: ^tasks.Task_Pool, app_count: int) {
 	limit := app_count
 	if limit > MAX_APPS do limit = MAX_APPS
 	for index in 0 ..< limit {
-		_ = tasks.pool_cancel_and_wait(pool, CHANNEL_APP_BASE + u32(index))
+		_ = tasks.pool_cancel_and_wait(pool, tasks.Channel(u32(CHANNEL_APP_BASE) + u32(index)))
 	}
 }
