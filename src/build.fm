@@ -1,9 +1,9 @@
 #+build ignore
 module build
 
-// Builds the standalone pure-Formula `atelier_fm` executable into `--out`:
-// static Linux x86-64 ELF64 (`atelier_fm`) by default, or native Windows
-// x86-64 PE32+ (`atelier_fm.exe`) when targeting Windows (`--target windows`).
+// Builds the standalone pure-Formula `atelier` executable into `--out`:
+// static Linux x86-64 ELF64 (`atelier`) by default, or native Windows
+// x86-64 PE32+ (`atelier.exe`) when targeting Windows (`--target windows`).
 
 import "base:compiler"
 import "base:target"
@@ -48,8 +48,8 @@ build :: proc() {
 			{library_name = "shell32.dll", procedures = sh32[:]},
 			{library_name = "advapi32.dll", procedures = adv32[:]},
 		}
-		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "atelier_fm.exe"))
+		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "atelier.exe"))
 	} else {
-		assert(elf.write(workspace, "main", "atelier_fm"))
+		assert(elf.write(workspace, "main", "atelier"))
 	}
 }

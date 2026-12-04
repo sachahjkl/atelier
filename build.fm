@@ -1,8 +1,8 @@
 module build
 
-// Builds the standalone pure-Formula `atelier_fm` executable into `--out`:
-// static Linux x86-64 ELF64 (`atelier_fm`) by default, or native Windows
-// x86-64 PE32+ (`atelier_fm.exe`) when targeting Windows.
+// Builds the standalone pure-Formula `atelier` executable into `--out`:
+// static Linux x86-64 ELF64 (`atelier`) by default, or native Windows
+// x86-64 PE32+ (`atelier.exe`) when targeting Windows (`--target windows`).
 
 import "base:compiler"
 import "base:target"
@@ -13,22 +13,42 @@ import "formula:windows"
 
 #run build()
 
+@(private)
+build_kernel32_names :: proc() -> [len(windows.KERNEL32_PROCEDURES) + 5]string {
+	out: [len(windows.KERNEL32_PROCEDURES) + 5]string
+	base := windows.KERNEL32_PROCEDURES
+	for i in 0 ..< len(base) {
+		out[i] = base[i]
+	}
+	n := len(base)
+	out[n + 0] = "CreateMutexW"
+	out[n + 1] = "CreateNamedPipeW"
+	out[n + 2] = "ConnectNamedPipe"
+	out[n + 3] = "DisconnectNamedPipe"
+	out[n + 4] = "WaitNamedPipeW"
+	return out
+}
+
 build :: proc() {
 	workspace := compiler.workspace_create()
-	assert(compiler.workspace_compile(workspace, "src_fm"))
+	assert(compiler.workspace_compile(workspace, "src"))
 	when target.OS == .Windows || compiler.HOST_OS == .Windows {
-		k32 := windows.KERNEL32_PROCEDURES
+		k32 := build_kernel32_names()
 		u32 := windows.USER32_PROCEDURES
 		g32 := windows.GDI32_PROCEDURES
 		ws2 := socket.WS2_32_PROCEDURES
-		imports := [4]pe.Import_Library{
+		sh32 := [2]string{"ShellExecuteW", "SHFileOperationW"}
+		adv32 := [1]string{"RegGetValueW"}
+		imports := [6]pe.Import_Library{
 			{library_name = "kernel32.dll", procedures = k32[:]},
 			{library_name = "user32.dll", procedures = u32[:]},
 			{library_name = "gdi32.dll", procedures = g32[:]},
 			{library_name = "ws2_32.dll", procedures = ws2[:]},
+			{library_name = "shell32.dll", procedures = sh32[:]},
+			{library_name = "advapi32.dll", procedures = adv32[:]},
 		}
-		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "atelier_fm.exe"))
+		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "atelier.exe"))
 	} else {
-		assert(elf.write(workspace, "main", "atelier_fm"))
+		assert(elf.write(workspace, "main", "atelier"))
 	}
 }

@@ -163,7 +163,7 @@ run_headless_smoke_test :: proc() -> int {
 	out_buf: [256]u8
 	oa := memory.arena_make(out_buf[:])
 	fargs := [3]format.Value{format.value(app.filtered_count), format.value(sum1), format.value(sum_wiz)}
-	if line, ok := format.format_arena(&oa, "atelier_fm --headless-test: PASS ({0} apps, dashboard=0x{1:016x}, wizard=0x{2:016x})\n", fargs[:]); ok {
+	if line, ok := format.format_arena(&oa, "atelier --headless-test: PASS ({0} apps, dashboard=0x{1:016x}, wizard=0x{2:016x})\n", fargs[:]); ok {
 		_ = os.write_standard_output(line)
 	}
 	return 0
@@ -247,10 +247,14 @@ cli_own_command :: proc(cmd: string, running_exe: string, install_dir: string, a
 		msg_buf: [256]u8
 		ok, n := own_install_to(running_exe, install_dir, apps_dir, msg_buf[:])
 		if ok {
-			_ = os.write_standard_output("atelier: installed to " + transmute(string)(msg_buf[:n]) + "\n")
+			_ = os.write_standard_output("atelier: installed to ")
+			_ = os.write_standard_output(transmute(string)(msg_buf[:n]))
+			_ = os.write_standard_output("\n")
 			return 0
 		}
-		_ = os.write_standard_error("atelier: install failed: " + transmute(string)(msg_buf[:n]) + "\n")
+		_ = os.write_standard_error("atelier: install failed: ")
+		_ = os.write_standard_error(transmute(string)(msg_buf[:n]))
+		_ = os.write_standard_error("\n")
 		return 1
 	}
 	if cmd == "--uninstall" {
@@ -260,7 +264,9 @@ cli_own_command :: proc(cmd: string, running_exe: string, install_dir: string, a
 			_ = os.write_standard_output("atelier: uninstalled\n")
 			return 0
 		}
-		_ = os.write_standard_error("atelier: uninstall failed: " + transmute(string)(msg_buf[:n]) + "\n")
+		_ = os.write_standard_error("atelier: uninstall failed: ")
+		_ = os.write_standard_error(transmute(string)(msg_buf[:n]))
+		_ = os.write_standard_error("\n")
 		return 1
 	}
 	if cmd == "--quit" {
@@ -282,7 +288,9 @@ cli_bundle_action :: proc(bundle_path: string, is_uninstall: bool, slugs: []stri
 	b := Bundle{}
 	defer bundle_destroy(&b)
 	if bundle_open(&b, bundle_path) != .None {
-		_ = os.write_standard_error("atelier: cannot open bundle: " + bundle_path + "\n")
+		_ = os.write_standard_error("atelier: cannot open bundle: ")
+		_ = os.write_standard_error(bundle_path)
+		_ = os.write_standard_error("\n")
 		return 1
 	}
 
@@ -319,7 +327,9 @@ cli_bundle_action :: proc(bundle_path: string, is_uninstall: bool, slugs: []stri
 			}
 		}
 		if found < 0 {
-			_ = os.write_standard_error("atelier: no program " + s + " in this bundle\n")
+			_ = os.write_standard_error("atelier: no program ")
+			_ = os.write_standard_error(s)
+			_ = os.write_standard_error(" in this bundle\n")
 			return 2
 		}
 		if sel_count < MAX_APPS {
@@ -341,23 +351,31 @@ cli_bundle_action :: proc(bundle_path: string, is_uninstall: bool, slugs: []stri
 		p := b.programs[selected[si]]
 		plen, why := bundle_take_out(&b, p, scratch_root, out_path_buf[:])
 		if len(why) > 0 {
-			_ = os.write_standard_error(p.slug + ": " + why + "\n")
+			_ = os.write_standard_error(p.slug)
+			_ = os.write_standard_error(": ")
+			_ = os.write_standard_error(why)
+			_ = os.write_standard_error("\n")
 			failed += 1
 			continue
 		}
 		exe_file := transmute(string)(out_path_buf[:plen])
 		st := open_read_file(exe_file, p.version)
 		if !is_uninstall && (st.state == .Current || st.state == .Newer) {
-			_ = os.write_standard_output(p.slug + " " + p.version + ": left as it is\n")
+			_ = os.write_standard_output(p.slug)
+			_ = os.write_standard_output(" ")
+			_ = os.write_standard_output(p.version)
+			_ = os.write_standard_output(": left as it is\n")
 			continue
 		}
 		if is_uninstall && ((.By_Nix in st.flags) || !state_uninstallable(st.state)) {
-			_ = os.write_standard_output(p.slug + ": left as it is\n")
+			_ = os.write_standard_output(p.slug)
+			_ = os.write_standard_output(": left as it is\n")
 			continue
 		}
 		if .Running in st.flags {
 			if !close_running {
-				_ = os.write_standard_error(p.slug + ": program is running (pass --close)\n")
+				_ = os.write_standard_error(p.slug)
+				_ = os.write_standard_error(": program is running (pass --close)\n")
 				failed += 1
 				continue
 			}
@@ -372,10 +390,13 @@ cli_bundle_action :: proc(bundle_path: string, is_uninstall: bool, slugs: []stri
 			ok_op, _, _, _ = install_one_file(exe_file, out_text_buf[:])
 		}
 		if !ok_op {
-			_ = os.write_standard_error(p.slug + ": failed\n")
+			_ = os.write_standard_error(p.slug)
+			_ = os.write_standard_error(": failed\n")
 			failed += 1
 		} else {
-			_ = os.write_standard_output(p.slug + ": " + ("uninstalled\n" if is_uninstall else "installed\n"))
+			_ = os.write_standard_output(p.slug)
+			_ = os.write_standard_output(": ")
+			_ = os.write_standard_output("uninstalled\n" if is_uninstall else "installed\n")
 		}
 	}
 
@@ -469,7 +490,9 @@ main :: proc() -> int {
 			i += 1
 			s, fin, ok := step_of(args[i])
 			if !ok {
-				_ = os.write_standard_error("atelier: unknown step: " + args[i] + "\n")
+				_ = os.write_standard_error("atelier: unknown step: ")
+				_ = os.write_standard_error(args[i])
+				_ = os.write_standard_error("\n")
 				return 2
 			}
 			target_step = s
@@ -479,7 +502,9 @@ main :: proc() -> int {
 			i += 1
 			c, ok := demo_case_of(args[i])
 			if !ok {
-				_ = os.write_standard_error("atelier: unknown demo case: " + args[i] + "\n")
+				_ = os.write_standard_error("atelier: unknown demo case: ")
+				_ = os.write_standard_error(args[i])
+				_ = os.write_standard_error("\n")
 				return 2
 			}
 			demo_case = c
@@ -530,9 +555,13 @@ main :: proc() -> int {
 			_ = config.load_file(store_ptr, &io_arena, config_path)
 		}
 		if verb == "prefs" {
-			_ = os.write_standard_output("atelier.install_root = " + config.get_string(store_ptr, "atelier.install_root", install_dir) + "\n")
-			_ = os.write_standard_output("atelier.feed_url = " + config.get_string(store_ptr, "atelier.feed_url", "") + "\n")
-			_ = os.write_standard_output("general.language = " + config.get_string(store_ptr, "general.language", "en") + "\n")
+			_ = os.write_standard_output("atelier.install_root = ")
+			_ = os.write_standard_output(config.get_string(store_ptr, "atelier.install_root", install_dir))
+			_ = os.write_standard_output("\natelier.feed_url = ")
+			_ = os.write_standard_output(config.get_string(store_ptr, "atelier.feed_url", ""))
+			_ = os.write_standard_output("\ngeneral.language = ")
+			_ = os.write_standard_output(config.get_string(store_ptr, "general.language", "en"))
+			_ = os.write_standard_output("\n")
 			return 0
 		}
 		if len(verb_arg1) == 0 || len(verb_arg2) == 0 {
@@ -704,7 +733,7 @@ main :: proc() -> int {
 		}
 		if line, ok := format.format_arena(
 			&out_arena,
-			"atelier_fm: {0} headless frames (1024x640, {1} catalog apps)\n  layout+draw={2:.1f} us/frame, raster={3:.1f} us/frame, total={4:.1f} us/frame\n  checksum=0x{5:016x}\n",
+			"atelier: {0} headless frames (1024x640, {1} catalog apps)\n  layout+draw={2:.1f} us/frame, raster={3:.1f} us/frame, total={4:.1f} us/frame\n  checksum=0x{5:016x}\n",
 			fmt_args[:],
 		); ok {
 			_ = os.write_standard_output(line)

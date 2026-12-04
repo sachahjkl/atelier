@@ -1,4 +1,4 @@
-module ateliertool_fm
+module ateliertool
 
 // Pure-Formula project automation tool for Atelier: checks, builds, tests,
 // static site generation, changelog management, packaging, releases, and
@@ -20,10 +20,10 @@ DESCRIPTION  :: "Installer and updater for Froment Software apps"
 VERSION_MARK :: "{{version}}"
 
 when target.OS == .Windows {
-	PROGRAM       :: "build/atelier_fm.exe"
+	PROGRAM       :: "build/atelier.exe"
 	THIS_PLATFORM :: "windows-x64"
 } else {
-	PROGRAM       :: "build/atelier_fm"
+	PROGRAM       :: "build/atelier"
 	THIS_PLATFORM :: "linux-x64"
 }
 
@@ -98,11 +98,11 @@ atelier_project :: proc(arena: ^memory.Arena, root: string) -> toolbox.Project {
 		repository   = REPOSITORY,
 		root         = root,
 		changelog    = "CHANGELOG.md",
-		version_file = "src/main.odin",
-		version_line = "APP_VERSION :: ",
+		version_file = "src/types.fm",
+		version_line = "APP_VERSION    :: ",
 		program      = PROGRAM,
 		build_file   = "build.fm",
-		tests_dir    = "tests_fm",
+		tests_dir    = "tests",
 		site_dir     = "site",
 		site_meta    = atelier_site_meta(arena, root),
 		downloads    = atelier_downloads(arena),
@@ -197,6 +197,25 @@ cmd_site :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> toolbox.
 }
 
 @(private)
+cmd_version :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> toolbox.Exit {
+	p := (^toolbox.Project)(user)
+	v := toolbox.project_version(arena, p^)
+	if len(v) == 0 {
+		toolbox.write_stderr("ateliertool: cannot read APP_VERSION from src/types.fm\n")
+		return .Failed
+	}
+	if toolbox.has_flag(args, "short") {
+		toolbox.write_line_out(arena, v)
+		return .Done
+	}
+	fargs := [1]format.Value{format.value(v)}
+	if msg, ok := format.format_arena(arena, "atelier {}\n", fargs[:]); ok {
+		toolbox.write_stdout(msg)
+	}
+	return .Done
+}
+
+@(private)
 cmd_programs :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> toolbox.Exit {
 	_ = args
 	_ = user
@@ -212,7 +231,7 @@ cmd_programs :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> tool
 main :: proc() -> int {
 	slab, alloc_ok := os.memory_allocate(128 * 1024 * 1024)
 	if !alloc_ok {
-		toolbox.write_stderr("ateliertool_fm: cannot allocate working arena\n")
+		toolbox.write_stderr("ateliertool: cannot allocate working arena\n")
 		return 1
 	}
 	defer _ = os.memory_free(slab)
@@ -220,7 +239,7 @@ main :: proc() -> int {
 
 	raw_args, args_ok := os.command_line_arguments(&arena)
 	if !args_ok || len(raw_args) < 1 {
-		toolbox.write_stderr("ateliertool_fm: cannot read command line arguments\n")
+		toolbox.write_stderr("ateliertool: cannot read command line arguments\n")
 		return 2
 	}
 	joined := toolbox.args_joined(&arena, raw_args[1:])
@@ -228,7 +247,7 @@ main :: proc() -> int {
 	proj := atelier_project(&arena, root)
 
 	std := toolbox.standard_app_commands(&proj)
-	commands := [8]toolbox.Command{
+	commands := [9]toolbox.Command{
 		std[0],
 		std[1],
 		std[2],
@@ -236,9 +255,10 @@ main :: proc() -> int {
 		std[4],
 		std[5],
 		std[6],
+		{name = "version", usage = "[-short]: print Atelier version from src/types.fm", run_with = cmd_version, user = &proj},
 		{name = "programs", usage = "list the Froment Software suite programs carried by Atelier", run_with = cmd_programs, user = &proj},
 	}
 
-	exit_code := toolbox.dispatch(&arena, "ateliertool_fm", commands[:], joined)
+	exit_code := toolbox.dispatch(&arena, "ateliertool", commands[:], joined)
 	return int(exit_code)
 }

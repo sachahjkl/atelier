@@ -1,7 +1,7 @@
 module test_parity
 
-// Strictly headless parity test suite covering all Odin Atelier features wired
-// over `gui_toolkit/src_fm`:
+// Strictly headless parity test suite covering all Atelier features wired
+// over `gui_toolkit/src`:
 //   1. Wizard, install stage, row result, look, uninstall-ask state machines,
 //      `--status` parser, failure reason & NTSTATUS formatting, stepper states.
 //   2. Self-extracting `gt:archive` Zip bundle, manifest validation, extraction
@@ -14,7 +14,7 @@ module test_parity
 //      4 Atelier panels (list_json + set_value + press_act), `gt:devtools`,
 //      `gt:cdp` boxes, `gt:timefmt`, and Bundle Wizard demo rendering.
 
-import atelier "../src_fm"
+import atelier "../src"
 import "formula:crypto"
 import "formula:format"
 import "formula:memory"

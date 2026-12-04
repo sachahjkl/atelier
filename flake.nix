@@ -1,29 +1,39 @@
 {
   description = "Atelier: installer and updater for Froment Software apps";
 
-  # The binary cache that the CI fills: nix run and nix develop download what it already built.
+  # The binary cache that CI fills: nix run and nix develop download prebuilt derivations.
   nixConfig = {
     extra-substituters = ["https://cache.froment.software"];
     extra-trusted-public-keys = ["homelab-cache-1:ZaUHSv8slKsAKc9kd0AGI8p1HUjUumfho7ShgUVlnUg="];
   };
 
   inputs = {
-    # The toolkit, at the submodule's commit: reuse its prebuilt `odin` and `native` (libgt_native.a)
-    # derivations directly from https://cache.froment.software (0s Cargo).
-    gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/a35b7fe0a0df9eba2489127500ade45b36335122";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2605";
     git-hooks = {
       url = "https://flakehub.com/f/cachix/git-hooks.nix/0.1";
       inputs.nixpkgs.follows = "nixpkgs";
+    };
+    formula = {
+      url = "github:sachahjkl/formula/v0.4.3";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        git-hooks.follows = "git-hooks";
+      };
+    };
+    gui_toolkit = {
+      url = "github:sachahjkl/gui_toolkit/62444e4d0282c67ed25a474c3a01842e03b41a94";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        git-hooks.follows = "git-hooks";
+        formula.follows = "formula";
+      };
     };
   };
 
   outputs = {
     nixpkgs,
     git-hooks,
+    formula,
     gui_toolkit,
     ...
   }: let
@@ -31,8 +41,7 @@
     pkgs = nixpkgs.legacyPackages.${system};
     inherit (pkgs) lib;
 
-    inherit (gui_toolkit.packages.${system}) odin;
-    gtNative = gui_toolkit.packages.${system}.native;
+    formulaPkg = formula.packages.${system}.default;
 
     runtime = with pkgs; [
       vulkan-loader
@@ -45,8 +54,86 @@
       fontconfig
       freetype
       dbus
-      curl # gt:http opens libcurl at run time: the updates, and the live check's DevTools WebSocket
     ];
+
+    atelier = pkgs.stdenvNoCC.mkDerivation {
+      pname = "atelier";
+      version = "0.12.11";
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./build.fm
+          ./src
+          ./i18n
+          ./CHANGELOG.md
+          ./LICENSE
+        ];
+      };
+      nativeBuildInputs = [formulaPkg];
+      dontConfigure = true;
+      dontFixup = true;
+      buildPhase = ''
+        runHook preBuild
+        formula --release --collection gt=${gui_toolkit}/src --out "$TMPDIR/out" build build.fm
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 "$TMPDIR/out/atelier" "$out/bin/atelier"
+        runHook postInstall
+      '';
+    };
+
+    ateliertool = pkgs.stdenvNoCC.mkDerivation {
+      pname = "ateliertool";
+      version = "0.12.11";
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = ./tools/ateliertool;
+      };
+      nativeBuildInputs = [formulaPkg pkgs.makeWrapper];
+      dontConfigure = true;
+      dontFixup = true;
+      buildPhase = ''
+        runHook preBuild
+        formula --release --collection gt=${gui_toolkit}/src --out "$TMPDIR/out" build tools/ateliertool/build.fm
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 "$TMPDIR/out/ateliertool" "$out/bin/ateliertool"
+        wrapProgram "$out/bin/ateliertool" --set-default FORMULA_BIN "${formulaPkg}/bin/formula"
+        runHook postInstall
+      '';
+    };
+
+    formulaTests =
+      pkgs.runCommand "atelier-formula-tests" {
+        nativeBuildInputs = [formulaPkg];
+      } ''
+        export HOME="$TMPDIR"
+        cp -r ${
+          lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./build.fm
+              ./src
+              ./tests
+              ./i18n
+              ./CHANGELOG.md
+              ./LICENSE
+            ];
+          }
+        } "$TMPDIR/work"
+        chmod -R u+w "$TMPDIR/work"
+        cd "$TMPDIR/work"
+        formula --collection gt=${gui_toolkit}/src test tests/test_atelier.fm
+        formula --release --collection gt=${gui_toolkit}/src test tests/test_atelier.fm
+        formula --collection gt=${gui_toolkit}/src test tests/test_parity.fm
+        formula --release --collection gt=${gui_toolkit}/src test tests/test_parity.fm
+        ${atelier}/bin/atelier --headless-test
+        touch "$out"
+      '';
 
     preCommitCheck = git-hooks.lib.${system}.run {
       package = pkgs.prek;
@@ -58,22 +145,24 @@
       };
     };
   in {
-    # (no package of atelier: on Nix each program is installed from its own flake; atelier is the download for the others)
     packages.${system} = {
-      inherit odin;
-      gt-native = gtNative;
+      default = atelier;
+      inherit atelier ateliertool;
+      formula = formulaPkg;
     };
-    checks.${system}.pre-commit = preCommitCheck;
+    checks.${system} = {
+      pre-commit = preCommitCheck;
+      formula_tests = formulaTests;
+    };
     formatter.${system} = pkgs.alejandra;
 
     devShells.${system}.default = pkgs.mkShell {
-      # (sway and dbus: ateliertool shots and live; gh and curl: the programs' releases, ateliertool bundle; libwebp: site build)
-      packages = [odin] ++ (with pkgs; [sway dbus gh curl libwebp]) ++ preCommitCheck.enabledPackages;
+      packages = [formulaPkg ateliertool] ++ (with pkgs; [sway dbus libwebp]) ++ preCommitCheck.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       shellHook =
         preCommitCheck.shellHook
         + ''
-          export GT_NATIVE_PREBUILT=${gtNative}
+          export FORMULA_BIN=${formulaPkg}/bin/formula
           export LD_LIBRARY_PATH=${lib.makeLibraryPath runtime}
         '';
     };

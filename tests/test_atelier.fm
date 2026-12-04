@@ -10,7 +10,7 @@ module test_atelier
 //      synthetic clicks/keys (filter tabs, fuzzy search, app selection,
 //      Settings modal, Command Palette, theme shortcut).
 
-import atelier "../src_fm"
+import atelier "../src"
 import "formula:compress"
 import "formula:crypto"
 import "formula:format"

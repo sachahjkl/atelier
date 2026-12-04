@@ -1,8 +1,9 @@
+#+build ignore
 module build
 
-// Builds the pure-Formula `ateliertool_fm` project tool into the output folder (`--out build`):
-// emits a static Linux x86-64 ELF64 binary (`ateliertool_fm`) by default, or a native
-// Windows x86-64 PE32+ executable (`ateliertool_fm.exe`) when `--define TARGET_OS=Windows`.
+// Builds the pure-Formula `ateliertool` project tool into the output folder (`--out build`):
+// emits a static Linux x86-64 ELF64 binary (`ateliertool`) by default, or a native
+// Windows x86-64 PE32+ executable (`ateliertool.exe`) when `--target windows`.
 
 import "base:compiler"
 import "base:target"
@@ -21,8 +22,8 @@ build :: proc() {
 			library_name = "kernel32.dll",
 			procedures   = kernel32_names[:],
 		}}
-		assert(pe.write_windows(w, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "ateliertool_fm.exe"))
+		assert(pe.write_windows(w, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "ateliertool.exe"))
 	} else {
-		assert(elf.write(w, "main", "ateliertool_fm"))
+		assert(elf.write(w, "main", "ateliertool"))
 	}
 }

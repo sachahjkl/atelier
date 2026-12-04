@@ -1,12 +1,7 @@
 name: Release
 
-# A version tag vX.Y.Z (ateliertool ship makes it) builds atelier on Linux and Windows in parallel and publishes it:
-# on Linux and on Windows, the release build with that system's bundle after it (the programs' latest releases, each
-# checked against its SHA-256), its SHA-256, its manifest, and the update manifest of that whole file
-# (update-<platform>.json and .sig, signed by the secret UPDATE_SIGNING_KEY: what installed copies update themselves
-# from), on a GitHub release whose notes are the changelog's section of that version followed by the versions carried.
-# The tag must be APP_VERSION's (ateliertool package checks). refresh.yml calls it with the tag it shipped; by hand,
-# it builds without publishing.
+# Builds static Linux ELF64 and native Windows PE32+ release binaries with Formula
+# on every version tag vX.Y.Z, generates checksums and release notes, and publishes to GitHub.
 on:
   push:
     tags: ['v*']
@@ -22,60 +17,54 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 env:
-  # (the tag to publish: the pushed one, or the caller's; "" by hand: a try, nothing published)
   TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # Linux: built in Debian 12 (glibc 2.36): atelier starts on Debian 12, Ubuntu 22.04 and later.
-  # tk build_native auto-fetches gui_toolkit's prebuilt glibc 2.36 gt-native-linux-x64.tar.gz (no Rust/Cargo install).
   release:
-    name: Linux x64
+    name: Build Linux & Windows binaries
     runs-on: ubuntu-24.04
-    container: debian:bookworm
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
-      - name: git, curl, the GitHub CLI
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq git ca-certificates curl jq gh binutils xz-utils >/dev/null
-          git config --global --add safe.directory '*'
-
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG || github.ref }}
           submodules: recursive
 
-      - uses: ./.github/actions/setup-odin-linux
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: Mic92/niks3-action@v1
+        with:
+          server-url: https://cache.froment.software
 
-      - name: Build and test
+      - name: Check, build, and package
         run: |
-          mkdir -p build
-          odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -vet
-          build/ateliertool check
+          nix develop --command bash -euo pipefail -c '
+            mkdir -p build build/dist
+            ateliertool check
+            VER="${TAG#v}"
+            if [ -z "$VER" ]; then
+              VER="$(ateliertool version -short)"
+            fi
+            formula --release --collection gt=ext/gui_toolkit/src --out build build build.fm
+            ./build/atelier --headless-test
+            cp build/atelier "build/dist/atelier-${VER}-linux-x64"
+            (cd build/dist && sha256sum "atelier-${VER}-linux-x64" > "atelier-${VER}-linux-x64.sha256")
 
-      # (the update manifest of the whole file, signed: the installed ateliers update themselves from it; a release
-      # without the key is refused, a try without a tag is unsigned)
-      - name: Package
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          build/ateliertool package $TAG
-          if [ -n "$TAG" ]; then
-            build/ateliertool notes "$TAG" > build/notes.md
-            {
-              echo
-              echo "### What this release carries"
-              echo
-              jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
-            } >> build/notes.md
-          fi
+            formula --release --collection gt=ext/gui_toolkit/src --target windows --out build build build.fm
+            cp build/atelier.exe "build/dist/atelier-${VER}-windows-x64.exe"
+            (cd build/dist && sha256sum "atelier-${VER}-windows-x64.exe" > "atelier-${VER}-windows-x64.exe.sha256")
+
+            if [ -n "$TAG" ]; then
+              ateliertool changelog section "$VER" -out:build/notes.md
+            fi
+          '
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.TAG != '' && 'atelier-linux-x64' || 'atelier-linux-x64-try' }}
+          name: ${{ env.TAG != '' && 'atelier-dist' || 'atelier-dist-try' }}
           path: build/dist/*
 
       - uses: actions/upload-artifact@v4
@@ -84,84 +73,27 @@ jobs:
           name: release-notes
           path: build/notes.md
 
-  windows:
-    name: Windows x64
-    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-          submodules: recursive
-
-      - uses: ./ext/gui_toolkit/.github/actions/setup-odin
-
-      - name: Restore D3D12 runtime cache
-        id: cache-d3d12
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ext/gui_toolkit/build/D3D12
-            ext/gui_toolkit/build/d3d10warp.dll
-            ext/gui_toolkit/build/LICENSE-WARP.txt
-          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
-
-      - name: Build, test, package
-        shell: pwsh
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool.exe -vet
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          build/ateliertool.exe check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          build/ateliertool.exe package $env:TAG
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
-      - name: Save D3D12 runtime cache
-        if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ext/gui_toolkit/build/D3D12
-            ext/gui_toolkit/build/d3d10warp.dll
-            ext/gui_toolkit/build/LICENSE-WARP.txt
-          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: atelier-windows-x64
-          path: build/dist/*
-
   publish:
     name: Publish
-    needs: [release, windows]
+    needs: [release]
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: atelier-linux-x64
-          path: dist/linux
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: atelier-windows-x64
-          path: dist/windows
+          name: atelier-dist
+          path: dist
 
       - uses: actions/download-artifact@v4
         with:
           name: release-notes
-          path: dist/notes
+          path: notes
 
-      - name: Publish
+      - name: Publish GitHub release
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/linux/* dist/windows/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/linux/* dist/windows/* --title "atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
+            gh release create "$TAG" dist/* --title "atelier ${TAG#v}" --notes-file notes/notes.md --repo "$GITHUB_REPOSITORY"
           fi

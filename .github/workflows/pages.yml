@@ -1,4 +1,4 @@
-# Publishes site/ to GitHub Pages with the pages ateliertool makes of it and of CHANGELOG.md (ateliertool site build).
+# Publishes site/ to GitHub Pages with the pages pure-Formula ateliertool builds from site/ and CHANGELOG.md.
 # Pages use the "GitHub Actions" source (set once: gh api -X POST repos/sachahjkl/atelier/pages -f build_type=workflow).
 name: Pages
 
@@ -9,6 +9,8 @@ on:
       - "site/**"
       - "CHANGELOG.md"
       - "tools/ateliertool/**"
+      - "flake.nix"
+      - "flake.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -24,23 +26,24 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/configure-pages@v5
-      - uses: ./.github/actions/setup-odin-linux
-      - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends webp   # (cwebp: the pictures in WebP, site build)
-      - run: |
-          mkdir -p build
-          odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool
-          build/ateliertool site build site _site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: Mic92/niks3-action@v1
+        with:
+          server-url: https://cache.froment.software
+      - name: Build static site with pure-Formula ateliertool
+        run: |
+          TOOL_OUT="$(nix build --no-link --print-out-paths .#ateliertool)"
+          "$TOOL_OUT/bin/ateliertool" site build site _site
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
-  # A job of its own: the list of a run's artifacts can be late, and a deployment in the step after the upload found none.
-  # It can also run again alone.
   deploy:
     needs: build
     runs-on: ubuntu-24.04
@@ -49,4 +52,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

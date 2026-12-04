@@ -1,9 +1,9 @@
 name: CI
 
-# Every push to master and every pull request: ateliertool check (the changelog and the roadmap, odin check -vet of the
-# program for Linux and Windows and of the tool, the unit tests, a release build), then ateliertool live: the programs'
-# latest releases in a bundle, and every one installed for real by atelier, in a home of its own. On Windows: check,
-# then the release file made (the program and its bundle), kept as an artifact.
+# Pure-Formula CI pipeline:
+#   linux-nix      builds and caches .#formula, .#atelier, .#ateliertool, and devShell, then runs nix flake check
+#   linux-ci       runs ateliertool check, headless tests, and static site verification
+#   windows-cross  cross-compiles atelier.exe and ateliertool.exe to native Windows x86-64 PE32+
 on:
   push:
     branches: [master]
@@ -19,123 +19,90 @@ permissions:
   id-token: write
 
 jobs:
-  linux:
-    name: Linux x64
+  linux-nix:
+    name: Linux Nix cache & flake check
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ github.token }}   # (gh reads the programs' releases: ateliertool bundle)
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: Mic92/niks3-action@v1
+        with:
+          server-url: https://cache.froment.software
 
-      # (the shell's dbus reads its session bus's configuration where NixOS keeps it, /etc/dbus-1, which this runner does not
-      # have: a session bus of its own for sway's dbus-run-session)
-      - name: dbus's session configuration
+      - name: Build and check flake outputs
         run: |
-          sudo mkdir -p /etc/dbus-1
-          sudo tee /etc/dbus-1/session.conf >/dev/null <<'EOF'
-          <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
-           "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-          <busconfig>
-            <type>session</type>
-            <listen>unix:tmpdir=/tmp</listen>
-            <auth>EXTERNAL</auth>
-            <policy context="default">
-              <allow send_destination="*" eavesdrop="true"/>
-              <allow eavesdrop="true"/>
-              <allow own="*"/>
-            </policy>
-          </busconfig>
-          EOF
+          nix build --no-link .#formula .#atelier .#ateliertool
+          nix develop --command true
+          nix flake check
 
-      # (the released programs that live starts itself take the distribution's libraries, as on a person's machine:
-      # Vulkan with Mesa's software driver, fontconfig, Wayland)
-      - name: the distribution's Vulkan for the released programs
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 libfontconfig1 libwayland-client0 libxkbcommon0 >/dev/null
+  linux-ci:
+    name: Linux x64 (tests, headless check, site)
+    needs: [linux-nix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-      # (Vulkan's drivers are in /run/opengl-driver on NixOS: here, Mesa's software one from the flake's nixpkgs)
-      - name: lavapipe
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: Mic92/niks3-action@v1
+        with:
+          server-url: https://cache.froment.software
+
+      - name: Build, test, and verify site
         run: |
-          mesa="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa | head -1)"
-          echo "VK_DRIVER_FILES=$(find "$mesa" -name 'lvp_icd*.json' | head -1)" >> "$GITHUB_ENV"
-
-      - name: ateliertool check, live
-        run: |
-          nix develop --command sh -c '
-            set -e
+          nix develop --command bash -euo pipefail -c '
             mkdir -p build
-            odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -vet
-            build/ateliertool check
-            build/ateliertool live
+            ateliertool check
+            formula --collection gt=ext/gui_toolkit/src test tests/test_atelier.fm
+            formula --release --collection gt=ext/gui_toolkit/src test tests/test_atelier.fm
+            formula --collection gt=ext/gui_toolkit/src test tests/test_parity.fm
+            formula --release --collection gt=ext/gui_toolkit/src test tests/test_parity.fm
+            formula --release --collection gt=ext/gui_toolkit/src --out build build build.fm
+            ./build/atelier --headless-test
+            ateliertool site build site build/_site_check
           '
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: atelier-linux-x64-${{ github.sha }}
-          path: |
-            build/atelier
-            build/live/home/.local/share/applications/*.desktop
-            build/live/window/*.log
-            build/live/window/*.png
+          path: build/atelier
           if-no-files-found: warn
 
-  windows:
-    name: Windows x64
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
+  windows-cross:
+    name: Windows x86-64 PE32+ cross-compile
+    needs: [linux-nix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - uses: ./ext/gui_toolkit/.github/actions/setup-odin
-
-      - name: Restore D3D12 runtime cache
-        id: cache-d3d12
-        uses: actions/cache/restore@v6
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: Mic92/niks3-action@v1
         with:
-          path: |
-            ext/gui_toolkit/build/D3D12
-            ext/gui_toolkit/build/d3d10warp.dll
-            ext/gui_toolkit/build/LICENSE-WARP.txt
-          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
+          server-url: https://cache.froment.software
 
-      - name: ateliertool check, package
-        shell: pwsh
+      - name: Cross-compile atelier.exe and ateliertool.exe to PE32+
         run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          odin build tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool.exe -vet
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          build/ateliertool.exe check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          build/ateliertool.exe package
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # (the release file reads its own bundle: list asks each program's --status, nothing is installed)
-          $exe = (Get-ChildItem build/dist/atelier-*-windows-x64.exe).FullName
-          & $exe list | Out-Host
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
-      - name: Save D3D12 runtime cache
-        if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ext/gui_toolkit/build/D3D12
-            ext/gui_toolkit/build/d3d10warp.dll
-            ext/gui_toolkit/build/LICENSE-WARP.txt
-          key: d3d12-windows-v1-${{ hashFiles('ext/gui_toolkit/tools/tk/d3d12_runtime.odin') }}
+          nix develop --command bash -euo pipefail -c '
+            mkdir -p build/win
+            formula --release --collection gt=ext/gui_toolkit/src --target windows --out build/win build build.fm
+            test -s build/win/atelier.exe
+            formula --release --collection gt=ext/gui_toolkit/src --target windows --out build/win build tools/ateliertool/build.fm
+            test -s build/win/ateliertool.exe
+          '
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: atelier-windows-x64-${{ github.sha }}
-          path: build/dist/*
+          path: build/win/atelier.exe
           if-no-files-found: warn
