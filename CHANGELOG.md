@@ -5,6 +5,15 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.11] - 2026-12-04 05:20
+
+### Added
+- **Pure-Formula Atelier installer and updater**: added a zero-C, zero-Odin Formula implementation (`src_fm/`, `build.fm`, `tests_fm/`) with non-blocking HTTP feed checks, constant-time SHA-256 verification, atomic `.tar.gz`/`.zip`/`.7z` extraction, dashboard UI with fuzzy search, Markdown release notes, Settings, Command Palette, and strictly headless testing and benchmarking (`--frames=N`, `--bench`).
+
+### Changed
+- **The programs' latest versions**: atelier now carries Papier 0.45.1, Plume 0.9.0, Tower 0.96.1.
+- **Pure-Formula Atelier native HTTPS and streaming archive downloads.** Replaced hand-rolled raw socket HTTP fetching with `formula:http` buffered and streaming clients, adding TLS 1.3 HTTPS, DNS resolution, and automatic HTTP redirect following while dropping the duplicate 32 MiB receive slab.
+
 ## [0.12.10] - 2026-12-03 07:07
 
 ### Changed
@@ -295,6 +304,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.12.11]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.11
 [0.12.10]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.10
 [0.12.9]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.9
 [0.12.8]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.8
