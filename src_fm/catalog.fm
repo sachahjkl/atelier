@@ -2,11 +2,13 @@ module atelier
 
 // Application catalog model, pure-Formula semantic version comparator, release
 // JSON manifest parser (`formula:json`), constant-time SHA-256 verification
-// (`formula:crypto`), pure-Formula archive extraction (`.tar.gz`, `.zip`,
-// `.7z`), native HTTP/1.1 + HTTPS client (`formula:http` `http_get`,
-// `http_stream_open`, `http_stream_read`), and `gt:tasks` worker jobs for
-// atomic installation and removal.
+// (`formula:crypto`), pure-Formula archive inspection & extraction (`gt:archive`
+// for `.tar.gz`/`.zip` + `formula:sevenz` for `.7z`), native HTTP/1.1 + HTTPS
+// client (`formula:http`), and non-blocking `gt:tasks` worker jobs for atomic
+// installation, removal, app launch, suite manifest refresh, and own setup.
+// Zero mutable globals; all stack frames strictly < 4 KiB.
 
+import "base:target"
 import "formula:compress"
 import "formula:crypto"
 import "formula:format"
@@ -20,8 +22,10 @@ import "formula:sort"
 import "formula:strings"
 import "formula:tar"
 import "formula:zip"
+import "gt:archive"
 import "gt:config"
 import "gt:fsx"
+import "gt:setup"
 import "gt:tasks"
 
 MAX_APPS :: 32
@@ -35,11 +39,6 @@ SHA256_CAPACITY   :: 64
 NOTES_CAPACITY    :: 1024
 PATH_CAPACITY     :: 320
 ERROR_CAPACITY    :: 192
-
-// Dedicated `gt:tasks` channels so concurrent app installs never cancel each other.
-CHANNEL_FEED        :: tasks.Channel(0)
-CHANNEL_CONFIG_SAVE :: tasks.Channel(1)
-CHANNEL_APP_BASE    :: tasks.Channel(2)
 
 // Maximum archive and feed payload sizes accepted over HTTP.
 MAX_FEED_BYTES    :: 256 * 1024
@@ -327,7 +326,6 @@ semver_parse :: proc "contextless" (text: string) -> Semver {
 	}
 	if len(trimmed) == 0 do return Semver{valid = false}
 
-	// Strip optional `+build` metadata (ignored by SemVer precedence).
 	without_build, _, _ := strings.cut_byte(trimmed, '+')
 	core, prerelease, has_pre := strings.cut_byte(without_build, '-')
 
@@ -342,7 +340,6 @@ semver_parse :: proc "contextless" (text: string) -> Semver {
 
 	patch := u64(0)
 	if has_dot2 {
-		// Reject trailing fourth numeric component.
 		if strings.index_byte(patch_str, '.') >= 0 do return Semver{valid = false}
 		p, ok_pat := parse_u64_digits(patch_str)
 		if !ok_pat do return Semver{valid = false}
@@ -376,7 +373,7 @@ compare_ascii :: proc "contextless" (left: string, right: string) -> int {
 @(private)
 compare_prerelease :: proc "contextless" (left: string, right: string) -> int {
 	if len(left) == 0 && len(right) == 0 do return 0
-	if len(left) == 0 do return 1  // release > prerelease
+	if len(left) == 0 do return 1
 	if len(right) == 0 do return -1
 
 	rem_l := left
@@ -391,7 +388,6 @@ compare_prerelease :: proc "contextless" (left: string, right: string) -> int {
 			if num_l < num_r do return -1
 			if num_l > num_r do return 1
 		} else if is_num_l != is_num_r {
-			// SemVer 2.0.0: numeric identifiers always have lower precedence than non-numeric.
 			return -1 if is_num_l else 1
 		} else {
 			cmp := compare_ascii(tok_l, tok_r)
@@ -445,7 +441,6 @@ app_recompute_status :: proc "contextless" (entry: ^App_Entry) {
 @(private)
 HEX_LOWER :: "0123456789abcdef"
 
-// Formats a 32-byte SHA-256 digest into 64 lowercase hexadecimal characters.
 sha256_format_hex :: proc "contextless" (digest: crypto.Digest_256, output: []u8) -> string {
 	if len(output) < 64 do return ""
 	digits := transmute([]u8)string(HEX_LOWER)
@@ -465,7 +460,6 @@ hex_nibble :: proc "contextless" (ch: u8) -> (nibble: u8, ok: bool) {
 	return 0, false
 }
 
-// Parses a 64-character hex string into a 32-byte SHA-256 digest.
 sha256_parse_hex :: proc "contextless" (hex_text: string) -> (digest: crypto.Digest_256, ok: bool) {
 	trimmed := strings.trim_space(hex_text)
 	bytes := transmute([]u8)trimmed
@@ -479,8 +473,6 @@ sha256_parse_hex :: proc "contextless" (hex_text: string) -> (digest: crypto.Dig
 	return digest, true
 }
 
-// Verifies `data` against `expected_hex` using `formula:crypto.sha256_hash` and
-// constant-time digest comparison.
 sha256_verify :: proc "contextless" (data: []u8, expected_hex: string) -> bool {
 	expected, ok := sha256_parse_hex(expected_hex)
 	if !ok do return false
@@ -662,7 +654,6 @@ catalog_load_defaults :: proc "contextless" (catalog: ^Catalog) {
 	catalog.generation += 1
 }
 
-// Sorts app indices deterministically using `formula:sort.pdq_sort` (name ascending).
 @(private)
 catalog_entry_less_by_name :: proc(left: App_Entry, right: App_Entry) -> bool {
 	na := transmute(string)(left.name_buf[:left.name_len])
@@ -684,14 +675,22 @@ catalog_entry_less_by_name :: proc(left: App_Entry, right: App_Entry) -> bool {
 catalog_parse_manifest_json :: proc(catalog: ^Catalog, json_text: string) -> (parsed_count: int, ok: bool) {
 	if catalog == nil || len(json_text) == 0 do return 0, false
 
-	// Preserve existing installed versions by ID before replacing the catalog list.
 	Saved_Install :: struct {
 		id_buf:  [ID_CAPACITY]u8,
 		id_len:  int,
 		ver_buf: [VERSION_CAPACITY]u8,
 		ver_len: int,
 	}
-	saved: [MAX_APPS]Saved_Install
+
+	arena_size := len(json_text) * 12 + 49152
+	if arena_size < 65536 do arena_size = 65536
+	slab, alloc_ok := os.memory_allocate(arena_size)
+	if !alloc_ok do return 0, false
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	saved, ok_sv := memory.arena_allocate_slice(&arena, Saved_Install, MAX_APPS)
+	if !ok_sv do return 0, false
 	saved_count := 0
 	for i in 0 ..< catalog.count {
 		ver := app_installed_version(&catalog.apps[i])
@@ -700,13 +699,6 @@ catalog_parse_manifest_json :: proc(catalog: ^Catalog, json_text: string) -> (pa
 		saved[saved_count].ver_len = copy_fixed(saved[saved_count].ver_buf[:], ver)
 		saved_count += 1
 	}
-
-	arena_size := len(json_text) * 12 + 32768
-	if arena_size < 65536 do arena_size = 65536
-	slab, alloc_ok := os.memory_allocate(arena_size)
-	if !alloc_ok do return 0, false
-	defer _ = os.memory_free(slab)
-	arena := memory.arena_make(slab)
 
 	tape, parse_err := json.tape_parse(&arena, json_text)
 	if parse_err.kind != .None do return 0, false
@@ -753,7 +745,6 @@ catalog_parse_manifest_json :: proc(catalog: ^Catalog, json_text: string) -> (pa
 			if v, found := json.tape_object_get(&tape, elem, "installed_version"); found {
 				if s, sok := json.tape_string(&tape, v); sok do installed_str = s
 			}
-			// Preserve locally tracked installed version when manifest omits it.
 			if len(installed_str) == 0 {
 				for si in 0 ..< saved_count {
 					sid := transmute(string)(saved[si].id_buf[:saved[si].id_len])
@@ -826,9 +817,10 @@ catalog_register_config_defaults :: proc "contextless" (store: ^config.Store, de
 	if store == nil do return
 	_ = config.define_string(store, "atelier.install_root", default_install_root)
 	_ = config.define_string(store, "atelier.feed_url", default_feed_url)
+	_ = config.define_string(store, "general.language", "en")
+	_ = config.define_bool(store, "programs.ticked", true)
 }
 
-// Applies persisted install paths and installed app versions from `gt:config`.
 catalog_sync_from_config :: proc "contextless" (catalog: ^Catalog, store: ^config.Store) {
 	if catalog == nil || store == nil do return
 	root := config.get_string(store, "atelier.install_root", "")
@@ -856,7 +848,6 @@ catalog_sync_from_config :: proc "contextless" (catalog: ^Catalog, store: ^confi
 	catalog.generation += 1
 }
 
-// Writes current install root, feed URL, and installed versions into `gt:config`.
 catalog_sync_to_config :: proc "contextless" (catalog: ^Catalog, store: ^config.Store) {
 	if catalog == nil || store == nil do return
 	_ = config.set_string(store, "atelier.install_root", catalog_install_root(catalog))
@@ -874,11 +865,9 @@ catalog_sync_to_config :: proc "contextless" (catalog: ^Catalog, store: ^config.
 }
 
 // ============================================================================
-// Pure-Formula Atomic Archive Extractor (.tar.gz, .zip, .7z)
+// Pure-Formula Atomic Archive Inspection & Extractor (`gt:archive` + `sevenz`)
 // ============================================================================
 
-// Rejects empty paths, absolute paths, Windows backslashes, drive prefixes,
-// NUL bytes, and `.` / `..` traversal components.
 archive_entry_path_safe :: proc "contextless" (entry_path: string) -> bool {
 	bytes := transmute([]u8)entry_path
 	if len(bytes) == 0 do return false
@@ -900,7 +889,7 @@ archive_entry_path_safe :: proc "contextless" (entry_path: string) -> bool {
 		seg := entry_path[segment_start:]
 		if seg == "." || seg == ".." do return false
 	}
-	return true
+	return archive.is_safe_name(entry_path)
 }
 
 @(private)
@@ -920,7 +909,7 @@ normalize_relative_entry_name :: proc "contextless" (name: string) -> (cleaned: 
 write_extracted_file_atomic :: proc(target_dir: string, rel_path: string, data: []u8) -> Extract_Error {
 	if !archive_entry_path_safe(rel_path) do return .Unsafe_Path
 
-	path_buf: [4096]u8
+	path_buf: [1024]u8
 	path_arena := memory.arena_make(path_buf[:])
 	full_path, join_ok := path.join(&path_arena, target_dir, rel_path)
 	if !join_ok do return .Io_Error
@@ -930,11 +919,94 @@ write_extracted_file_atomic :: proc(target_dir: string, rel_path: string, data: 
 		if !os.make_directory_all(parent_dir) do return .Io_Error
 	}
 	if !fsx.write_file_atomic(full_path, data) do return .Io_Error
+	when target.OS != .Windows {
+		if strings.has_prefix(rel_path, "bin/") {
+			_ = os.set_file_mode(full_path, 0o755)
+		}
+	}
 	return .None
 }
 
-// Extracts `.tar.gz`, `.zip`, or `.7z` bytes atomically into `target_dir`.
-// Every extracted file is checked for path safety and written via `gt:fsx.write_file_atomic`.
+// Validates all raw member paths inside a `.tar.gz` or `.zip` before `gt:archive`
+// opens them (ensuring traversal attempts like `../escape.txt` fail hard with `.Unsafe_Path`).
+@(private)
+validate_archive_paths :: proc(arena: ^memory.Arena, archive_bytes: []u8, kind: Archive_Kind) -> Extract_Error {
+	mark := memory.arena_mark(arena)
+	defer memory.arena_reset(arena, mark)
+
+	if kind == .TarGz {
+		tar_bytes, _, gz_err := compress.gzip_decompress(arena, archive_bytes)
+		if gz_err != .None do return .Invalid_Archive
+		reader := tar.tar_reader_init(tar_bytes)
+		for {
+			m2 := memory.arena_mark(arena)
+			entry, has_entry, tar_err := tar.tar_reader_next(&reader, arena)
+			if tar_err != .None do return .Invalid_Archive
+			if !has_entry do break
+			cleaned, _ := normalize_relative_entry_name(entry.name)
+			if len(cleaned) > 0 && !archive_entry_path_safe(cleaned) do return .Unsafe_Path
+			memory.arena_reset(arena, m2)
+		}
+		return .None
+	}
+	if kind == .Zip {
+		za, zerr := zip.zip_open(arena, archive_bytes)
+		if zerr != .None do return .Invalid_Archive
+		for i in 0 ..< len(za.entries) {
+			cleaned, _ := normalize_relative_entry_name(za.entries[i].name)
+			if len(cleaned) > 0 && !archive_entry_path_safe(cleaned) do return .Unsafe_Path
+		}
+		return .None
+	}
+	return .None
+}
+
+// Inspects an archive's entries via `gt:archive.open_bytes` into a caller-provided buffer.
+Archive_Entry_Info :: struct {
+	name_buf: [192]u8,
+	name_len: int,
+	size:     i64,
+	packed:   i64,
+	flags:    archive.Entry_Flags,
+}
+
+inspect_archive_bytes :: proc(
+	archive_bytes: []u8,
+	kind:          Archive_Kind,
+	out:           []Archive_Entry_Info,
+) -> (count: int, err: Extract_Error) {
+	if len(archive_bytes) == 0 do return 0, .Invalid_Argument
+	ak := archive.Kind.Unknown
+	if kind == .Zip do ak = .Zip
+	else if kind == .TarGz do ak = .Tar_Gz
+	else do return 0, .Invalid_Archive
+
+	cap_bytes := len(archive_bytes) * 8 + 1024 * 1024
+	if cap_bytes < 2 * 1024 * 1024 do cap_bytes = 2 * 1024 * 1024
+	slab, ok_s := os.memory_allocate(cap_bytes)
+	if !ok_s do return 0, .Out_Of_Memory
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	idx, aerr := archive.open_bytes(&arena, archive_bytes, ak)
+	if aerr != .None do return 0, .Invalid_Archive
+	n := len(idx.entries)
+	if n > len(out) do n = len(out)
+	for i in 0 ..< n {
+		e := idx.entries[i]
+		out[i] = Archive_Entry_Info{
+			size   = e.size,
+			packed = e.packed,
+			flags  = e.flags,
+		}
+		out[i].name_len = copy_fixed(out[i].name_buf[:], e.name)
+	}
+	return n, .None
+}
+
+// Extracts `.tar.gz`, `.zip` (via `gt:archive`), or `.7z` (via `formula:sevenz`)
+// atomically into `target_dir`. Every extracted file is checked for path safety
+// and written via `gt:fsx.write_file_atomic`.
 extract_archive_atomic :: proc(
 	archive_bytes:  []u8,
 	kind:           Archive_Kind,
@@ -952,94 +1024,75 @@ extract_archive_atomic :: proc(
 	arena := memory.arena_make(slab)
 
 	switch kind {
-	case .TarGz:
-		tar_bytes, _, gz_err := compress.gzip_decompress(&arena, archive_bytes)
-		if gz_err != .None do return 0, .Invalid_Archive
-		if progress_milli != nil do progress_milli.store(780, .Release)
+	case .TarGz, .Zip:
+		if v_err := validate_archive_paths(&arena, archive_bytes, kind); v_err != .None {
+			return 0, v_err
+		}
+		ak := archive.Kind.Tar_Gz if kind == .TarGz else archive.Kind.Zip
+		idx, open_err := archive.open_bytes(&arena, archive_bytes, ak)
+		if open_err != .None do return 0, .Invalid_Archive
+		if progress_milli != nil do progress_milli.store(740, .Release)
 
-		reader := tar.tar_reader_init(tar_bytes)
-		for {
+		total_entries := len(idx.entries)
+		for i in 0 ..< total_entries {
+			entry := idx.entries[i]
+			if len(entry.name) == 0 do continue
+			if !archive_entry_path_safe(entry.name) do return files_written, .Unsafe_Path
 			mark := memory.arena_mark(&arena)
-			entry, has_entry, tar_err := tar.tar_reader_next(&reader, &arena)
-			if tar_err != .None do return files_written, .Invalid_Archive
-			if !has_entry do break
-
-			cleaned, is_dir_mark := normalize_relative_entry_name(entry.name)
-			if len(cleaned) == 0 {
+			if .Directory in entry.flags {
+				if dir_full, ok := path.join(&arena, target_dir, entry.name); ok {
+					if !os.make_directory_all(dir_full) {
+						memory.arena_reset(&arena, mark)
+						return files_written, .Io_Error
+					}
+				}
 				memory.arena_reset(&arena, mark)
 				continue
 			}
-			if !archive_entry_path_safe(cleaned) do return files_written, .Unsafe_Path
-
-			if entry.entry_type == .Directory || is_dir_mark {
-				dir_buf: [4096]u8
-				dir_arena := memory.arena_make(dir_buf[:])
-				if dir_full, ok := path.join(&dir_arena, target_dir, cleaned); ok {
-					if !os.make_directory_all(dir_full) do return files_written, .Io_Error
-				}
-			} else if entry.entry_type == .Regular {
-				w_err := write_extracted_file_atomic(target_dir, cleaned, entry.data)
-				if w_err != .None do return files_written, w_err
-				files_written += 1
+			file_bytes, rerr := archive.read(&arena, &idx, entry.name, 0)
+			if rerr != .None {
+				memory.arena_reset(&arena, mark)
+				return files_written, .Invalid_Archive
 			}
-			memory.arena_reset(&arena, mark)
-		}
-		if progress_milli != nil do progress_milli.store(960, .Release)
-		return files_written, .None
-
-	case .Zip:
-		archive, open_err := zip.zip_open(&arena, archive_bytes)
-		if open_err != .None do return 0, .Invalid_Archive
-		total_entries := len(archive.entries)
-		for index in 0 ..< total_entries {
-			cleaned, is_dir_mark := normalize_relative_entry_name(archive.entries[index].name)
-			if len(cleaned) == 0 do continue
-			if !archive_entry_path_safe(cleaned) do return files_written, .Unsafe_Path
-			if is_dir_mark {
-				dir_buf: [4096]u8
-				dir_arena := memory.arena_make(dir_buf[:])
-				if dir_full, ok := path.join(&dir_arena, target_dir, cleaned); ok {
-					if !os.make_directory_all(dir_full) do return files_written, .Io_Error
-				}
-				continue
-			}
-
-			mark := memory.arena_mark(&arena)
-			file_bytes, ext_err := zip.zip_extract_entry(&arena, &archive, index)
-			if ext_err != .None do return files_written, .Invalid_Archive
-			w_err := write_extracted_file_atomic(target_dir, cleaned, file_bytes)
+			w_err := write_extracted_file_atomic(target_dir, entry.name, file_bytes)
 			memory.arena_reset(&arena, mark)
 			if w_err != .None do return files_written, w_err
 			files_written += 1
 
 			if progress_milli != nil && total_entries > 0 {
-				frac := u32(720 + ((index + 1) * 240) / total_entries)
+				frac := u32(740 + ((i + 1) * 220) / total_entries)
 				progress_milli.store(frac, .Release)
 			}
 		}
+		if progress_milli != nil do progress_milli.store(960, .Release)
 		return files_written, .None
 
 	case .SevenZ:
-		archive, open_err := sevenz.sevenz_open(&arena, archive_bytes)
+		sz_arch, open_err := sevenz.sevenz_open(&arena, archive_bytes)
 		if open_err != .None do return 0, .Invalid_Archive
-		total_entries := len(archive.entries)
+		total_entries := len(sz_arch.entries)
 		for index in 0 ..< total_entries {
-			entry := archive.entries[index]
+			entry := sz_arch.entries[index]
 			cleaned, is_dir_mark := normalize_relative_entry_name(entry.name)
 			if len(cleaned) == 0 do continue
 			if !archive_entry_path_safe(cleaned) do return files_written, .Unsafe_Path
+			mark := memory.arena_mark(&arena)
 			if entry.is_directory || is_dir_mark {
-				dir_buf: [4096]u8
-				dir_arena := memory.arena_make(dir_buf[:])
-				if dir_full, ok := path.join(&dir_arena, target_dir, cleaned); ok {
-					if !os.make_directory_all(dir_full) do return files_written, .Io_Error
+				if dir_full, ok := path.join(&arena, target_dir, cleaned); ok {
+					if !os.make_directory_all(dir_full) {
+						memory.arena_reset(&arena, mark)
+						return files_written, .Io_Error
+					}
 				}
+				memory.arena_reset(&arena, mark)
 				continue
 			}
 
-			mark := memory.arena_mark(&arena)
-			file_bytes, ext_err := sevenz.sevenz_extract_entry(&arena, &archive, index)
-			if ext_err != .None do return files_written, .Invalid_Archive
+			file_bytes, ext_err := sevenz.sevenz_extract_entry(&arena, &sz_arch, index)
+			if ext_err != .None {
+				memory.arena_reset(&arena, mark)
+				return files_written, .Invalid_Archive
+			}
 			w_err := write_extracted_file_atomic(target_dir, cleaned, file_bytes)
 			memory.arena_reset(&arena, mark)
 			if w_err != .None do return files_written, w_err
@@ -1089,7 +1142,7 @@ http_get_buffered_hop :: proc(
 	defer _ = os.memory_free(slab)
 	arena := memory.arena_make(slab)
 
-	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier-Formula/1.0"}}
+	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier/" + APP_VERSION}}
 	opts := http.Client_Options{
 		headers              = req_headers[:],
 		timeout_milliseconds = timeout_ms,
@@ -1122,9 +1175,12 @@ http_get_stream_hop :: proc(
 	timeout_ms:     i32,
 	next_url_buf:   []u8,
 ) -> (body_len: int, status_code: u16, redirect_url: string, ok: bool) {
-	hdr_slab: [16384]u8
-	hdr_arena := memory.arena_make(hdr_slab[:])
-	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier-Formula/1.0"}}
+	hdr_slab, alloc_ok := os.memory_allocate(16384)
+	if !alloc_ok do return 0, 0, "", false
+	defer _ = os.memory_free(hdr_slab)
+	hdr_arena := memory.arena_make(hdr_slab)
+
+	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier/" + APP_VERSION}}
 	opts := http.Client_Options{
 		headers              = req_headers[:],
 		timeout_milliseconds = timeout_ms,
@@ -1166,7 +1222,6 @@ http_get_stream_hop :: proc(
 		}
 	}
 
-	// Buffer filled; confirm the stream actually reached EOF rather than silently truncating.
 	probe: [1]u8
 	extra, done, r_err := http.http_stream_read(&stream, probe[:])
 	if r_err != .None || extra > 0 || !done {
@@ -1176,10 +1231,6 @@ http_get_stream_hop :: proc(
 	return received, status_code, "", true
 }
 
-// Performs an HTTP/1.1 or HTTPS GET request for `url_text` via `formula:http`
-// (`http_get` for buffered JSON feeds, `http_stream_open`/`http_stream_read`
-// for streaming archive downloads with live progress) following up to 5
-// redirects, and writes the decoded response body into `out_body`.
 http_get_url :: proc(
 	url_text:       string,
 	out_body:       []u8,
@@ -1213,7 +1264,7 @@ http_get_url :: proc(
 }
 
 // ============================================================================
-// Non-Blocking `gt:tasks` Worker Jobs (Feed Refresh, Install/Update, Remove)
+// Non-Blocking `gt:tasks` Worker Jobs
 // ============================================================================
 
 Feed_Fetch_Job :: struct {
@@ -1246,9 +1297,71 @@ App_Action_Job :: struct {
 	files_written:  int,
 	ok:             bool,
 
-	// Pointer back to the entry's lock-free progress atomics (lifetime guaranteed by `pool_cancel_and_wait`).
 	live_progress_milli: ^Atomic(u32),
 	live_stage:          ^Atomic(u32),
+}
+
+Launch_Outcome :: enum u8 {
+	Pending   = 0,
+	Succeeded = 1,
+	Failed    = 2,
+}
+
+Launch_Job :: struct {
+	exe_buf:    [PATH_CAPACITY]u8,
+	exe_len:    int,
+	name_buf:   [NAME_CAPACITY]u8,
+	name_len:   int,
+	outcome:    Launch_Outcome,
+	error_buf:  [ERROR_CAPACITY]u8,
+	error_len:  int,
+}
+
+Suite_Manifest_Status :: enum u8 {
+	Pending = 0,
+	Loaded  = 1,
+	Failed  = 2,
+}
+
+Suite_Manifest_Job :: struct {
+	url_buf:     [URL_CAPACITY]u8,
+	url_len:     int,
+	version_buf: [VERSION_CAPACITY]u8,
+	version_len: int,
+	carried:     []Bundle_Program,
+	newer:       [MAX_APPS]Suite_Newer_Program,
+	newer_count: int,
+	status:      Suite_Manifest_Status,
+}
+
+Own_Setup_Op :: enum u8 {
+	Facts     = 0,
+	Install   = 1,
+	Uninstall = 2,
+}
+
+Own_Setup_Status :: enum u8 {
+	Pending   = 0,
+	Succeeded = 1,
+	Failed    = 2,
+}
+
+Own_Setup_Job :: struct {
+	op:              Own_Setup_Op,
+	running_exe_buf: [PATH_CAPACITY]u8,
+	running_exe_len: int,
+	install_dir_buf: [PATH_CAPACITY]u8,
+	install_dir_len: int,
+	apps_dir_buf:    [PATH_CAPACITY]u8,
+	apps_dir_len:    int,
+	status:          Own_Setup_Status,
+	facts_state:     setup.Install_State,
+	facts_version:   [VERSION_CAPACITY]u8,
+	facts_vlen:      int,
+	facts_exe:       [PATH_CAPACITY]u8,
+	facts_elen:      int,
+	msg_buf:         [ERROR_CAPACITY]u8,
+	msg_len:         int,
 }
 
 feed_job_destroy :: proc(job: ^Feed_Fetch_Job) {
@@ -1293,7 +1406,6 @@ feed_fetch_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 	}
 }
 
-// Submits a non-blocking HTTP release catalog refresh onto `pool`.
 catalog_submit_feed_fetch :: proc(
 	pool:    ^tasks.Task_Pool,
 	catalog: ^Catalog,
@@ -1303,7 +1415,6 @@ catalog_submit_feed_fetch :: proc(
 	url := catalog_feed_url(catalog)
 	if len(url) == 0 do return tasks.Task_Ticket{channel = CHANNEL_FEED, status = .Failed}
 
-	// Cancel any in-flight feed fetch safely before reusing `job.body_slab`.
 	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_FEED)
 	if len(job.body_slab) == 0 {
 		slab, alloc_ok := os.memory_allocate(MAX_FEED_BYTES)
@@ -1417,6 +1528,17 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 			return
 		}
 
+		// Record installed version in an atomic `gt:setup` install manifest inside target_dir.
+		ver := transmute(string)(job.target_ver_buf[:job.target_ver_len])
+		id := transmute(string)(job.id_buf[:job.id_len])
+		bin_rel_buf: [96]u8
+		bin_arena := memory.arena_make(bin_rel_buf[:])
+		bin_args := [1]format.Value{format.value(id)}
+		bin_rel := ""
+		if r, ok_b := format.format_arena(&bin_arena, "bin/{0}", bin_args[:]); ok_b do bin_rel = r
+		m_files := [1]string{bin_rel}
+		_ = setup.write_install_manifest(target_dir, MANIFEST_FILE, "# Atelier app manifest", ver, m_files[:])
+
 		if job.live_progress_milli != nil do job.live_progress_milli.store(1000, .Release)
 		job.files_written = files_written
 		job.ok = true
@@ -1426,7 +1548,6 @@ app_action_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Res
 	}
 }
 
-// Submits a non-blocking download -> SHA-256 verify -> atomic archive install job.
 catalog_submit_install :: proc(
 	pool:      ^tasks.Task_Pool,
 	catalog:   ^Catalog,
@@ -1464,7 +1585,6 @@ catalog_submit_install :: proc(
 	return tasks.pool_submit(pool, ch, app_action_worker, rawptr(job))
 }
 
-// Submits a non-blocking uninstall job for `app_index`.
 catalog_submit_remove :: proc(
 	pool:      ^tasks.Task_Pool,
 	catalog:   ^Catalog,
@@ -1498,11 +1618,199 @@ catalog_submit_remove :: proc(
 	return tasks.pool_submit(pool, ch, app_action_worker, rawptr(job))
 }
 
+// Non-blocking app launch worker (never blocks UI thread).
+@(private)
+launch_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Result) {
+	ctx := context_default()
+	push_context ctx {
+		job := (^Launch_Job)(user_data)
+		if job == nil || job.exe_len <= 0 {
+			res.status = .Failed
+			return
+		}
+		exe := transmute(string)(job.exe_buf[:job.exe_len])
+		if !os.path_exists(exe) {
+			job.outcome = .Failed
+			job.error_len = copy_fixed(job.error_buf[:], "Executable not found on disk")
+			res.status = .Failed
+			res.value_ptr = user_data
+			return
+		}
+		slab, ok_s := os.memory_allocate(16384)
+		if !ok_s {
+			job.outcome = .Failed
+			res.status = .Failed
+			res.value_ptr = user_data
+			return
+		}
+		defer _ = os.memory_free(slab)
+		arena := memory.arena_make(slab)
+		code, started := os.run_process(&arena, exe, nil)
+		if started && code == 0 {
+			job.outcome = .Succeeded
+			res.status = .Ok
+		} else {
+			job.outcome = .Failed
+			job.error_len = copy_fixed(job.error_buf[:], "Program failed to start")
+			res.status = .Failed
+		}
+		res.value_ptr = user_data
+	}
+}
+
+catalog_submit_launch :: proc(pool: ^tasks.Task_Pool, exe_path: string, app_label: string, job: ^Launch_Job) -> tasks.Task_Ticket {
+	if pool == nil || job == nil || len(exe_path) == 0 {
+		return tasks.Task_Ticket{channel = CHANNEL_LAUNCH, status = .Failed}
+	}
+	job^ = Launch_Job{outcome = .Pending}
+	job.exe_len = copy_fixed(job.exe_buf[:], exe_path)
+	job.name_len = copy_fixed(job.name_buf[:], app_label)
+	return tasks.pool_submit(pool, CHANNEL_LAUNCH, launch_worker, rawptr(job))
+}
+
+// Non-blocking suite manifest fetch worker (`atelier-<version>-<platform>.json`).
+@(private)
+suite_manifest_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Result) {
+	ctx := context_default()
+	push_context ctx {
+		job := (^Suite_Manifest_Job)(user_data)
+		if job == nil || job.url_len <= 0 {
+			res.status = .Failed
+			return
+		}
+		slab, ok_s := os.memory_allocate(MAX_FEED_BYTES)
+		if !ok_s {
+			job.status = .Failed
+			res.status = .Failed
+			res.value_ptr = user_data
+			return
+		}
+		defer _ = os.memory_free(slab)
+
+		url := transmute(string)(job.url_buf[:job.url_len])
+		blen, _, ok_http := http_get_url(url, slab, nil, 15000)
+		if !ok_http || blen <= 0 {
+			job.status = .Failed
+			res.status = .Failed
+			res.value_ptr = user_data
+			return
+		}
+		n, ok_p := suite_newer_of(job.carried, slab[:blen], job.newer[:])
+		if !ok_p {
+			job.status = .Failed
+			res.status = .Failed
+			res.value_ptr = user_data
+			return
+		}
+		job.newer_count = n
+		job.status = .Loaded
+		res.status = .Ok
+		res.value_int = i64(n)
+		res.value_ptr = user_data
+	}
+}
+
+catalog_submit_suite_manifest :: proc(
+	pool:    ^tasks.Task_Pool,
+	url:     string,
+	version: string,
+	carried: []Bundle_Program,
+	job:     ^Suite_Manifest_Job,
+) -> tasks.Task_Ticket {
+	if pool == nil || job == nil || len(url) == 0 {
+		return tasks.Task_Ticket{channel = CHANNEL_SUITE_MANIFEST, status = .Failed}
+	}
+	job^ = Suite_Manifest_Job{carried = carried, status = .Pending}
+	job.url_len = copy_fixed(job.url_buf[:], url)
+	job.version_len = copy_fixed(job.version_buf[:], version)
+	return tasks.pool_submit(pool, CHANNEL_SUITE_MANIFEST, suite_manifest_worker, rawptr(job))
+}
+
+// Non-blocking own-setup worker (`gt:setup` facts / install / uninstall).
+@(private)
+own_setup_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Result) {
+	ctx := context_default()
+	push_context ctx {
+		job := (^Own_Setup_Job)(user_data)
+		if job == nil {
+			res.status = .Failed
+			return
+		}
+		running := transmute(string)(job.running_exe_buf[:job.running_exe_len])
+		inst_dir := transmute(string)(job.install_dir_buf[:job.install_dir_len])
+		apps_dir := transmute(string)(job.apps_dir_buf[:job.apps_dir_len])
+
+		ok := false
+		switch job.op {
+		case .Facts:
+			slab, ok_s := os.memory_allocate(16384)
+			if ok_s {
+				arena := memory.arena_make(slab)
+				f := own_collect_facts(&arena, running, inst_dir, apps_dir)
+				job.facts_state = f.state
+				job.facts_vlen = copy_fixed(job.facts_version[:], f.version)
+				job.facts_elen = copy_fixed(job.facts_exe[:], f.exe)
+				_ = os.memory_free(slab)
+				ok = true
+			}
+		case .Install:
+			ok, job.msg_len = own_install_to(running, inst_dir, apps_dir, job.msg_buf[:])
+			if ok {
+				slab, ok_s := os.memory_allocate(16384)
+				if ok_s {
+					arena := memory.arena_make(slab)
+					f := own_collect_facts(&arena, running, inst_dir, apps_dir)
+					job.facts_state = f.state
+					job.facts_vlen = copy_fixed(job.facts_version[:], f.version)
+					job.facts_elen = copy_fixed(job.facts_exe[:], f.exe)
+					_ = os.memory_free(slab)
+				}
+			}
+		case .Uninstall:
+			ok, job.msg_len = own_uninstall_from(inst_dir, apps_dir, job.msg_buf[:])
+			if ok {
+				job.facts_state = .Not_Installed
+				job.facts_vlen = 0
+				job.facts_elen = 0
+			}
+		}
+		job.status = .Succeeded if ok else .Failed
+		res.status = .Ok if ok else .Failed
+		res.value_ptr = user_data
+	}
+}
+
+catalog_submit_own_setup :: proc(
+	pool:        ^tasks.Task_Pool,
+	op:          Own_Setup_Op,
+	running_exe: string,
+	install_dir: string,
+	apps_dir:    string,
+	job:         ^Own_Setup_Job,
+) -> tasks.Task_Ticket {
+	if pool == nil || job == nil {
+		return tasks.Task_Ticket{channel = CHANNEL_OWN_SETUP, status = .Failed}
+	}
+	job^ = Own_Setup_Job{op = op, status = .Pending}
+	job.running_exe_len = copy_fixed(job.running_exe_buf[:], running_exe)
+	job.install_dir_len = copy_fixed(job.install_dir_buf[:], install_dir)
+	job.apps_dir_len = copy_fixed(job.apps_dir_buf[:], apps_dir)
+	return tasks.pool_submit(pool, CHANNEL_OWN_SETUP, own_setup_worker, rawptr(job))
+}
+
 // Cancels and waits for all Atelier worker channels before freeing app buffers.
 catalog_cancel_and_wait_all :: proc(pool: ^tasks.Task_Pool, app_count: int) {
 	if pool == nil do return
 	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_FEED)
 	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_CONFIG_SAVE)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_SELF_UPDATE)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_SUITE_MANIFEST)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_CRASH_READ)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_DESKTOP)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_STORE_SAVE)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_OWN_SETUP)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_LAUNCH)
+	_ = tasks.pool_cancel_and_wait(pool, CHANNEL_BUNDLE_STATUS)
 	limit := app_count
 	if limit > MAX_APPS do limit = MAX_APPS
 	for index in 0 ..< limit {

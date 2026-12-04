@@ -1,0 +1,876 @@
+module atelier
+
+// Self-extracting Zip bundle reader/validator (`gt:archive` + `formula:json` +
+// `formula:crypto`), suite update comparison (`src/suite.odin` parity),
+// signed release verification (`gt:update` + `gt:signing`), NixOS flake line
+// helpers, and Atelier's own install/uninstall/facts (`gt:setup`).
+// Zero mutable package globals; all large buffers heap-allocated (< 4 KiB stack).
+
+import "base:target"
+import "formula:crypto"
+import "formula:format"
+import "formula:json"
+import "formula:memory"
+import "formula:os"
+import "formula:path"
+import "formula:strings"
+import "formula:temporal"
+import "gt:archive"
+import "gt:fsx"
+import "gt:i18n"
+import "gt:setup"
+import "gt:signing"
+import "gt:timefmt"
+import "gt:update"
+
+BUNDLE_MANIFEST_PATH :: "atelier/bundle.json"
+BUNDLE_SCHEMA        :: Bundle_Schema(1)
+SMALL_FILE_LIMIT     :: i64(16 << 20)
+MAX_BUNDLE_LICENCES  :: 8
+MAX_BUNDLE_BESIDE    :: 8
+
+Bundle_Error :: enum u8 {
+	None         = 0,
+	No_Bundle    = 1,
+	Bad_Manifest = 2,
+}
+
+Bundle_Licence :: struct {
+	title: string,
+	file:  string,
+}
+
+Bundle_Beside :: struct {
+	file:   string,
+	size:   i64,
+	sha256: string,
+}
+
+Bundle_Program :: struct {
+	slug:       string,
+	name:       string,
+	tagline:    string,
+	version:    string,
+	repository: string,
+	site:       string,
+	file:       string,
+	size:       i64,
+	sha256:     string,
+	logo:       string,
+	licences:   []Bundle_Licence,
+	beside:     []Bundle_Beside,
+	own:        bool,
+}
+
+Bundle :: struct {
+	loaded:     bool,
+	schema:     Bundle_Schema,
+	platform:   string,
+	made:       string,
+	made_ms:    timefmt.Epoch_Ms,
+	programs:   []Bundle_Program,
+	index:      archive.Index,
+	index_slab: []u8,
+	json_slab:  []u8,
+}
+
+// A program carried by a newer Atelier release that is newer than this copy.
+Suite_Newer_Program :: struct {
+	slug_buf:    [ID_CAPACITY]u8,
+	slug_len:    int,
+	name_buf:    [NAME_CAPACITY]u8,
+	name_len:    int,
+	version_buf: [VERSION_CAPACITY]u8,
+	version_len: int,
+}
+
+newer_slug :: proc "contextless" (n: ^Suite_Newer_Program) -> string {
+	if n == nil || n.slug_len <= 0 do return ""
+	return transmute(string)(n.slug_buf[:n.slug_len])
+}
+
+newer_name :: proc "contextless" (n: ^Suite_Newer_Program) -> string {
+	if n == nil || n.name_len <= 0 do return ""
+	return transmute(string)(n.name_buf[:n.name_len])
+}
+
+newer_version :: proc "contextless" (n: ^Suite_Newer_Program) -> string {
+	if n == nil || n.version_len <= 0 do return ""
+	return transmute(string)(n.version_buf[:n.version_len])
+}
+
+// ============================================================================
+// Validation & RFC 3339 Timestamp Parsing
+// ============================================================================
+
+bundle_slug_ok :: proc "contextless" (s: string) -> bool {
+	if len(s) == 0 do return false
+	for c in transmute([]u8)s {
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok do return false
+	}
+	return true
+}
+
+bundle_sha256_ok :: proc "contextless" (s: string) -> bool {
+	return update.hex_digest_ok(s)
+}
+
+@(private)
+parse_2digits :: proc "contextless" (s: string) -> (val: int, ok: bool) {
+	if len(s) != 2 do return 0, false
+	a := s[0]
+	b := s[1]
+	if a < '0' || a > '9' || b < '0' || b > '9' do return 0, false
+	return int(a - '0') * 10 + int(b - '0'), true
+}
+
+@(private)
+parse_4digits :: proc "contextless" (s: string) -> (val: int, ok: bool) {
+	if len(s) != 4 do return 0, false
+	hi, ok1 := parse_2digits(s[:2])
+	lo, ok2 := parse_2digits(s[2:])
+	if !ok1 || !ok2 do return 0, false
+	return hi * 100 + lo, true
+}
+
+// Parses `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` into UTC milliseconds since 1970.
+parse_made_timestamp_ms :: proc "contextless" (made: string) -> timefmt.Epoch_Ms {
+	if len(made) < 10 do return timefmt.Epoch_Ms(0)
+	if made[4] != '-' || made[7] != '-' do return timefmt.Epoch_Ms(0)
+	yr, ok_y := parse_4digits(made[0:4])
+	mo, ok_m := parse_2digits(made[5:7])
+	dy, ok_d := parse_2digits(made[8:10])
+	if !ok_y || !ok_m || !ok_d do return timefmt.Epoch_Ms(0)
+	d, ok_pd := temporal.plain_date_make(i32(yr), u8(mo), u8(dy))
+	if !ok_pd do return timefmt.Epoch_Ms(0)
+	sec := temporal.days_since_epoch(d) * temporal.SECONDS_PER_DAY
+	if len(made) >= 19 && (made[10] == 'T' || made[10] == ' ') && made[13] == ':' && made[16] == ':' {
+		hr, ok_h := parse_2digits(made[11:13])
+		mi, ok_i := parse_2digits(made[14:16])
+		sc, ok_s := parse_2digits(made[17:19])
+		if ok_h && ok_i && ok_s && hr < 24 && mi < 60 && sc < 60 {
+			sec += i64(hr) * 3600 + i64(mi) * 60 + i64(sc)
+		}
+	}
+	return timefmt.Epoch_Ms(f64(sec) * 1000.0)
+}
+
+// ============================================================================
+// Bundle Open / Parse / Read / Destroy (`gt:archive`)
+// ============================================================================
+
+bundle_destroy :: proc(b: ^Bundle) {
+	if b == nil do return
+	if len(b.json_slab) > 0 {
+		_ = os.memory_free(b.json_slab)
+	}
+	if len(b.index_slab) > 0 {
+		_ = os.memory_free(b.index_slab)
+	}
+	b^ = Bundle{}
+}
+
+// Parses a `bundle.json` payload into `b` (allocating parsed strings/slices inside `b.json_slab`).
+bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
+	if b == nil || len(data) == 0 do return false
+	if len(b.json_slab) > 0 {
+		_ = os.memory_free(b.json_slab)
+		b.json_slab = nil
+	}
+
+	slab_cap := len(data) * 16 + 65536
+	if slab_cap < 128 * 1024 do slab_cap = 128 * 1024
+	slab, ok_s := os.memory_allocate(slab_cap)
+	if !ok_s do return false
+	b.json_slab = slab
+	arena := memory.arena_make(slab)
+
+	// Clone raw JSON into the persistent slab so parsed string views outlive `data`.
+	cloned_bytes, ok_cb := memory.arena_clone_bytes(&arena, data)
+	if !ok_cb do return false
+	json_text := transmute(string)cloned_bytes
+
+	tape, perr := json.tape_parse(&arena, json_text)
+	if perr.kind != .None do return false
+	root := json.tape_root(&tape)
+	if json.tape_kind(&tape, root) != .Object do return false
+
+	schema_val, has_schema := json.tape_object_get(&tape, root, "schema")
+	if !has_schema do return false
+	schema_int, ok_sch := json.tape_int(&tape, schema_val)
+	if !ok_sch || Bundle_Schema(schema_int) != BUNDLE_SCHEMA do return false
+
+	plat_str := ""
+	if v, has := json.tape_object_get(&tape, root, "platform"); has {
+		if s, sok := json.tape_string(&tape, v); sok do plat_str = s
+	}
+	made_str := ""
+	if v, has := json.tape_object_get(&tape, root, "made"); has {
+		if s, sok := json.tape_string(&tape, v); sok do made_str = s
+	}
+
+	progs_arr, has_progs := json.tape_object_get(&tape, root, "programs")
+	if !has_progs || json.tape_kind(&tape, progs_arr) != .Array do return false
+
+	// Pass 1: count programs.
+	p_count := 0
+	elem, has_elem := json.tape_array_first(&tape, progs_arr)
+	for has_elem {
+		p_count += 1
+		elem, has_elem = json.tape_array_next(&tape, progs_arr, elem)
+	}
+	progs, ok_p := memory.arena_allocate_slice(&arena, Bundle_Program, p_count)
+	if !ok_p do return false
+
+	// Pass 2: parse and strictly validate every program entry.
+	idx := 0
+	elem, has_elem = json.tape_array_first(&tape, progs_arr)
+	for has_elem && idx < p_count {
+		if json.tape_kind(&tape, elem) != .Object do return false
+		p := Bundle_Program{own = false}
+		if v, has := json.tape_object_get(&tape, elem, "slug"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.slug = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "name"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.name = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "tagline"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.tagline = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "version"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.version = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "repository"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.repository = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "site"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.site = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "file"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.file = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "size"); has {
+			if iv, ok := json.tape_int(&tape, v); ok do p.size = iv
+		}
+		if v, has := json.tape_object_get(&tape, elem, "sha256"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.sha256 = s
+		}
+		if v, has := json.tape_object_get(&tape, elem, "logo"); has {
+			if s, ok := json.tape_string(&tape, v); ok do p.logo = s
+		}
+
+		// Strict validation matching `src/bundle.odin`.
+		if len(p.slug) == 0 || len(p.name) == 0 || len(p.version) == 0 || len(p.file) == 0 ||
+		   p.size <= 0 || !bundle_slug_ok(p.slug) || !bundle_sha256_ok(p.sha256) || p.slug == APP_NAME {
+			return false
+		}
+
+		// Parse optional `licences` array.
+		if l_arr, has_l := json.tape_object_get(&tape, elem, "licences"); has_l && json.tape_kind(&tape, l_arr) == .Array {
+			l_cnt := 0
+			le, has_le := json.tape_array_first(&tape, l_arr)
+			for has_le {
+				l_cnt += 1
+				le, has_le = json.tape_array_next(&tape, l_arr, le)
+			}
+			if l_cnt > 0 {
+				lics, ok_l := memory.arena_allocate_slice(&arena, Bundle_Licence, l_cnt)
+				if !ok_l do return false
+				li := 0
+				le, has_le = json.tape_array_first(&tape, l_arr)
+				for has_le && li < l_cnt {
+					if json.tape_kind(&tape, le) == .Object {
+						lt := ""
+						lf := ""
+						if tv, has_t := json.tape_object_get(&tape, le, "title"); has_t {
+							if s, ok := json.tape_string(&tape, tv); ok do lt = s
+						}
+						if fv, has_f := json.tape_object_get(&tape, le, "file"); has_f {
+							if s, ok := json.tape_string(&tape, fv); ok do lf = s
+						}
+						lics[li] = Bundle_Licence{title = lt, file = lf}
+						li += 1
+					}
+					le, has_le = json.tape_array_next(&tape, l_arr, le)
+				}
+				p.licences = lics[:li]
+			}
+		}
+
+		// Parse and validate optional `beside` array.
+		if b_arr, has_b := json.tape_object_get(&tape, elem, "beside"); has_b && json.tape_kind(&tape, b_arr) == .Array {
+			b_cnt := 0
+			be, has_be := json.tape_array_first(&tape, b_arr)
+			for has_be {
+				b_cnt += 1
+				be, has_be = json.tape_array_next(&tape, b_arr, be)
+			}
+			if b_cnt > 0 {
+				bes, ok_b := memory.arena_allocate_slice(&arena, Bundle_Beside, b_cnt)
+				if !ok_b do return false
+				bi := 0
+				be, has_be = json.tape_array_first(&tape, b_arr)
+				for has_be && bi < b_cnt {
+					if json.tape_kind(&tape, be) != .Object do return false
+					bf := ""
+					bs := i64(-1)
+					bsha := ""
+					if fv, has_f := json.tape_object_get(&tape, be, "file"); has_f {
+						if s, ok := json.tape_string(&tape, fv); ok do bf = s
+					}
+					if sv, has_s := json.tape_object_get(&tape, be, "size"); has_s {
+						if iv, ok := json.tape_int(&tape, sv); ok do bs = iv
+					}
+					if hv, has_h := json.tape_object_get(&tape, be, "sha256"); has_h {
+						if s, ok := json.tape_string(&tape, hv); ok do bsha = s
+					}
+					base_name := bf
+					if sl := strings.last_index_byte(bf, '/'); sl >= 0 do base_name = bf[sl + 1:]
+					stem := strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(base_name, ".dll"), ".com"), ".exe")
+					if bs < 0 || !bundle_sha256_ok(bsha) || !bundle_slug_ok(stem) do return false
+					bes[bi] = Bundle_Beside{file = bf, size = bs, sha256 = bsha}
+					bi += 1
+					be, has_be = json.tape_array_next(&tape, b_arr, be)
+				}
+				p.beside = bes[:bi]
+			}
+		}
+
+		progs[idx] = p
+		idx += 1
+		elem, has_elem = json.tape_array_next(&tape, progs_arr, elem)
+	}
+
+	b.schema = BUNDLE_SCHEMA
+	b.platform = plat_str
+	b.made = made_str
+	b.made_ms = parse_made_timestamp_ms(made_str)
+	b.programs = progs[:idx]
+	b.loaded = true
+	return true
+}
+
+// Opens a bundle Zip (or executable with appended Zip) from raw bytes via `gt:archive`.
+bundle_open_bytes :: proc(b: ^Bundle, zip_bytes: []u8) -> Bundle_Error {
+	if b == nil || len(zip_bytes) == 0 do return .No_Bundle
+	bundle_destroy(b)
+
+	cap_bytes := len(zip_bytes) + 256 * 1024
+	slab, ok_s := os.memory_allocate(cap_bytes)
+	if !ok_s do return .No_Bundle
+	b.index_slab = slab
+	arena := memory.arena_make(slab)
+
+	copied, ok_c := memory.arena_clone_bytes(&arena, zip_bytes)
+	if !ok_c {
+		bundle_destroy(b)
+		return .No_Bundle
+	}
+	idx, aerr := archive.open_bytes(&arena, copied, .Zip)
+	if aerr != .None {
+		bundle_destroy(b)
+		return .No_Bundle
+	}
+	b.index = idx
+
+	// Read manifest into a temporary heap buffer.
+	m_slab, ok_m := os.memory_allocate(256 * 1024)
+	if !ok_m {
+		bundle_destroy(b)
+		return .Bad_Manifest
+	}
+	defer _ = os.memory_free(m_slab)
+	m_arena := memory.arena_make(m_slab)
+
+	manifest_data, rerr := archive.read(&m_arena, &b.index, BUNDLE_MANIFEST_PATH, SMALL_FILE_LIMIT)
+	if rerr == .Not_Found {
+		bundle_destroy(b)
+		return .No_Bundle
+	}
+	if rerr != .None || !bundle_parse(b, manifest_data) {
+		bundle_destroy(b)
+		return .Bad_Manifest
+	}
+	return .None
+}
+
+// Opens a bundle Zip (or self-extracting executable) from disk via `gt:archive`.
+bundle_open :: proc(b: ^Bundle, file_path: string) -> Bundle_Error {
+	if b == nil || len(file_path) == 0 do return .No_Bundle
+	fsize, ok_sz := os.file_size(file_path)
+	if !ok_sz || fsize <= 0 do return .No_Bundle
+
+	slab_cap := int(fsize) + 256 * 1024
+	slab, ok_s := os.memory_allocate(slab_cap)
+	if !ok_s do return .No_Bundle
+	bundle_destroy(b)
+	b.index_slab = slab
+	arena := memory.arena_make(slab)
+
+	idx, aerr := archive.open_file_as(&arena, file_path, .Zip)
+	if aerr != .None {
+		bundle_destroy(b)
+		return .No_Bundle
+	}
+	b.index = idx
+
+	m_slab, ok_m := os.memory_allocate(256 * 1024)
+	if !ok_m {
+		bundle_destroy(b)
+		return .Bad_Manifest
+	}
+	defer _ = os.memory_free(m_slab)
+	m_arena := memory.arena_make(m_slab)
+
+	manifest_data, rerr := archive.read(&m_arena, &b.index, BUNDLE_MANIFEST_PATH, SMALL_FILE_LIMIT)
+	if rerr == .Not_Found {
+		bundle_destroy(b)
+		return .No_Bundle
+	}
+	if rerr != .None || !bundle_parse(b, manifest_data) {
+		bundle_destroy(b)
+		return .Bad_Manifest
+	}
+	return .None
+}
+
+bundle_read :: proc "contextless" (b: ^Bundle, arena: ^memory.Arena, name: string) -> (data: []u8, err: archive.Error) {
+	if b == nil || !b.loaded do return nil, .Not_Found
+	return archive.read(arena, &b.index, name, SMALL_FILE_LIMIT)
+}
+
+bundle_find_program :: proc "contextless" (b: ^Bundle, slug: string) -> (prog: ^Bundle_Program, found: bool) {
+	if b == nil || !b.loaded do return nil, false
+	for i in 0 ..< len(b.programs) {
+		if b.programs[i].slug == slug do return &b.programs[i], true
+	}
+	return nil, false
+}
+
+// Extracts one carried program and its `beside` files from `b` into `scratch_root/<slug>-<version>/`,
+// verifying size and constant-time SHA-256 before making executable on Linux.
+bundle_take_out :: proc(
+	b:            ^Bundle,
+	p:            Bundle_Program,
+	scratch_root: string,
+	out_path_buf: []u8,
+) -> (out_len: int, why: string) {
+	if b == nil || !b.loaded || len(scratch_root) == 0 {
+		return 0, "this system names no cache folder"
+	}
+	read_cap := int(p.size) + 1024 * 1024
+	if read_cap < 2 * 1024 * 1024 do read_cap = 2 * 1024 * 1024
+	slab, ok_s := os.memory_allocate(read_cap)
+	if !ok_s do return 0, "out of memory reading program from bundle"
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	data, rerr := archive.read(&arena, &b.index, p.file, 0)
+	if rerr != .None do return 0, "the file cannot be read from the bundle"
+	if i64(len(data)) != p.size || !sha256_verify(data, p.sha256) {
+		return 0, "the file in the bundle is damaged: its size or its SHA-256 differs"
+	}
+
+	sub_name_sb := strings.builder_make(&arena)
+	_ = strings.builder_append_string(&sub_name_sb, p.slug)
+	_ = strings.builder_append_byte(&sub_name_sb, '-')
+	_ = strings.builder_append_string(&sub_name_sb, p.version)
+	folder, ok_f := path.join(&arena, scratch_root, strings.builder_to_string(&sub_name_sb))
+	if !ok_f do return 0, "the scratch folder cannot be made"
+	if !os.make_directory_all(folder) && !os.is_directory(folder) {
+		return 0, "the scratch folder cannot be made"
+	}
+
+	base_name := path.base_name(p.file)
+	out_file, ok_o := path.join(&arena, folder, base_name)
+	if !ok_o do return 0, "the file cannot be written to the scratch folder"
+	if !fsx.write_file_atomic(out_file, data) {
+		return 0, "the file cannot be written to the scratch folder"
+	}
+	when target.OS != .Windows {
+		if !os.set_file_mode(out_file, 0o755) {
+			return 0, "the file cannot be made runnable"
+		}
+	}
+
+	// Extract any beside files (DLLs, .com console launchers on Windows).
+	for x in p.beside {
+		b_cap := int(x.size) + 256 * 1024
+		if b_cap < 512 * 1024 do b_cap = 512 * 1024
+		b_slab, ok_bs := os.memory_allocate(b_cap)
+		if !ok_bs do return 0, "a file that goes beside the program cannot be read from the bundle"
+		b_arena := memory.arena_make(b_slab)
+		b_data, b_err := archive.read(&b_arena, &b.index, x.file, 0)
+		if b_err != .None {
+			_ = os.memory_free(b_slab)
+			return 0, "a file that goes beside the program cannot be read from the bundle"
+		}
+		if i64(len(b_data)) != x.size || !sha256_verify(b_data, x.sha256) {
+			_ = os.memory_free(b_slab)
+			return 0, "a file that goes beside the program is damaged in the bundle"
+		}
+		x_name := path.base_name(x.file)
+		x_out, ok_xo := path.join(&b_arena, folder, x_name)
+		wrote := ok_xo && fsx.write_file_atomic(x_out, b_data)
+		_ = os.memory_free(b_slab)
+		if !wrote do return 0, "a file that goes beside the program cannot be written to the scratch folder"
+	}
+
+	return copy_fixed(out_path_buf, out_file), ""
+}
+
+// Re-checks a previously extracted scratch file against its expected size and SHA-256.
+bundle_check_scratch :: proc(file_path: string, expected_size: i64, expected_sha256: string) -> string {
+	if len(file_path) == 0 do return "the file taken out cannot be read"
+	fsize, ok_sz := os.file_size(file_path)
+	if !ok_sz || fsize != expected_size do return "the file taken out changed: its size or its SHA-256 differs"
+	slab, ok_m := os.memory_allocate(int(fsize) + 4096)
+	if !ok_m do return "the file taken out cannot be read"
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+	data, ok_r := os.read_entire_file(&arena, file_path)
+	if !ok_r do return "the file taken out cannot be read"
+	if !sha256_verify(data, expected_sha256) {
+		return "the file taken out changed: its size or its SHA-256 differs"
+	}
+	return ""
+}
+
+// ============================================================================
+// NixOS Flake Helpers (`src/bundle.odin` parity)
+// ============================================================================
+
+flake_of :: proc "contextless" (arena: ^memory.Arena, repository: string) -> string {
+	if arena == nil do return ""
+	PREFIX :: "https://github.com/"
+	if !strings.has_prefix(repository, PREFIX) do return ""
+	rest := repository[len(PREFIX):]
+	for len(rest) > 0 && rest[len(rest) - 1] == '/' {
+		rest = rest[:len(rest) - 1]
+	}
+	rest = strings.trim_suffix(rest, ".git")
+	if len(rest) == 0 do return ""
+	b := strings.builder_make(arena)
+	if !strings.builder_append_string(&b, "github:") || !strings.builder_append_string(&b, rest) do return ""
+	return strings.builder_to_string(&b)
+}
+
+nix_line :: proc "contextless" (arena: ^memory.Arena, repository: string) -> string {
+	if arena == nil do return ""
+	fl := flake_of(arena, repository)
+	if len(fl) == 0 do return ""
+	b := strings.builder_make(arena)
+	if !strings.builder_append_string(&b, "nix profile add ") || !strings.builder_append_string(&b, fl) do return ""
+	return strings.builder_to_string(&b)
+}
+
+// ============================================================================
+// Suite Update Comparison (`src/suite.odin` parity)
+// ============================================================================
+
+suite_manifest_name :: proc "contextless" (arena: ^memory.Arena, version: string, platform: string) -> string {
+	if arena == nil do return ""
+	args := [2]format.Value{format.value(version), format.value(platform)}
+	if out, ok := format.format_arena(arena, "atelier-{0}-{1}.json", args[:]); ok do return out
+	return ""
+}
+
+// Computes the programs in `published` newer than in `carried` into `out`.
+suite_newer :: proc "contextless" (
+	carried:   []Bundle_Program,
+	published: []Bundle_Program,
+	out:       []Suite_Newer_Program,
+) -> int {
+	count := 0
+	for p in published {
+		if count >= len(out) do break
+		have := ""
+		for c in carried {
+			if !c.own && c.slug == p.slug {
+				have = c.version
+				break
+			}
+		}
+		if len(have) > 0 {
+			order, ok := update.version_compare(p.version, have)
+			if !ok || order <= 0 do continue
+		}
+		item := &out[count]
+		item^ = Suite_Newer_Program{}
+		item.slug_len = copy_fixed(item.slug_buf[:], p.slug)
+		item.name_len = copy_fixed(item.name_buf[:], p.name)
+		item.version_len = copy_fixed(item.version_buf[:], p.version)
+		count += 1
+	}
+	return count
+}
+
+// Parses a published `atelier-<ver>-<platform>.json` manifest and computes newer programs vs `carried`.
+suite_newer_of :: proc(
+	carried: []Bundle_Program,
+	data:    []u8,
+	out:     []Suite_Newer_Program,
+) -> (count: int, ok: bool) {
+	b := Bundle{}
+	defer bundle_destroy(&b)
+	if !bundle_parse(&b, data) do return 0, false
+	return suite_newer(carried, b.programs, out), true
+}
+
+suite_available :: proc "contextless" (newer: []Suite_Newer_Program, slug: string) -> string {
+	for i in 0 ..< len(newer) {
+		n := newer[i]
+		if n.slug_len > 0 && transmute(string)(n.slug_buf[:n.slug_len]) == slug {
+			return transmute(string)(n.version_buf[:n.version_len])
+		}
+	}
+	return ""
+}
+
+suite_banner :: proc "contextless" (
+	arena:   ^memory.Arena,
+	lc:      ^Language_Context,
+	version: string,
+	newer:   []Suite_Newer_Program,
+) -> string {
+	if arena == nil do return ""
+	if len(newer) == 0 {
+		tmpl := tr(lc, "A newer suite is available (Atelier %s).")
+		if out, ok := i18n.format_string(arena, tmpl, version); ok do return out
+		return tmpl
+	}
+	list_buf: [256]u8
+	list_arena := memory.arena_make(list_buf[:])
+	lb := strings.builder_make(&list_arena)
+	for i in 0 ..< len(newer) {
+		n := newer[i]
+		if i > 0 do _ = strings.builder_append_string(&lb, ", ")
+		_ = strings.builder_append_string(&lb, transmute(string)(n.name_buf[:n.name_len]))
+		_ = strings.builder_append_byte(&lb, ' ')
+		_ = strings.builder_append_string(&lb, transmute(string)(n.version_buf[:n.version_len]))
+	}
+	list_str := strings.builder_to_string(&lb)
+	tmpl := tr_count(
+		lc,
+		len(newer),
+		"A newer suite is available (Atelier %s): %s is newer than what this copy carries.",
+		"A newer suite is available (Atelier %s): %s are newer than what this copy carries.",
+	)
+	out := strings.builder_make(arena)
+	raw := transmute([]u8)tmpl
+	arg_idx := 0
+	i := 0
+	for i < len(raw) {
+		if raw[i] == '%' && i + 1 < len(raw) {
+			next := raw[i + 1]
+			if next == '%' {
+				_ = strings.builder_append_byte(&out, '%')
+				i += 2
+				continue
+			}
+			if next == 's' && arg_idx < 2 {
+				_ = strings.builder_append_string(&out, version if arg_idx == 0 else list_str)
+				arg_idx += 1
+				i += 2
+				continue
+			}
+		}
+		_ = strings.builder_append_byte(&out, raw[i])
+		i += 1
+	}
+	return strings.builder_to_string(&out)
+}
+
+// ============================================================================
+// Signed Release Verification (`gt:signing` + `gt:update`)
+// ============================================================================
+
+verify_signed_release :: proc(
+	arena:          ^memory.Arena,
+	product:        update.Product,
+	manifest_bytes: []u8,
+	signature_text: string,
+	target_rel:     update.Release_Target,
+) -> (manifest: update.Manifest, err: update.Error) {
+	// Pre-validate Ed25519 key and detached signature format through `gt:signing`.
+	pub, key_err := signing.public_key_decode(product.public_key)
+	if key_err != .None do return update.Manifest{}, .Bad_Public_Key
+	sig, sig_err := signing.signature_decode(signature_text)
+	if sig_err != .None do return update.Manifest{}, .Bad_Encoding
+
+	msg, ok_m := update.signed_bytes(arena, product, manifest_bytes)
+	if !ok_m do return update.Manifest{}, .Too_Long
+	if signing.verify(pub, msg, sig) != .None {
+		return update.Manifest{}, .Bad_Signature
+	}
+	return update.check_release(arena, product, manifest_bytes, signature_text, target_rel, require_signature = true)
+}
+
+// ============================================================================
+// Atelier Own Row & Self-Setup (`src/own.odin` + `gt:setup` parity)
+// ============================================================================
+
+own_program_meta :: proc "contextless" () -> Bundle_Program {
+	return Bundle_Program{
+		slug       = APP_NAME,
+		name       = APP_TITLE,
+		tagline    = "App manager",
+		version    = APP_VERSION,
+		repository = "https://github.com/sachahjkl/atelier",
+		site       = WEBSITE_URL,
+		own        = true,
+	}
+}
+
+atelier_desktop_entry_spec :: proc "contextless" (exe_path: string) -> setup.Desktop_Entry_Spec {
+	return setup.Desktop_Entry_Spec{
+		name         = APP_TITLE,
+		generic_name = "Software Installer",
+		comment      = "Installer and updater for Froment Software apps",
+		exec_path    = exe_path,
+		icon         = APP_NAME,
+		categories   = "System;PackageManager;Utility;",
+		keywords     = "install;programs;suite;froment;",
+		wm_class     = APP_NAME,
+		entry_marker = ENTRY_MARKER,
+	}
+}
+
+// Maps `gt:setup.Facts` onto Atelier's `Program_Status` (parity with `src/own.odin`).
+own_status_of :: proc "contextless" (f: setup.Facts) -> Program_Status {
+	s := Program_Status{}
+	switch f.state {
+	case .Not_Installed, .Removal_Scheduled:
+		s.state = .Absent
+	case .Repair:
+		s.state = .Repair
+	case .This_Copy:
+		s.state = .Current
+	case .Nix_Package:
+		s.state = .Current
+		s.flags += {.By_Nix}
+	case .Other_Copy:
+		s.state = .Current
+		if order, ok := update.version_compare(f.version, APP_VERSION); ok {
+			if order < 0 {
+				s.state = .Older
+			} else if order > 0 {
+				s.state = .Newer
+			}
+		}
+	}
+	status_set_installed(&s, f.version)
+	if .Executable in f.parts {
+		status_set_program(&s, f.exe)
+	}
+	return s
+}
+
+// Inspects Atelier's own install facts in `install_dir` and `apps_dir` (worker/CLI only).
+own_collect_facts :: proc(arena: ^memory.Arena, running_exe: string, install_dir: string, apps_dir: string) -> setup.Facts {
+	f := setup.Facts{
+		dir      = install_dir,
+		running  = running_exe,
+		nixos    = setup.is_nixos(),
+		from_nix = setup.in_nix_store(running_exe),
+		scope    = .User,
+	}
+	if arena == nil || len(install_dir) == 0 {
+		f.state = setup.state_of(f)
+		return f
+	}
+	bin_name := "atelier.exe" if target.OS == .Windows else "atelier"
+	exe_path, ok_e := path.join(arena, install_dir, bin_name)
+	if ok_e {
+		f.exe = exe_path
+		if os.path_exists(exe_path) {
+			f.parts += {.Executable}
+			f.running_it = (running_exe == exe_path)
+		}
+	}
+	if manifest_path, ok_m := path.join(arena, install_dir, MANIFEST_FILE); ok_m && os.path_exists(manifest_path) {
+		f.parts += {.Manifest}
+		if ver, _, ok_r := setup.read_install_manifest(arena, manifest_path); ok_r {
+			f.version = ver
+		}
+	}
+	if len(apps_dir) > 0 {
+		if de_path, ok_d := path.join(arena, apps_dir, "atelier.desktop"); ok_d && os.path_exists(de_path) {
+			f.parts += {.Start_Launcher, .System_Record}
+		}
+	} else if .Manifest in f.parts {
+		f.parts += {.Start_Launcher, .System_Record}
+	}
+	f.state = setup.state_of(f)
+	return f
+}
+
+// Installs Atelier into `install_dir` (and writes its `.desktop` launcher into `apps_dir` on Linux).
+own_install_to :: proc(running_exe: string, install_dir: string, apps_dir: string, out_msg: []u8) -> (ok: bool, msg_len: int) {
+	if len(install_dir) == 0 {
+		return false, copy_fixed(out_msg, "install directory is empty")
+	}
+	slab, ok_m := os.memory_allocate(64 * 1024)
+	if !ok_m do return false, copy_fixed(out_msg, "out of memory")
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	if !os.make_directory_all(install_dir) && !os.is_directory(install_dir) {
+		return false, copy_fixed(out_msg, "cannot create Atelier install directory")
+	}
+	bin_name := "atelier.exe" if target.OS == .Windows else "atelier"
+	dest_exe, ok_p := path.join(&arena, install_dir, bin_name)
+	if !ok_p do return false, copy_fixed(out_msg, "cannot build destination path")
+
+	// Copy running binary if available and distinct from destination.
+	if len(running_exe) > 0 && running_exe != dest_exe && os.path_exists(running_exe) {
+		fsize, ok_sz := os.file_size(running_exe)
+		if !ok_sz || fsize <= 0 do return false, copy_fixed(out_msg, "cannot stat running executable")
+		c_slab, ok_cs := os.memory_allocate(int(fsize) + 4096)
+		if !ok_cs do return false, copy_fixed(out_msg, "out of memory copying executable")
+		c_arena := memory.arena_make(c_slab)
+		exe_bytes, ok_r := os.read_entire_file(&c_arena, running_exe)
+		wrote := ok_r && fsx.write_file_atomic(dest_exe, exe_bytes)
+		_ = os.memory_free(c_slab)
+		if !wrote do return false, copy_fixed(out_msg, "cannot copy Atelier executable")
+		when target.OS != .Windows {
+			_ = os.set_file_mode(dest_exe, 0o755)
+		}
+	}
+
+	files := [1]string{bin_name}
+	if !setup.write_install_manifest(install_dir, MANIFEST_FILE, "# Atelier install manifest", APP_VERSION, files[:]) {
+		return false, copy_fixed(out_msg, "cannot write install manifest")
+	}
+	if len(apps_dir) > 0 {
+		spec := atelier_desktop_entry_spec(dest_exe)
+		if !setup.write_desktop_entry(apps_dir, APP_NAME, spec) {
+			return false, copy_fixed(out_msg, "cannot write desktop entry")
+		}
+	}
+	return true, copy_fixed(out_msg, dest_exe)
+}
+
+// Uninstalls Atelier from `install_dir` and removes its managed `.desktop` entry.
+own_uninstall_from :: proc(install_dir: string, apps_dir: string, out_msg: []u8) -> (ok: bool, msg_len: int) {
+	if len(install_dir) == 0 {
+		return false, copy_fixed(out_msg, "install directory is empty")
+	}
+	slab, ok_m := os.memory_allocate(16 * 1024)
+	if !ok_m do return false, copy_fixed(out_msg, "out of memory")
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	if len(apps_dir) > 0 {
+		_ = setup.remove_desktop_entry(apps_dir, APP_NAME, ENTRY_MARKER)
+	}
+	bin_name := "atelier.exe" if target.OS == .Windows else "atelier"
+	if exe_path, ok_e := path.join(&arena, install_dir, bin_name); ok_e {
+		_ = os.remove_file(exe_path)
+	}
+	if man_path, ok_mp := path.join(&arena, install_dir, MANIFEST_FILE); ok_mp {
+		_ = os.remove_file(man_path)
+	}
+	return true, 0
+}

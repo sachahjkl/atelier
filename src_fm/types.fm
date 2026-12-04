@@ -1,0 +1,240 @@
+module atelier
+
+// Core Atelier identity constants, strong domain types, task channels,
+// embedded French i18n catalogue / licence / changelog assets, and Atelier's
+// graphite-and-warm-orange theme definitions. Zero mutable package globals.
+
+import "base:target"
+import "formula:memory"
+import "formula:os"
+import "gt:base"
+import "gt:i18n"
+import "gt:tasks"
+import "gt:ui"
+import "gt:update"
+
+APP_NAME       :: "atelier"
+APP_TITLE      :: "Atelier"
+VENDOR         :: "Froment Software"
+VENDOR_URL     :: "https://froment.software"
+WEBSITE_URL    :: "https://atelier.froment.software/"
+RELEASES_URL   :: "https://atelier.froment.software/changelog/"
+REPOSITORY     :: "sachahjkl/atelier"
+APP_VERSION    :: "0.12.11"
+ENTRY_MARKER   :: "X-Atelier-Managed"
+MANIFEST_FILE  :: ".atelier-install"
+
+when target.OS == .Windows {
+	APP_FOLDER :: "FromentSoftware\\Atelier"
+} else {
+	APP_FOLDER :: "FromentSoftware/Atelier"
+}
+
+// Embedded assets (read-only static byte arrays, zero mutable globals).
+FR_CATALOG_BYTES :: #load("../i18n/fr.txt")
+CHANGELOG_BYTES  :: #load("../CHANGELOG.md")
+LICENSE_BYTES    :: #load("../LICENSE")
+
+// Atelier signed update product matching `src/update/product.odin`.
+ATELIER_PRODUCT :: update.Product{
+	name         = APP_NAME,
+	sign_context = "atelier-update-v1\n",
+	public_key   = "ehDAC3cvEY1h1oKGWn_ZThoEQXuPbqE84puuPfjrRf4",
+	max_binary   = 1 << 30,
+	min_binary   = 1 << 20,
+}
+
+// ============================================================================
+// Strong Domain Types & Flag Masks
+// ============================================================================
+
+App_Index          :: distinct int
+Row_Index          :: distinct int
+Bundle_Schema      :: distinct int
+Catalog_Generation :: distinct u64
+
+View_Mode :: enum u8 {
+	Dashboard = 0,
+	Wizard    = 1,
+}
+
+App_Flag :: enum u8 {
+	Demo            = 0,
+	After_Update    = 1,
+	Nixos           = 2,
+	Known           = 3,
+	Suite_Asked     = 4,
+	Fail_Next       = 5,
+	Headless        = 6,
+	Programs_Ticked = 7,
+}
+App_Flags :: bit_set[App_Flag; u8]
+
+Row_Flag :: enum u8 {
+	Ticked       = 0,
+	Uninstalling = 1,
+	Close_First  = 2,
+	Show_Details = 3,
+	Own          = 4,
+	By_Nix       = 5,
+	Running      = 6,
+	Quits        = 7,
+}
+Row_Flags :: bit_set[Row_Flag; u8]
+
+// Dedicated `gt:tasks` channels so concurrent async jobs never cancel each other.
+CHANNEL_FEED           :: tasks.Channel(0)
+CHANNEL_CONFIG_SAVE    :: tasks.Channel(1)
+CHANNEL_SELF_UPDATE    :: tasks.Channel(2)
+CHANNEL_SUITE_MANIFEST :: tasks.Channel(3)
+CHANNEL_CRASH_READ     :: tasks.Channel(4)
+CHANNEL_DESKTOP        :: tasks.Channel(5)
+CHANNEL_STORE_SAVE     :: tasks.Channel(6)
+CHANNEL_OWN_SETUP      :: tasks.Channel(7)
+CHANNEL_LAUNCH         :: tasks.Channel(8)
+CHANNEL_BUNDLE_STATUS  :: tasks.Channel(9)
+CHANNEL_APP_BASE       :: tasks.Channel(16)
+
+// ============================================================================
+// Embedded Text Accessors
+// ============================================================================
+
+atelier_fr_catalog_text :: proc "contextless" () -> string {
+	b := FR_CATALOG_BYTES
+	return transmute(string)(b[:])
+}
+
+atelier_changelog_text :: proc "contextless" () -> string {
+	b := CHANGELOG_BYTES
+	return transmute(string)(b[:])
+}
+
+atelier_license_text :: proc "contextless" () -> string {
+	b := LICENSE_BYTES
+	return transmute(string)(b[:])
+}
+
+// ============================================================================
+// Atelier Brand Theme (Graphite + Warm Orange #ec7a43 / #c4532a)
+// ============================================================================
+
+atelier_theme_dark :: proc "contextless" () -> ui.Theme {
+	t := ui.theme_preset(.Dark)
+	t.name           = "Atelier Dark"
+	t.dark           = true
+	t.background     = base.color_hex(0x0f0f11ff)
+	t.surface        = base.color_hex(0x1a1a1dff)
+	t.surface_raised = base.color_hex(0x252529ff)
+	t.well           = base.color_hex(0x141416ff)
+	t.border         = base.color_hex(0x2e2e33ff)
+	t.text           = base.color_hex(0xece8e1ff)
+	t.text_weak      = base.color_hex(0x9a958dff)
+	t.text_faint     = base.color_hex(0x5d5953ff)
+	t.accent         = base.color_hex(0xec7a43ff)
+	t.accent_hover   = base.color_hex(0xf48c58ff)
+	t.accent_pressed = base.color_hex(0xd66630ff)
+	t.good           = base.color_hex(0x46a758ff)
+	t.warn           = base.color_hex(0xf5a524ff)
+	t.danger         = base.color_hex(0xe5484dff)
+	t.selection_bg   = base.color_hex(0x3a251bff)
+	t.focus_ring     = base.color_hex(0xec7a43ff)
+	t.accent_text    = ui.theme_ink_on(&t, t.accent)
+	t.danger_text    = ui.theme_ink_on(&t, t.danger)
+	t.selection_ink  = ui.theme_ink_on(&t, t.selection_bg)
+	return t
+}
+
+atelier_theme_light :: proc "contextless" () -> ui.Theme {
+	t := ui.theme_preset(.Light)
+	t.name           = "Atelier Light"
+	t.dark           = false
+	t.background     = base.color_hex(0xebe8e3ff)
+	t.surface        = base.color_hex(0xf6f4f0ff)
+	t.surface_raised = base.color_hex(0xffffffff)
+	t.well           = base.color_hex(0xe1ddd5ff)
+	t.border         = base.color_hex(0xd4cfc5ff)
+	t.text           = base.color_hex(0x1b1b1fff)
+	t.text_weak      = base.color_hex(0x6f6a63ff)
+	t.text_faint     = base.color_hex(0xa39e95ff)
+	t.accent         = base.color_hex(0xc4532aff)
+	t.accent_hover   = base.color_hex(0xd46338ff)
+	t.accent_pressed = base.color_hex(0xa9421dff)
+	t.good           = base.color_hex(0x2f8f46ff)
+	t.warn           = base.color_hex(0xc98a10ff)
+	t.danger         = base.color_hex(0xd93d42ff)
+	t.selection_bg   = base.color_hex(0xf6dfd4ff)
+	t.focus_ring     = base.color_hex(0xc4532aff)
+	t.accent_text    = ui.theme_ink_on(&t, t.accent)
+	t.danger_text    = ui.theme_ink_on(&t, t.danger)
+	t.selection_ink  = ui.theme_ink_on(&t, t.selection_bg)
+	return t
+}
+
+// ============================================================================
+// Caller-Owned i18n Loader (Zero Globals)
+// ============================================================================
+
+I18N_SLAB_BYTES :: 1024 * 1024
+
+Language_Context :: struct {
+	code_buf: [16]u8,
+	code_len: int,
+	slab:     []u8,
+	lang:     ^i18n.Language,
+	cache:    i18n.Cache,
+}
+
+lang_context_code :: proc "contextless" (lc: ^Language_Context) -> string {
+	if lc == nil || lc.code_len <= 0 do return "en"
+	return transmute(string)(lc.code_buf[:lc.code_len])
+}
+
+lang_context_destroy :: proc(lc: ^Language_Context) {
+	if lc == nil do return
+	if len(lc.slab) > 0 {
+		_ = os.memory_free(lc.slab)
+		lc.slab = nil
+	}
+	lc.lang = nil
+	lc.code_len = 0
+}
+
+// Loads `tag` ("en", "fr", "fr-FR", etc.) into `lc`'s heap-backed arena.
+// English returns `lang == nil` (passthrough with zero lookup cost).
+lang_context_set :: proc(lc: ^Language_Context, tag: string) -> bool {
+	if lc == nil do return false
+	i18n.cache_init(&lc.cache)
+	primary := i18n.primary_of(tag)
+	if len(primary) == 0 || primary == "en" {
+		lc.lang = nil
+		lc.code_len = copy_fixed(lc.code_buf[:], "en")
+		return true
+	}
+	if len(lc.slab) == 0 {
+		slab, ok := os.memory_allocate(I18N_SLAB_BYTES)
+		if !ok do return false
+		lc.slab = slab
+	}
+	arena := memory.arena_make(lc.slab)
+	program_cats := [1]i18n.Catalog{
+		{language = "fr", text = atelier_fr_catalog_text()},
+	}
+	loaded, _, ok := i18n.load(&arena, tag, program_cats[:], with_toolkit = true)
+	if !ok do return false
+	lc.lang = loaded
+	lc.code_len = copy_fixed(lc.code_buf[:], primary)
+	i18n.cache_invalidate(&lc.cache)
+	return true
+}
+
+tr :: proc "contextless" (lc: ^Language_Context, text: string) -> string {
+	if lc == nil || lc.lang == nil do return text
+	return i18n.tr_cached(&lc.cache, lc.lang, "", text, .Program)
+}
+
+tr_count :: proc "contextless" (lc: ^Language_Context, count: int, one: string, other: string) -> string {
+	if lc == nil || lc.lang == nil {
+		return one if count == 1 else other
+	}
+	return i18n.tr_count(lc.lang, count, one, other, .Program)
+}

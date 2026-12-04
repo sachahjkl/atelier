@@ -1,0 +1,794 @@
+module atelier
+
+// Explicit state machines for Atelier's multi-step installer wizard,
+// carried-program `--status` / `--install` / `--uninstall` protocol,
+// failure-reason extraction, Windows NTSTATUS formatting, and deterministic
+// demo mode. Mirrors `src/wizard.odin`, `src/install.odin`, and `src/demo.odin`
+// with zero globals and stack frames < 4 KiB.
+
+import "base:target"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:path"
+import "formula:strings"
+import "gt:i18n"
+import "gt:update"
+
+// Exit codes of `<program> --status` (matching `gt:setup`).
+STATUS_INSTALLED :: 0
+STATUS_ABSENT    :: 1
+STATUS_REPAIR    :: 2
+
+// ============================================================================
+// Wizard Step State Machine
+// ============================================================================
+
+Wizard_Step :: enum u8 {
+	Welcome    = 0,
+	Programs   = 1,
+	Licences   = 2,
+	Checking   = 3,
+	Installing = 4,
+}
+
+Step_Event :: enum u8 {
+	Next = 0,
+	Back = 1,
+}
+
+step_next :: proc "contextless" (step: Wizard_Step, event: Step_Event) -> Wizard_Step {
+	switch step {
+	case .Welcome:
+		if event == .Next do return .Programs
+	case .Programs:
+		if event == .Next do return .Licences
+		if event == .Back do return .Welcome
+	case .Licences:
+		if event == .Next do return .Checking
+		if event == .Back do return .Programs
+	case .Checking:
+		if event == .Next do return .Installing
+		if event == .Back do return .Licences
+	case .Installing:
+	}
+	return step
+}
+
+step_name :: proc "contextless" (step: Wizard_Step) -> string {
+	switch step {
+	case .Welcome:    return "welcome"
+	case .Programs:   return "programs"
+	case .Licences:   return "licences"
+	case .Checking:   return "checking"
+	case .Installing: return "installing"
+	}
+	return "welcome"
+}
+
+step_of :: proc "contextless" (name: string) -> (step: Wizard_Step, finished: bool, ok: bool) {
+	if name == "done" do return .Installing, true, true
+	if name == "welcome" do return .Welcome, false, true
+	if name == "programs" do return .Programs, false, true
+	if name == "licences" do return .Licences, false, true
+	if name == "checking" do return .Checking, false, true
+	if name == "installing" do return .Installing, false, true
+	return .Welcome, false, false
+}
+
+// ============================================================================
+// Installing Step Stage State Machine
+// ============================================================================
+
+Install_Stage :: enum u8 {
+	Running  = 0,
+	Finished = 1,
+	Retrying = 2,
+}
+
+Stage_Event :: enum u8 {
+	All_Ended = 0,
+	Retry     = 1,
+}
+
+stage_next :: proc "contextless" (s: Install_Stage, event: Stage_Event) -> Install_Stage {
+	switch s {
+	case .Running, .Retrying:
+		if event == .All_Ended do return .Finished
+	case .Finished:
+		if event == .Retry do return .Retrying
+	}
+	return s
+}
+
+stage_name :: proc "contextless" (s: Install_Stage) -> string {
+	switch s {
+	case .Running:  return "running"
+	case .Finished: return "finished"
+	case .Retrying: return "retrying"
+	}
+	return "running"
+}
+
+// ============================================================================
+// Per-Program Install Phase & Row Result State Machines
+// ============================================================================
+
+Install_Phase :: enum u8 {
+	Close   = 0,
+	Unpack  = 1,
+	Install = 2,
+	Check   = 3,
+}
+
+Stepper_Node_State :: enum u8 {
+	Pending = 0,
+	Active  = 1,
+	Done    = 2,
+	Failed  = 3,
+	Skipped = 4,
+}
+
+phase_words :: proc "contextless" (lc: ^Language_Context, phase: Install_Phase, own: bool = false) -> string {
+	switch phase {
+	case .Close:   return tr(lc, "Close")
+	case .Unpack:  return tr(lc, "Unpack")
+	case .Install: return tr(lc, "Copy") if own else tr(lc, "Install")
+	case .Check:   return tr(lc, "Check")
+	}
+	return ""
+}
+
+Row_Result :: enum u8 {
+	None       = 0,
+	Waiting    = 1,
+	Retrying   = 2,
+	Installing = 3,
+	Installed  = 4,
+	Failed     = 5,
+}
+
+Result_Event :: enum u8 {
+	Choose  = 0,
+	Start   = 1,
+	Give_Up = 2,
+	Succeed = 3,
+	Fail    = 4,
+	Retry   = 5,
+}
+
+result_next :: proc "contextless" (r: Row_Result, event: Result_Event) -> Row_Result {
+	switch r {
+	case .None:
+		if event == .Choose do return .Waiting
+	case .Waiting:
+		if event == .Start do return .Installing
+		if event == .Give_Up do return .None
+	case .Retrying:
+		if event == .Start do return .Installing
+		if event == .Give_Up do return .Failed
+	case .Installing:
+		if event == .Succeed do return .Installed
+		if event == .Fail do return .Failed
+	case .Installed:
+	case .Failed:
+		if event == .Retry do return .Retrying
+	}
+	return r
+}
+
+result_busy :: proc "contextless" (r: Row_Result) -> bool {
+	return r == .Waiting || r == .Retrying || r == .Installing
+}
+
+result_name :: proc "contextless" (r: Row_Result) -> string {
+	switch r {
+	case .None:       return "none"
+	case .Waiting:    return "waiting"
+	case .Retrying:   return "retrying"
+	case .Installing: return "installing"
+	case .Installed:  return "installed"
+	case .Failed:     return "failed"
+	}
+	return "none"
+}
+
+// ============================================================================
+// Running-Program Look & Uninstall Confirmation State Machines
+// ============================================================================
+
+Look_State :: enum u8 {
+	Idle    = 0,
+	Reading = 1,
+	To_Ask  = 2,
+	Asking  = 3,
+}
+
+Look_Event :: enum u8 {
+	Start    = 0,
+	None_Run = 1,
+	Some_Run = 2,
+	Shown    = 3,
+	Answer   = 4,
+}
+
+look_next :: proc "contextless" (l: Look_State, event: Look_Event) -> Look_State {
+	switch l {
+	case .Idle:
+		if event == .Start do return .Reading
+	case .Reading:
+		if event == .None_Run do return .Idle
+		if event == .Some_Run do return .To_Ask
+	case .To_Ask:
+		if event == .Shown do return .Asking
+	case .Asking:
+		if event == .Answer do return .Idle
+	}
+	return l
+}
+
+Uninstall_Ask :: enum u8 {
+	Idle     = 0,
+	Checking = 1,
+	To_Ask   = 2,
+	Asking   = 3,
+}
+
+Uninstall_Event :: enum u8 {
+	Start   = 0,
+	Ask_Now = 1,
+	Ready   = 2,
+	Shown   = 3,
+	Answer  = 4,
+}
+
+uninstall_ask_next :: proc "contextless" (u: Uninstall_Ask, event: Uninstall_Event) -> Uninstall_Ask {
+	switch u {
+	case .Idle:
+		if event == .Start do return .Checking
+		if event == .Ask_Now do return .To_Ask
+	case .Checking:
+		if event == .Ready do return .To_Ask
+	case .To_Ask:
+		if event == .Shown do return .Asking
+	case .Asking:
+		if event == .Answer do return .Idle
+	}
+	return u
+}
+
+// ============================================================================
+// Program Status Parsing & Helpers (Parity with `src/install.odin`)
+// ============================================================================
+
+Program_State :: enum u8 {
+	Reading = 0,
+	Absent  = 1,
+	Older   = 2,
+	Current = 3,
+	Newer   = 4,
+	Repair  = 5,
+	Unknown = 6,
+}
+
+Program_Status :: struct {
+	state:         Program_State,
+	installed_buf: [VERSION_CAPACITY]u8,
+	installed_len: int,
+	program_buf:   [PATH_CAPACITY]u8,
+	program_len:   int,
+	reason_buf:    [ERROR_CAPACITY]u8,
+	reason_len:    int,
+	flags:         Row_Flags, // uses .By_Nix, .Running, .Quits
+}
+
+status_installed :: proc "contextless" (s: ^Program_Status) -> string {
+	if s == nil || s.installed_len <= 0 do return ""
+	return transmute(string)(s.installed_buf[:s.installed_len])
+}
+
+status_program :: proc "contextless" (s: ^Program_Status) -> string {
+	if s == nil || s.program_len <= 0 do return ""
+	return transmute(string)(s.program_buf[:s.program_len])
+}
+
+status_reason :: proc "contextless" (s: ^Program_Status) -> string {
+	if s == nil || s.reason_len <= 0 do return ""
+	return transmute(string)(s.reason_buf[:s.reason_len])
+}
+
+status_set_installed :: proc "contextless" (s: ^Program_Status, v: string) {
+	if s == nil do return
+	s.installed_len = copy_fixed(s.installed_buf[:], v)
+}
+
+status_set_program :: proc "contextless" (s: ^Program_Status, p: string) {
+	if s == nil do return
+	s.program_len = copy_fixed(s.program_buf[:], p)
+}
+
+status_set_reason :: proc "contextless" (s: ^Program_Status, r: string) {
+	if s == nil do return
+	s.reason_len = copy_fixed(s.reason_buf[:], r)
+}
+
+state_ticked :: proc "contextless" (s: Program_State) -> bool {
+	return s == .Absent || s == .Older || s == .Repair
+}
+
+state_choosable :: proc "contextless" (s: Program_State) -> bool {
+	return s != .Reading && s != .Newer && s != .Unknown
+}
+
+state_uninstallable :: proc "contextless" (s: Program_State) -> bool {
+	return s == .Older || s == .Current || s == .Newer || s == .Repair
+}
+
+// Extracts the value of a `  <key>: <value>` line from `--status` output ("" if absent or "-").
+status_field :: proc "contextless" (text: string, key: string) -> string {
+	raw := transmute([]u8)text
+	pos := 0
+	for pos < len(raw) {
+		end := pos
+		for end < len(raw) && raw[end] != '\n' { end += 1 }
+		line_end := end
+		if line_end > pos && raw[line_end - 1] == '\r' do line_end -= 1
+		l := strings.trim_space(transmute(string)(raw[pos:line_end]))
+		pos = end + 1
+		if !strings.has_prefix(l, key) do continue
+		after := l[len(key):]
+		if !strings.has_prefix(after, ":") do continue
+		v := strings.trim_space(after[1:])
+		return "" if v == "-" else v
+	}
+	return ""
+}
+
+// Parses `<program> --status` exit code and text against the carried version.
+status_parse :: proc "contextless" (code: int, text: string, carried: string) -> Program_Status {
+	s := Program_Status{}
+	installed := status_field(text, "version")
+	prog := status_field(text, "program")
+	if status_field(text, "running") == "true" {
+		s.flags += {.Running}
+	}
+	if status_field(text, "quit") == "yes" {
+		s.flags += {.Quits}
+	}
+
+	first_line := strings.trim_space(text)
+	if nl := strings.index_byte(first_line, '\n'); nl >= 0 {
+		first_line = strings.trim_space(first_line[:nl])
+	}
+	eff_code := code
+	if strings.has_suffix(first_line, ": installed by Nix") {
+		s.flags += {.By_Nix}
+	}
+	if strings.has_suffix(first_line, ": installed, to repair") {
+		eff_code = STATUS_REPAIR
+	} else if strings.has_suffix(first_line, ": not installed") || strings.has_suffix(first_line, ": uninstalled") {
+		eff_code = STATUS_ABSENT
+	}
+
+	switch eff_code {
+	case STATUS_ABSENT:
+		s.state = .Absent
+	case STATUS_REPAIR:
+		s.state = .Repair
+	case STATUS_INSTALLED:
+		s.state = .Current
+		if order, ok := update.version_compare(installed, carried); ok {
+			if order < 0 {
+				s.state = .Older
+			} else if order > 0 {
+				s.state = .Newer
+			}
+		}
+	case:
+		s.state = .Unknown
+		reason := first_line if len(first_line) > 0 else "the program did not answer"
+		status_set_reason(&s, reason)
+	}
+	status_set_installed(&s, installed)
+	status_set_program(&s, prog)
+	return s
+}
+
+state_words :: proc "contextless" (arena: ^memory.Arena, lc: ^Language_Context, s: ^Program_Status) -> string {
+	if s == nil do return ""
+	switch s.state {
+	case .Reading:
+		return tr(lc, "Reading…")
+	case .Absent:
+		return tr(lc, "Not installed")
+	case .Older:
+		tmpl := tr(lc, "Update from %s")
+		if out, ok := i18n.format_string(arena, tmpl, status_installed(s)); ok do return out
+		return tmpl
+	case .Current:
+		return tr(lc, "Installed")
+	case .Newer:
+		tmpl := tr(lc, "%s installed")
+		if out, ok := i18n.format_string(arena, tmpl, status_installed(s)); ok do return out
+		return tmpl
+	case .Repair:
+		return tr(lc, "Repair")
+	case .Unknown:
+		r := status_reason(s)
+		if len(r) > 0 {
+			tmpl := tr(lc, "Cannot be read here: %s")
+			if out, ok := i18n.format_string(arena, tmpl, r); ok do return out
+		}
+		return tr(lc, "Cannot be read here")
+	}
+	return ""
+}
+
+// ============================================================================
+// Failure Reason & Exit Code Formatting
+// ============================================================================
+
+@(private)
+first_reason_line :: proc "contextless" (output: string) -> string {
+	raw := transmute([]u8)output
+	pos := 0
+	for pos < len(raw) {
+		end := pos
+		for end < len(raw) && raw[end] != '\n' { end += 1 }
+		line_end := end
+		if line_end > pos && raw[line_end - 1] == '\r' do line_end -= 1
+		l := strings.trim_space(transmute(string)(raw[pos:line_end]))
+		pos = end + 1
+		if len(l) == 0 do continue
+		if strings.contains(l, "a Nix package is the better install") do continue
+		return l
+	}
+	return ""
+}
+
+exit_code_words :: proc "contextless" (arena: ^memory.Arena, lc: ^Language_Context, code: int) -> string {
+	if arena == nil do return ""
+	if code >= 0 && code <= 255 {
+		args := [1]format.Value{format.value(code)}
+		if out, ok := format.format_arena(arena, "{0}", args[:]); ok do return out
+		return ""
+	}
+	status := u32(u64(i64(code)) & 0xFFFF_FFFF)
+	meaning := ""
+	switch status {
+	case 0xC0000135: meaning = tr(lc, "a DLL that it needs is missing")
+	case 0xC000007B: meaning = tr(lc, "a DLL that it needs is not for this system")
+	case 0xC0000005: meaning = tr(lc, "it crashed")
+	case 0xC0000409: meaning = tr(lc, "it crashed")
+	}
+	if len(meaning) == 0 {
+		args := [1]format.Value{format.value(u64(status))}
+		if out, ok := format.format_arena(arena, "0x{0:08X}", args[:]); ok do return out
+		return ""
+	}
+	args := [2]format.Value{format.value(u64(status)), format.value(meaning)}
+	if out, ok := format.format_arena(arena, "0x{0:08X} ({1})", args[:]); ok do return out
+	return ""
+}
+
+failure_reason :: proc "contextless" (
+	arena:     ^memory.Arena,
+	lc:        ^Language_Context,
+	output:    string,
+	phase:     Install_Phase,
+	has_exit:  bool,
+	exit_code: int,
+) -> string {
+	if l := first_reason_line(output); len(l) > 0 do return l
+	if !has_exit {
+		tmpl := tr(lc, "The %s phase failed: Atelier has no reason for it.")
+		if out, ok := i18n.format_string(arena, tmpl, phase_words(lc, phase)); ok do return out
+		return tmpl
+	}
+	cw := exit_code_words(arena, lc, exit_code)
+	tmpl := tr(lc, "The install did not finish: the program gave no reason. Its exit code: %s")
+	if out, ok := i18n.format_string(arena, tmpl, cw); ok do return out
+	return tmpl
+}
+
+uninstall_failure_reason :: proc "contextless" (
+	arena:     ^memory.Arena,
+	lc:        ^Language_Context,
+	output:    string,
+	has_exit:  bool,
+	exit_code: int,
+) -> string {
+	if l := first_reason_line(output); len(l) > 0 do return l
+	if !has_exit {
+		return tr(lc, "The uninstall did not finish: the program gave no reason.")
+	}
+	cw := exit_code_words(arena, lc, exit_code)
+	tmpl := tr(lc, "The uninstall did not finish: the program gave no reason. Its exit code: %s")
+	if out, ok := i18n.format_string(arena, tmpl, cw); ok do return out
+	return tmpl
+}
+
+// ============================================================================
+// Wizard Row State & Stepper Calculation
+// ============================================================================
+
+WIZARD_OUTPUT_CAPACITY  :: 1024
+WIZARD_LICENCE_CAPACITY :: 2048
+
+Wizard_Row :: struct {
+	slug_buf:        [ID_CAPACITY]u8,
+	slug_len:        int,
+	name_buf:        [NAME_CAPACITY]u8,
+	name_len:        int,
+	tagline_buf:     [SUMMARY_CAPACITY]u8,
+	tagline_len:     int,
+	version_buf:     [VERSION_CAPACITY]u8,
+	version_len:     int,
+	repo_buf:        [URL_CAPACITY]u8,
+	repo_len:        int,
+	scratch_buf:     [PATH_CAPACITY]u8,
+	scratch_len:     int,
+	licence_title:   [64]u8,
+	licence_tlen:    int,
+	licence_text:    [WIZARD_LICENCE_CAPACITY]u8,
+	licence_len:     int,
+	output_buf:      [WIZARD_OUTPUT_CAPACITY]u8,
+	output_len:      int,
+	flags:           Row_Flags,
+	status:          Program_Status,
+	result:          Row_Result,
+	phase:           Install_Phase,
+	has_exit_code:   bool,
+	exit_code:       int,
+}
+
+row_slug :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.slug_len <= 0 do return ""
+	return transmute(string)(r.slug_buf[:r.slug_len])
+}
+
+row_name :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.name_len <= 0 do return ""
+	return transmute(string)(r.name_buf[:r.name_len])
+}
+
+row_tagline :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.tagline_len <= 0 do return ""
+	return transmute(string)(r.tagline_buf[:r.tagline_len])
+}
+
+row_version :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.version_len <= 0 do return ""
+	return transmute(string)(r.version_buf[:r.version_len])
+}
+
+row_repo :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.repo_len <= 0 do return ""
+	return transmute(string)(r.repo_buf[:r.repo_len])
+}
+
+row_scratch :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.scratch_len <= 0 do return ""
+	return transmute(string)(r.scratch_buf[:r.scratch_len])
+}
+
+row_output :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.output_len <= 0 do return ""
+	return transmute(string)(r.output_buf[:r.output_len])
+}
+
+row_licence_title :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.licence_tlen <= 0 do return ""
+	return transmute(string)(r.licence_title[:r.licence_tlen])
+}
+
+row_licence_text :: proc "contextless" (r: ^Wizard_Row) -> string {
+	if r == nil || r.licence_len <= 0 do return ""
+	return transmute(string)(r.licence_text[:r.licence_len])
+}
+
+row_apply_status :: proc "contextless" (r: ^Wizard_Row, s: Program_Status, tick: bool = true, ticked_pref: bool = true) {
+	if r == nil do return
+	r.status = s
+	if .By_Nix in s.flags do r.flags += {.By_Nix} else do r.flags -= {.By_Nix}
+	if .Running in s.flags do r.flags += {.Running} else do r.flags -= {.Running}
+	if .Quits in s.flags do r.flags += {.Quits} else do r.flags -= {.Quits}
+	if tick {
+		if ticked_pref && state_ticked(s.state) && !(.By_Nix in s.flags) {
+			r.flags += {.Ticked}
+		} else {
+			r.flags -= {.Ticked}
+		}
+	}
+}
+
+row_is_choosable :: proc "contextless" (known: bool, r: ^Wizard_Row) -> bool {
+	if r == nil || !known do return false
+	return state_choosable(r.status.state) && !(.By_Nix in r.flags) && !(.Uninstalling in r.flags)
+}
+
+row_is_uninstallable :: proc "contextless" (known: bool, r: ^Wizard_Row) -> bool {
+	if r == nil || !known do return false
+	return state_uninstallable(r.status.state) && !(.By_Nix in r.flags) && !(.Uninstalling in r.flags)
+}
+
+// Computes the 4 stepper node states (`Close`, `Unpack`, `Install`, `Check`) for `r`.
+row_stepper_states :: proc "contextless" (r: ^Wizard_Row) -> [4]Stepper_Node_State {
+	states: [4]Stepper_Node_State
+	if r == nil do return states
+	own := .Own in r.flags
+	started := r.result == .Installing || r.result == .Installed || r.result == .Failed
+	for p_idx in 0 ..< 4 {
+		phase := Install_Phase(p_idx)
+		skipped := (phase == .Close && (own || !(.Close_First in r.flags))) || (own && phase == .Unpack)
+		if skipped && started {
+			states[p_idx] = .Skipped
+			continue
+		}
+		switch r.result {
+		case .None, .Waiting, .Retrying:
+			states[p_idx] = .Pending
+		case .Installed:
+			states[p_idx] = .Done
+		case .Installing, .Failed:
+			if phase < r.phase {
+				states[p_idx] = .Done
+			} else if phase > r.phase {
+				states[p_idx] = .Skipped if r.result == .Failed else .Pending
+			} else if r.result == .Failed {
+				states[p_idx] = .Failed
+			} else {
+				states[p_idx] = .Active
+			}
+		}
+	}
+	return states
+}
+
+// ============================================================================
+// Demo Mode (`--demo`, `--demo-case`)
+// ============================================================================
+
+Demo_Case :: enum u8 {
+	None    = 0,
+	Failure = 1,
+	Update  = 2,
+}
+
+demo_case_of :: proc "contextless" (name: string) -> (c: Demo_Case, ok: bool) {
+	if name == "none" do return .None, true
+	if name == "failure" do return .Failure, true
+	if name == "update" do return .Update, true
+	return .None, false
+}
+
+demo_version :: proc "contextless" (arena: ^memory.Arena, v: string, delta: int) -> string {
+	sv := update.version_parse(v)
+	if !sv.valid do return "0.9.0"
+	maj := sv.major
+	min := sv.minor
+	pat := sv.patch
+	if delta > 0 {
+		pat += 1
+	} else if pat > 0 {
+		pat -= 1
+	} else if min > 0 {
+		min -= 1
+	} else if maj > 0 {
+		maj -= 1
+	}
+	args := [3]format.Value{format.value(maj), format.value(min), format.value(pat)}
+	if out, ok := format.format_arena(arena, "{0}.{1}.{2}", args[:]); ok do return out
+	return "0.9.0"
+}
+
+demo_place :: proc "contextless" (arena: ^memory.Arena, name: string, slug: string) -> string {
+	args := [2]format.Value{format.value(name), format.value(slug)}
+	when target.OS == .Windows {
+		if out, ok := format.format_arena(arena, "%LOCALAPPDATA%\\Programs\\FromentSoftware\\{0}\\{1}.exe", args[:]); ok do return out
+	} else {
+		if out, ok := format.format_arena(arena, "~/.local/opt/FromentSoftware/{0}/{1}", args[:]); ok do return out
+	}
+	return ""
+}
+
+// ============================================================================
+// Subprocess Helpers for Carried Programs (Worker Threads Only, Heap Arena)
+// ============================================================================
+
+@(private)
+SUBPROC_ARENA_BYTES :: 128 * 1024
+
+run_program_capture :: proc(exe_path: string, args: []string, out_buf: []u8) -> (code: int, out_len: int, started: bool) {
+	if len(exe_path) == 0 do return 0, 0, false
+	slab, alloc_ok := os.memory_allocate(SUBPROC_ARENA_BYTES)
+	if !alloc_ok do return 0, 0, false
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	opts := os.Process_Options{
+		working_directory = path.parent(exe_path),
+	}
+	res, ok := os.run_process_capture_with_options(&arena, exe_path, args, opts)
+	if !ok do return 0, 0, false
+
+	pos := 0
+	if len(res.stdout_bytes) > 0 && len(out_buf) > 0 {
+		n := len(res.stdout_bytes)
+		if n > len(out_buf) do n = len(out_buf)
+		_ = memory.bytes_copy(out_buf[:n], res.stdout_bytes[:n])
+		pos = n
+	}
+	if len(res.stderr_bytes) > 0 && pos < len(out_buf) {
+		if pos > 0 && pos < len(out_buf) && out_buf[pos - 1] != '\n' {
+			out_buf[pos] = '\n'
+			pos += 1
+		}
+		rem := len(out_buf) - pos
+		n := len(res.stderr_bytes)
+		if n > rem do n = rem
+		if n > 0 {
+			_ = memory.bytes_copy(out_buf[pos : pos + n], res.stderr_bytes[:n])
+			pos += n
+		}
+	}
+	return res.exit_code, pos, true
+}
+
+status_read_file :: proc(exe_path: string, carried_version: string) -> Program_Status {
+	out_buf: [1024]u8
+	args := [1]string{"--status"}
+	code, n, started := run_program_capture(exe_path, args[:], out_buf[:])
+	if !started {
+		s := Program_Status{state = .Unknown}
+		status_set_reason(&s, "the program does not start on this system")
+		return s
+	}
+	return status_parse(code, transmute(string)(out_buf[:n]), carried_version)
+}
+
+open_read_file :: proc(exe_path: string, carried_version: string) -> Program_Status {
+	s := status_read_file(exe_path, carried_version)
+	prog := status_program(&s)
+	if (.Running in s.flags) && len(prog) > 0 {
+		out_buf: [512]u8
+		args := [1]string{"--status"}
+		_, n, ok := run_program_capture(prog, args[:], out_buf[:])
+		if ok && status_field(transmute(string)(out_buf[:n]), "quit") == "yes" {
+			s.flags += {.Quits}
+		}
+	}
+	return s
+}
+
+install_one_file :: proc(exe_path: string, out_buf: []u8) -> (ok: bool, out_len: int, has_exit: bool, exit_code: int) {
+	args := [1]string{"--install"}
+	code, n, started := run_program_capture(exe_path, args[:], out_buf)
+	if !started {
+		l := copy_fixed(out_buf, "The program does not start on this system.")
+		return false, l, false, 0
+	}
+	trimmed := strings.trim_space(transmute(string)(out_buf[:n]))
+	tl := copy_fixed(out_buf, trimmed)
+	return code == 0, tl, true, code
+}
+
+uninstall_one_file :: proc(exe_path: string, out_buf: []u8) -> (ok: bool, out_len: int, has_exit: bool, exit_code: int) {
+	args := [1]string{"--uninstall"}
+	code, n, started := run_program_capture(exe_path, args[:], out_buf)
+	if !started {
+		l := copy_fixed(out_buf, "The program does not start on this system.")
+		return false, l, false, 0
+	}
+	trimmed := strings.trim_space(transmute(string)(out_buf[:n]))
+	tl := copy_fixed(out_buf, trimmed)
+	return code == 0, tl, true, code
+}
+
+quit_program_file :: proc(exe_path: string) -> bool {
+	if len(exe_path) == 0 do return false
+	out_buf: [256]u8
+	args := [1]string{"--quit"}
+	code, _, started := run_program_capture(exe_path, args[:], out_buf[:])
+	return started && code == 0
+}
