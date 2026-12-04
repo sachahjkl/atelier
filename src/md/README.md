@@ -487,4 +487,4 @@ carved lip; that is the toolkit's well, the same as the licences'.
 
 ## File Index
 
-- [infrastructure/formula-port.md](infrastructure/formula-port.md): Architecture, state machines, non-blocking worker channels, and atomic archive pipeline for the pure-Formula Atelier port (`src_fm/`).
+This folder has no other file yet.
