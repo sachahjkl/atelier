@@ -3,8 +3,9 @@ module atelier
 // Application catalog model, pure-Formula semantic version comparator, release
 // JSON manifest parser (`formula:json`), constant-time SHA-256 verification
 // (`formula:crypto`), pure-Formula archive extraction (`.tar.gz`, `.zip`,
-// `.7z`), non-blocking HTTP client (`formula:http` + `formula:socket`), and
-// `gt:tasks` worker jobs for atomic installation and removal.
+// `.7z`), native HTTP/1.1 + HTTPS client (`formula:http` `http_get`,
+// `http_stream_open`, `http_stream_read`), and `gt:tasks` worker jobs for
+// atomic installation and removal.
 
 import "formula:compress"
 import "formula:crypto"
@@ -12,11 +13,9 @@ import "formula:format"
 import "formula:http"
 import "formula:json"
 import "formula:memory"
-import "formula:net"
 import "formula:os"
 import "formula:path"
 import "formula:sevenz"
-import "formula:socket"
 import "formula:sort"
 import "formula:strings"
 import "formula:tar"
@@ -1057,21 +1056,130 @@ extract_archive_atomic :: proc(
 }
 
 // ============================================================================
-// Pure-Formula HTTP/1.1 Client over `formula:net`, `formula:socket`, `formula:http`
+// Pure-Formula HTTP/1.1 & HTTPS Client over `formula:http`
 // ============================================================================
 
+MAX_HTTP_REDIRECTS :: 5
+
 @(private)
-resolve_host_address :: proc "contextless" (host: string) -> (address: net.Ip_Address, ok: bool) {
-	if strings.ascii_equal_fold(host, "localhost") {
-		return net.Ip4{127, 0, 0, 1}, true
-	}
-	parsed, err := net.parse_ip(host)
-	if err != .None do return nil, false
-	return parsed, true
+is_redirect_status :: proc "contextless" (status: http.Status) -> bool {
+	code := u16(status)
+	return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
 }
 
-// Performs an HTTP/1.1 GET request for `url_text` (`http://host[:port]/path`)
-// and writes the decoded response body into `out_body`.
+@(private)
+extract_redirect_url :: proc "contextless" (headers: []http.Header, dst: []u8) -> (next_url: string, ok: bool) {
+	loc, has_loc := http.header_get(headers, "Location")
+	if !has_loc || len(loc) == 0 || len(loc) > len(dst) do return "", false
+	if !strings.has_prefix(loc, "http://") && !strings.has_prefix(loc, "https://") do return "", false
+	n := copy_fixed(dst, loc)
+	return transmute(string)(dst[:n]), true
+}
+
+@(private)
+http_get_buffered_hop :: proc(
+	url_text:      string,
+	out_body:      []u8,
+	timeout_ms:    i32,
+	next_url_buf:  []u8,
+) -> (body_len: int, status_code: u16, redirect_url: string, ok: bool) {
+	arena_cap := len(out_body) * 2 + 32768
+	slab, alloc_ok := os.memory_allocate(arena_cap)
+	if !alloc_ok do return 0, 0, "", false
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier-Formula/1.0"}}
+	opts := http.Client_Options{
+		headers              = req_headers[:],
+		timeout_milliseconds = timeout_ms,
+		max_response_bytes   = len(out_body),
+	}
+
+	resp, req_err := http.http_get(&arena, url_text, opts)
+	if req_err != .None do return 0, 0, "", false
+
+	status_code = u16(resp.status)
+	if is_redirect_status(resp.status) {
+		if loc, has_loc := extract_redirect_url(resp.headers, next_url_buf); has_loc {
+			return 0, status_code, loc, false
+		}
+		return 0, status_code, "", false
+	}
+	if status_code < 200 || status_code >= 300 do return 0, status_code, "", false
+	if len(resp.body) > len(out_body) do return 0, status_code, "", false
+	if len(resp.body) > 0 {
+		_ = memory.bytes_copy(out_body[:len(resp.body)], resp.body)
+	}
+	return len(resp.body), status_code, "", true
+}
+
+@(private)
+http_get_stream_hop :: proc(
+	url_text:       string,
+	out_body:       []u8,
+	progress_milli: ^Atomic(u32),
+	timeout_ms:     i32,
+	next_url_buf:   []u8,
+) -> (body_len: int, status_code: u16, redirect_url: string, ok: bool) {
+	hdr_slab: [16384]u8
+	hdr_arena := memory.arena_make(hdr_slab[:])
+	req_headers := [1]http.Header{{name = "User-Agent", value = "Atelier-Formula/1.0"}}
+	opts := http.Client_Options{
+		headers              = req_headers[:],
+		timeout_milliseconds = timeout_ms,
+	}
+
+	stream, open_err := http.http_stream_open(&hdr_arena, .Get, url_text, nil, opts)
+	if open_err != .None do return 0, 0, "", false
+	defer http.http_stream_close(&stream)
+
+	status_code = u16(stream.status)
+	if is_redirect_status(stream.status) {
+		if loc, has_loc := extract_redirect_url(stream.headers, next_url_buf); has_loc {
+			return 0, status_code, loc, false
+		}
+		return 0, status_code, "", false
+	}
+	if status_code < 200 || status_code >= 300 do return 0, status_code, "", false
+	if stream.has_content_length && stream.content_length > len(out_body) {
+		return 0, status_code, "", false
+	}
+	if progress_milli != nil do progress_milli.store(120, .Release)
+
+	expected_total := stream.content_length if (stream.has_content_length && stream.content_length > 0) else len(out_body)
+	received := 0
+	for received < len(out_body) {
+		n, done, r_err := http.http_stream_read(&stream, out_body[received:])
+		if r_err != .None do return 0, status_code, "", false
+		if n > 0 {
+			received += n
+			if progress_milli != nil && expected_total > 0 {
+				pct := u32(120 + (received * 460) / expected_total)
+				if pct > 580 do pct = 580
+				progress_milli.store(pct, .Release)
+			}
+		}
+		if done {
+			if progress_milli != nil do progress_milli.store(580, .Release)
+			return received, status_code, "", true
+		}
+	}
+
+	// Buffer filled; confirm the stream actually reached EOF rather than silently truncating.
+	probe: [1]u8
+	extra, done, r_err := http.http_stream_read(&stream, probe[:])
+	if r_err != .None || extra > 0 || !done {
+		return 0, status_code, "", false
+	}
+	if progress_milli != nil do progress_milli.store(580, .Release)
+	return received, status_code, "", true
+}
+
+// Performs an HTTP/1.1 or HTTPS GET request for `url_text` via `formula:http`
+// (`http_get` for buffered JSON feeds, `http_stream_open`/`http_stream_read`
+// for streaming archive downloads with live progress) following up to 5
+// redirects, and writes the decoded response body into `out_body`.
 http_get_url :: proc(
 	url_text:       string,
 	out_body:       []u8,
@@ -1080,97 +1188,28 @@ http_get_url :: proc(
 ) -> (body_len: int, status_code: u16, ok: bool) {
 	if len(url_text) == 0 || len(out_body) == 0 do return 0, 0, false
 
-	parsed_url, url_err := net.parse_url(url_text)
-	if url_err != .None do return 0, 0, false
-	if !strings.ascii_equal_fold(parsed_url.scheme, "http") do return 0, 0, false
+	cur_url_buf: [512]u8
+	next_url_buf: [512]u8
+	if len(url_text) > len(cur_url_buf) do return 0, 0, false
+	cur_len := copy_fixed(cur_url_buf[:], url_text)
+	use_buffered := progress_milli == nil && len(out_body) <= MAX_FEED_BYTES
 
-	ip_addr, ip_ok := resolve_host_address(parsed_url.host)
-	if !ip_ok do return 0, 0, false
-	port := parsed_url.port if parsed_url.has_port else u16(80)
-
-	stream, conn_err := socket.tcp_connect(net.Socket_Address{address = ip_addr, port = port})
-	if conn_err != .None do return 0, 0, false
-	defer socket.tcp_close(&stream)
-	_ = socket.tcp_set_timeout_ms(stream, timeout_ms)
-
-	// Build request target: path (default "/") plus optional "?query".
-	target_buf: [512]u8
-	target_arena := memory.arena_make(target_buf[:])
-	target_str := parsed_url.path if len(parsed_url.path) > 0 else "/"
-	if parsed_url.has_query {
-		q_args := [2]format.Value{format.value(target_str), format.value(parsed_url.query)}
-		if combined, q_ok := format.format_arena(&target_arena, "{0}?{1}", q_args[:]); q_ok {
-			target_str = combined
+	for _ in 0 ..= MAX_HTTP_REDIRECTS {
+		cur_url := transmute(string)(cur_url_buf[:cur_len])
+		blen: int
+		code: u16
+		redir: string
+		hop_ok: bool
+		if use_buffered {
+			blen, code, redir, hop_ok = http_get_buffered_hop(cur_url, out_body, timeout_ms, next_url_buf[:])
+		} else {
+			blen, code, redir, hop_ok = http_get_stream_hop(cur_url, out_body, progress_milli, timeout_ms, next_url_buf[:])
 		}
+		if hop_ok do return blen, code, true
+		if len(redir) == 0 do return 0, code, false
+		cur_len = copy_fixed(cur_url_buf[:], redir)
 	}
-
-	host_buf: [160]u8
-	host_arena := memory.arena_make(host_buf[:])
-	host_header := parsed_url.host
-	if parsed_url.has_port {
-		h_args := [2]format.Value{format.value(parsed_url.host), format.value(u64(port))}
-		if combined, h_ok := format.format_arena(&host_arena, "{0}:{1}", h_args[:]); h_ok {
-			host_header = combined
-		}
-	}
-
-	req_headers := [3]http.Header{
-		{name = "Host", value = host_header},
-		{name = "User-Agent", value = "Atelier-Formula/1.0"},
-		{name = "Connection", value = "close"},
-	}
-	req_buf: [1024]u8
-	wire_req, w_err := http.write_request(req_buf[:], .Get, target_str, req_headers[:])
-	if w_err != .None do return 0, 0, false
-
-	if socket.tcp_write_all(stream, wire_req) != .None do return 0, 0, false
-	if progress_milli != nil do progress_milli.store(120, .Release)
-
-	// Allocate temporary receive buffer (headers + body).
-	raw_cap := len(out_body) + 16384
-	raw_slab, alloc_ok := os.memory_allocate(raw_cap)
-	if !alloc_ok do return 0, 0, false
-	defer _ = os.memory_free(raw_slab)
-
-	received := 0
-	for received < raw_cap {
-		n, r_err := socket.tcp_read(stream, raw_slab[received:])
-		if n > 0 {
-			received += n
-			if progress_milli != nil {
-				// Advance download bar smoothly within 120..560 while streaming.
-				pct := u32(120 + (received * 440) / raw_cap)
-				if pct > 560 do pct = 560
-				progress_milli.store(pct, .Release)
-			}
-			continue
-		}
-		if r_err == .Closed || n == 0 do break
-		return 0, 0, false
-	}
-
-	parsed_headers: [32]http.Header
-	resp, p_err := http.parse_response(raw_slab[:received], parsed_headers[:])
-	if p_err != .None do return 0, 0, false
-
-	status_code = u16(resp.status)
-	if status_code < 200 || status_code >= 300 {
-		return 0, status_code, false
-	}
-
-	if te, has_te := http.header_get(resp.headers, "transfer-encoding"); has_te && strings.ascii_equal_fold(te, "chunked") {
-		decoded, _, dec_err := http.decode_chunked(out_body, resp.body)
-		if dec_err != .None do return 0, status_code, false
-		if progress_milli != nil do progress_milli.store(580, .Release)
-		return len(decoded), status_code, true
-	}
-
-	if len(resp.body) > len(out_body) do return 0, status_code, false
-	if len(resp.body) > 0 {
-		_ = memory.bytes_copy(out_body[:len(resp.body)], resp.body)
-	}
-	if progress_milli != nil do progress_milli.store(580, .Release)
-	return len(resp.body), status_code, true
+	return 0, 0, false
 }
 
 // ============================================================================

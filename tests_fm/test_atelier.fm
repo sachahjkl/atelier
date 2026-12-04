@@ -167,14 +167,15 @@ test_manifest_json_and_config_roundtrip :: proc() -> int {
 
 @(private)
 Mock_Server_State :: struct {
-	listener:    socket.Tcp_Listener,
-	stop:        Atomic(u32),
-	served:      Atomic(u32),
-	feed_json:   []u8,
-	targz_pkg:   []u8,
-	zip_pkg:     []u8,
-	sevenz_pkg:  []u8,
-	corrupt_pkg: []u8,
+	listener:        socket.Tcp_Listener,
+	stop:            Atomic(u32),
+	served:          Atomic(u32),
+	feed_json:       []u8,
+	targz_pkg:       []u8,
+	zip_pkg:         []u8,
+	sevenz_pkg:      []u8,
+	corrupt_pkg:     []u8,
+	redirect_target: string,
 }
 
 @(private)
@@ -206,6 +207,19 @@ mock_server_thread :: proc "contextless" (raw: rawptr) {
 					status := http.Status.Ok
 					ctype := "application/octet-stream"
 					payload: []u8 = nil
+
+					if req.target == "/latest/papier.tar.gz" && len(srv.redirect_target) > 0 {
+						redir_hdrs := [2]http.Header{
+							{name = "Location", value = srv.redirect_target},
+							{name = "Connection", value = "close"},
+						}
+						if wire, w_err := http.write_response(resp_slab, .Found, redir_hdrs[:], nil); w_err == .None {
+							_ = socket.tcp_write_all(client, wire)
+							_ = srv.served.add(1, .Acq_Rel)
+						}
+						socket.tcp_close(&client)
+						continue
+					}
 
 					if req.target == "/feed.json" {
 						ctype = "application/json"
@@ -343,26 +357,29 @@ test_live_http_install_all_archives_and_sha256 :: proc() -> int {
 	// Build release feed JSON pointing at our live loopback server via `formula:json`.
 	feed_buf: [8192]u8
 	url_tg_buf: [128]u8
+	url_tg_redir_buf: [128]u8
 	url_zp_buf: [128]u8
 	url_7z_buf: [128]u8
 	url_bad_buf: [128]u8
 	u1a := memory.arena_make(url_tg_buf[:])
+	u1ra := memory.arena_make(url_tg_redir_buf[:])
 	u2a := memory.arena_make(url_zp_buf[:])
 	u3a := memory.arena_make(url_7z_buf[:])
 	u4a := memory.arena_make(url_bad_buf[:])
 	pargs := [1]format.Value{format.value(port)}
 	url_tg, ok_u1 := format.format_arena(&u1a, "http://127.0.0.1:{0}/papier.tar.gz", pargs[:])
+	url_tg_redir, ok_u1r := format.format_arena(&u1ra, "http://127.0.0.1:{0}/latest/papier.tar.gz", pargs[:])
 	url_zp, ok_u2 := format.format_arena(&u2a, "http://127.0.0.1:{0}/cliche.zip", pargs[:])
 	url_7z, ok_u3 := format.format_arena(&u3a, "http://127.0.0.1:{0}/feuille.7z", pargs[:])
 	url_bad, ok_u4 := format.format_arena(&u4a, "http://127.0.0.1:{0}/corrupt.zip", pargs[:])
-	if !ok_u1 || !ok_u2 || !ok_u3 || !ok_u4 {
+	if !ok_u1 || !ok_u1r || !ok_u2 || !ok_u3 || !ok_u4 {
 		socket.tcp_close(&listener)
 		return 20
 	}
 
 	feed_arena := memory.arena_make(feed_buf[:])
 	fargs := [11]format.Value{
-		format.value(url_tg), format.value(sha_tg), format.value(len(targz_bytes)),
+		format.value(url_tg_redir), format.value(sha_tg), format.value(len(targz_bytes)),
 		format.value(url_zp), format.value(sha_zp), format.value(len(zip_bytes)),
 		format.value(url_7z), format.value(sha_7z), format.value(len(sevenz_bytes)),
 		format.value(url_bad), format.value(bad_sha),
@@ -383,12 +400,13 @@ test_live_http_install_all_archives_and_sha256 :: proc() -> int {
 	}
 
 	srv := Mock_Server_State{
-		listener    = listener,
-		feed_json   = transmute([]u8)feed_str,
-		targz_pkg   = targz_bytes,
-		zip_pkg     = zip_bytes,
-		sevenz_pkg  = sevenz_bytes,
-		corrupt_pkg = zip_bytes, // valid bytes, mismatched manifest SHA-256
+		listener        = listener,
+		feed_json       = transmute([]u8)feed_str,
+		targz_pkg       = targz_bytes,
+		zip_pkg         = zip_bytes,
+		sevenz_pkg      = sevenz_bytes,
+		corrupt_pkg     = zip_bytes, // valid bytes, mismatched manifest SHA-256
+		redirect_target = url_tg,
 	}
 	srv_thread, spawned := threads.thread_spawn(mock_server_thread, rawptr(&srv))
 	if !spawned {
