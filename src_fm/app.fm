@@ -1,0 +1,917 @@
+module atelier
+
+// Immediate-mode Atelier dashboard UI over `gt:ui`, `gt:host`, `gt:markdown`,
+// `gt:prefs_page`, `gt:shortcuts`, `gt:config`, `gt:fsx`, and `gt:tasks`.
+// Zero global UI state; all network, checksum, extraction, and disk writes
+// execute on `gt:tasks` worker threads.
+
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:strings"
+import "gt:base"
+import "gt:config"
+import "gt:font"
+import "gt:fsx"
+import "gt:host"
+import "gt:markdown"
+import "gt:prefs_page"
+import "gt:render"
+import "gt:shortcuts"
+import "gt:tasks"
+import "gt:ui"
+
+MD_ARENA_CAPACITY :: 32768
+PALETTE_ITEM_COUNT :: 9
+
+Filter_Mode :: enum u8 {
+	All       = 0,
+	Installed = 1,
+	Updates   = 2,
+}
+
+Atelier_App :: struct {
+	shared:  host.Shared,
+	main:    host.Host,
+	catalog: Catalog,
+
+	// Filter, fuzzy search, and cached visible index list (rebuilt only on change).
+	filter_tab:       int,
+	search_edit:      ui.Line_Edit,
+	filtered_indices: [MAX_APPS]int,
+	filtered_count:   int,
+	filter_dirty:     bool,
+	selected_app:     int,
+
+	// Split dashboard layout & cached Markdown release notes document.
+	split:         ui.Dock_Split,
+	md_arena_buf:  [MD_ARENA_CAPACITY]u8,
+	md_doc:        markdown.Document,
+	md_cached_app: int,
+	md_cached_gen: u64,
+
+	// Preferences, persistent typed JSON config, shortcuts, command palette, toasts.
+	settings_open:     bool,
+	prefs:             prefs_page.State,
+	cfg:               config.Store,
+	cfg_save_job:      config.Async_Save_Job,
+	cfg_path_buf:      [PATH_CAPACITY]u8,
+	cfg_path_len:      int,
+	install_dir_edit:  ui.Line_Edit,
+	feed_url_edit:     ui.Line_Edit,
+	reg:               shortcuts.Registry,
+	palette:           ui.Command_Palette,
+	palette_items:     [PALETTE_ITEM_COUNT]ui.Command_Item,
+	toasts:            ui.Toast_Host,
+
+	// Non-blocking worker job slots (owned here, drained via `pool_cancel_and_wait` before free).
+	feed_job: Feed_Fetch_Job,
+	app_jobs: [MAX_APPS]App_Action_Job,
+
+	// Focus trigger for Ctrl+F.
+	focus_search_next: bool,
+
+	// Recorded widget rects for deterministic headless UI testing.
+	rect_tab_all:       base.Rect,
+	rect_tab_installed: base.Rect,
+	rect_tab_updates:   base.Rect,
+	rect_search:        base.Rect,
+	rect_update_all:   base.Rect,
+	rect_check_btn:    base.Rect,
+	rect_palette_btn:  base.Rect,
+	rect_settings_btn: base.Rect,
+	rect_first_row:    base.Rect,
+	rect_second_row:   base.Rect,
+}
+
+atelier_config_path :: proc "contextless" (app: ^Atelier_App) -> string {
+	if app == nil || app.cfg_path_len <= 0 do return ""
+	return transmute(string)(app.cfg_path_buf[:app.cfg_path_len])
+}
+
+atelier_set_config_path :: proc "contextless" (app: ^Atelier_App, path_text: string) {
+	if app == nil do return
+	app.cfg_path_len = copy_fixed(app.cfg_path_buf[:], path_text)
+}
+
+// Recomputes the filtered app index list using `Filter_Mode` and `ui.fuzzy_score`.
+// Called only when filter tab, search query, or catalog changes (never unconditionally per frame).
+atelier_rebuild_filter :: proc "contextless" (app: ^Atelier_App) {
+	if app == nil do return
+	query := ui.line_edit_string(&app.search_edit)
+	scores: [MAX_APPS]int
+	app.filtered_count = 0
+
+	for index in 0 ..< app.catalog.count {
+		entry := &app.catalog.apps[index]
+		if app.filter_tab == int(Filter_Mode.Installed) {
+			if len(app_installed_version(entry)) == 0 do continue
+		} else if app.filter_tab == int(Filter_Mode.Updates) {
+			if entry.status != .Update_Available do continue
+		}
+
+		match_score := 0
+		if len(query) > 0 {
+			s_name, ok_name := ui.fuzzy_score(query, app_name(entry))
+			s_id, ok_id := ui.fuzzy_score(query, app_id(entry))
+			s_sum, ok_sum := ui.fuzzy_score(query, app_summary(entry))
+			if !ok_name && !ok_id && !ok_sum do continue
+			best := -100000
+			if ok_name && s_name + 20 > best do best = s_name + 20
+			if ok_id && s_id + 10 > best do best = s_id + 10
+			if ok_sum && s_sum > best do best = s_sum
+			match_score = best
+		}
+
+		// Insertion sort by descending fuzzy score when searching, preserving catalog order on ties.
+		pos := app.filtered_count
+		app.filtered_indices[pos] = index
+		scores[pos] = match_score
+		app.filtered_count += 1
+		if len(query) > 0 {
+			for pos > 0 && scores[pos - 1] < scores[pos] {
+				tmp_idx := app.filtered_indices[pos]
+				tmp_sc := scores[pos]
+				app.filtered_indices[pos] = app.filtered_indices[pos - 1]
+				scores[pos] = scores[pos - 1]
+				app.filtered_indices[pos - 1] = tmp_idx
+				scores[pos - 1] = tmp_sc
+				pos -= 1
+			}
+		}
+	}
+
+	// Ensure selection points to a valid entry inside the filtered view when non-empty.
+	if app.filtered_count > 0 {
+		sel_visible := false
+		for i in 0 ..< app.filtered_count {
+			if app.filtered_indices[i] == app.selected_app {
+				sel_visible = true
+				break
+			}
+		}
+		if !sel_visible {
+			app.selected_app = app.filtered_indices[0]
+		}
+	}
+	app.filter_dirty = false
+}
+
+atelier_refresh_markdown :: proc "contextless" (app: ^Atelier_App) {
+	if app == nil do return
+	if app.selected_app < 0 || app.selected_app >= app.catalog.count {
+		app.md_doc = markdown.Document{ok = true}
+		app.md_cached_app = -1
+		app.md_cached_gen = app.catalog.generation
+		return
+	}
+	if app.md_cached_app == app.selected_app && app.md_cached_gen == app.catalog.generation {
+		return
+	}
+	arena := memory.arena_make(app.md_arena_buf[:])
+	notes := app_release_notes(&app.catalog.apps[app.selected_app])
+	if len(notes) == 0 {
+		notes = "_No release notes provided for this release._"
+	}
+	app.md_doc = markdown.parse(&arena, notes)
+	app.md_cached_app = app.selected_app
+	app.md_cached_gen = app.catalog.generation
+}
+
+atelier_save_config_async :: proc(app: ^Atelier_App) {
+	if app == nil do return
+	prefs_page.sync_to_config(&app.prefs, &app.cfg)
+	catalog_sync_to_config(&app.catalog, &app.cfg)
+	cfg_path := atelier_config_path(app)
+	if len(cfg_path) == 0 || app.shared.pool == nil do return
+	_ = config.save_async(app.shared.pool, CHANNEL_CONFIG_SAVE, &app.cfg, cfg_path, &app.cfg_save_job)
+}
+
+// Initializes `Atelier_App` with defaults, optional persisted config, shortcuts, and palette.
+atelier_init :: proc(
+	app:          ^Atelier_App,
+	install_root: string = "/tmp/atelier_apps",
+	feed_url:     string = "",
+	config_path:  string = "",
+) {
+	if app == nil do return
+	app^ = Atelier_App{}
+	catalog_init(&app.catalog, install_root)
+	catalog_load_defaults(&app.catalog)
+	if len(feed_url) > 0 {
+		catalog_set_feed_url(&app.catalog, feed_url)
+	}
+	atelier_set_config_path(app, config_path)
+
+	prefs_page.state_init(&app.prefs, .Dark)
+	config.store_init(&app.cfg)
+	prefs_page.register_config_defaults(&app.cfg)
+	catalog_register_config_defaults(&app.cfg, install_root, feed_url)
+
+	// Startup config load runs before the window loop starts (never inside a frame).
+	if len(config_path) > 0 && os.path_exists(config_path) {
+		cfg_buf: [32768]u8
+		cfg_arena := memory.arena_make(cfg_buf[:])
+		if config.load_file(&app.cfg, &cfg_arena, config_path) {
+			prefs_page.load_from_config(&app.prefs, &app.cfg)
+			catalog_sync_from_config(&app.catalog, &app.cfg)
+			// Command-line overrides win over persisted config for this session.
+			if len(feed_url) > 0 do catalog_set_feed_url(&app.catalog, feed_url)
+		}
+	}
+
+	ui.line_edit_set(&app.install_dir_edit, catalog_install_root(&app.catalog))
+	ui.line_edit_set(&app.feed_url_edit, catalog_feed_url(&app.catalog))
+
+	app.split = ui.dock_split_make(true, 0.56, 0.35, 0.75)
+	app.md_cached_app = -1
+	app.selected_app = 0
+	app.filter_dirty = true
+	atelier_rebuild_filter(app)
+	atelier_refresh_markdown(app)
+
+	shortcuts.registry_init(&app.reg)
+	_ = shortcuts.registry_register(&app.reg, "pal.open", "Open Command Palette", "Ctrl+K", .Global, "Navigation")
+	_ = shortcuts.registry_register(&app.reg, "settings.open", "Open Settings", "Ctrl+,", .Global, "Preferences")
+	_ = shortcuts.registry_register(&app.reg, "feed.check", "Check for Updates", "Ctrl+R", .Window, "Catalog")
+	_ = shortcuts.registry_register(&app.reg, "apps.update_all", "Update All Apps", "Ctrl+U", .Window, "Catalog")
+	_ = shortcuts.registry_register(&app.reg, "search.focus", "Focus Search Bar", "Ctrl+F", .Window, "Navigation")
+	_ = shortcuts.registry_register(&app.reg, "filter.all", "Filter: All Apps", "Ctrl+1", .Window, "Filter")
+	_ = shortcuts.registry_register(&app.reg, "filter.installed", "Filter: Installed", "Ctrl+2", .Window, "Filter")
+	_ = shortcuts.registry_register(&app.reg, "filter.updates", "Filter: Updates", "Ctrl+3", .Window, "Filter")
+	_ = shortcuts.registry_register(&app.reg, "theme.cycle", "Cycle Theme Preset", "Ctrl+T", .Global, "Appearance")
+
+	app.palette_items = [PALETTE_ITEM_COUNT]ui.Command_Item{
+		{id = "feed.check", label = "Check for Updates", shortcut = "Ctrl+R"},
+		{id = "apps.update_all", label = "Update All Available Apps", shortcut = "Ctrl+U"},
+		{id = "app.install_sel", label = "Install / Update Selected App", shortcut = ""},
+		{id = "app.remove_sel", label = "Remove Selected App", shortcut = ""},
+		{id = "filter.all", label = "Show All Apps", shortcut = "Ctrl+1"},
+		{id = "filter.installed", label = "Show Installed Apps", shortcut = "Ctrl+2"},
+		{id = "filter.updates", label = "Show Available Updates", shortcut = "Ctrl+3"},
+		{id = "settings.open", label = "Open Settings", shortcut = "Ctrl+,"},
+		{id = "theme.cycle", label = "Cycle Theme Preset", shortcut = "Ctrl+T"},
+	}
+
+	ui.toast_push(&app.toasts, "Atelier ready (pure Formula)", .Success, 3.0)
+}
+
+// Safely cancels and waits for all background workers and frees worker buffers.
+atelier_shutdown :: proc(app: ^Atelier_App) {
+	if app == nil do return
+	if app.shared.pool != nil {
+		catalog_cancel_and_wait_all(app.shared.pool, app.catalog.count)
+	}
+	feed_job_destroy(&app.feed_job)
+}
+
+// Triggers a non-blocking update check against the configured feed URL.
+atelier_trigger_feed_check :: proc(app: ^Atelier_App) {
+	if app == nil do return
+	url := catalog_feed_url(&app.catalog)
+	if len(url) == 0 {
+		_, _, updates := catalog_counts(&app.catalog)
+		if updates > 0 {
+			msg_buf: [96]u8
+			a := memory.arena_make(msg_buf[:])
+			args := [1]format.Value{format.value(updates)}
+			if txt, ok := format.format_arena(&a, "{0} update(s) ready in catalog", args[:]); ok {
+				ui.toast_push(&app.toasts, txt, .Info, 3.0)
+			}
+		} else {
+			ui.toast_push(&app.toasts, "All apps are up to date", .Success, 3.0)
+		}
+		return
+	}
+	if app.shared.pool == nil do return
+	t := catalog_submit_feed_fetch(app.shared.pool, &app.catalog, &app.feed_job)
+	if t.ok {
+		ui.toast_push(&app.toasts, "Checking release feed...", .Info, 2.5)
+	} else {
+		ui.toast_push(&app.toasts, "Could not start feed refresh", .Danger, 3.0)
+	}
+}
+
+atelier_trigger_install :: proc(app: ^Atelier_App, app_index: int) {
+	if app == nil || app.shared.pool == nil do return
+	if app_index < 0 || app_index >= app.catalog.count do return
+	t := catalog_submit_install(app.shared.pool, &app.catalog, app_index, &app.app_jobs[app_index])
+	if t.ok {
+		msg_buf: [96]u8
+		a := memory.arena_make(msg_buf[:])
+		args := [1]format.Value{format.value(app_name(&app.catalog.apps[app_index]))}
+		if txt, ok := format.format_arena(&a, "Installing {0}...", args[:]); ok {
+			ui.toast_push(&app.toasts, txt, .Info, 2.5)
+		}
+	}
+}
+
+atelier_trigger_remove :: proc(app: ^Atelier_App, app_index: int) {
+	if app == nil || app.shared.pool == nil do return
+	if app_index < 0 || app_index >= app.catalog.count do return
+	t := catalog_submit_remove(app.shared.pool, &app.catalog, app_index, &app.app_jobs[app_index])
+	if t.ok {
+		msg_buf: [96]u8
+		a := memory.arena_make(msg_buf[:])
+		args := [1]format.Value{format.value(app_name(&app.catalog.apps[app_index]))}
+		if txt, ok := format.format_arena(&a, "Removing {0}...", args[:]); ok {
+			ui.toast_push(&app.toasts, txt, .Warn, 2.5)
+		}
+	}
+}
+
+atelier_trigger_update_all :: proc(app: ^Atelier_App) {
+	if app == nil || app.shared.pool == nil do return
+	started := 0
+	for index in 0 ..< app.catalog.count {
+		if app.catalog.apps[index].status == .Update_Available {
+			t := catalog_submit_install(app.shared.pool, &app.catalog, index, &app.app_jobs[index])
+			if t.ok do started += 1
+		}
+	}
+	if started > 0 {
+		msg_buf: [96]u8
+		a := memory.arena_make(msg_buf[:])
+		args := [1]format.Value{format.value(started)}
+		if txt, ok := format.format_arena(&a, "Updating {0} app(s)...", args[:]); ok {
+			ui.toast_push(&app.toasts, txt, .Info, 3.0)
+		}
+	} else {
+		ui.toast_push(&app.toasts, "No updates pending", .Success, 2.5)
+	}
+}
+
+// Non-blocking poll on the UI thread: drains finished worker results and reads
+// live `Atomic(u32)` progress for active installs.
+atelier_poll_tasks :: proc(app: ^Atelier_App, state: ^ui.State) -> int {
+	if app == nil || app.shared.pool == nil do return 0
+	handled := 0
+
+	// Sync live atomic progress from active workers into UI entry state.
+	for index in 0 ..< app.catalog.count {
+		entry := &app.catalog.apps[index]
+		if entry.status == .Downloading || entry.status == .Installing {
+			milli := entry.live_progress_milli.load(.Acquire)
+			if milli > 1000 do milli = 1000
+			entry.progress = f32(milli) / 1000.0
+			stage := App_Status(entry.live_stage.load(.Acquire))
+			if stage == .Downloading || stage == .Installing {
+				entry.status = stage
+			}
+			if state != nil do state.want_redraw = true
+		}
+	}
+
+	for {
+		res, has_res := tasks.pool_poll(app.shared.pool)
+		if !has_res do break
+		handled += 1
+
+		if res.channel == CHANNEL_FEED {
+			job := (^Feed_Fetch_Job)(res.value_ptr)
+			if job != nil && res.ok && job.ok && job.body_len > 0 {
+				json_text := transmute(string)(job.body_slab[:job.body_len])
+				parsed, ok := catalog_parse_manifest_json(&app.catalog, json_text)
+				if ok {
+					app.catalog.feed_status = .Ready
+					catalog_set_feed_error(&app.catalog, "")
+					app.filter_dirty = true
+					msg_buf: [96]u8
+					a := memory.arena_make(msg_buf[:])
+					args := [1]format.Value{format.value(parsed)}
+					if txt, mok := format.format_arena(&a, "Catalog refreshed ({0} apps)", args[:]); mok {
+						ui.toast_push(&app.toasts, txt, .Success, 3.0)
+					}
+				} else {
+					app.catalog.feed_status = .Error
+					catalog_set_feed_error(&app.catalog, "Release manifest JSON could not be parsed")
+					ui.toast_push(&app.toasts, "Invalid release feed JSON", .Danger, 4.0)
+				}
+			} else {
+				app.catalog.feed_status = .Error
+				err_txt := "Feed check failed"
+				if job != nil && job.error_len > 0 {
+					err_txt = transmute(string)(job.error_buf[:job.error_len])
+				}
+				catalog_set_feed_error(&app.catalog, err_txt)
+				ui.toast_push(&app.toasts, err_txt, .Danger, 4.0)
+			}
+		} else if res.channel == CHANNEL_CONFIG_SAVE {
+			if !res.ok {
+				ui.toast_push(&app.toasts, "Failed to save preferences", .Danger, 3.5)
+			}
+		} else if res.channel >= CHANNEL_APP_BASE {
+			job := (^App_Action_Job)(res.value_ptr)
+			if job != nil && job.app_index >= 0 && job.app_index < app.catalog.count {
+				entry := &app.catalog.apps[job.app_index]
+				if job.action == .Remove {
+					if res.ok && job.ok {
+						app_set_installed_version(entry, "")
+						entry.status = .Not_Installed
+						entry.progress = 0.0
+						entry.error_len = 0
+						app.catalog.generation += 1
+						app.filter_dirty = true
+						atelier_save_config_async(app)
+						msg_buf: [96]u8
+						a := memory.arena_make(msg_buf[:])
+						args := [1]format.Value{format.value(app_name(entry))}
+						if txt, ok := format.format_arena(&a, "Removed {0}", args[:]); ok {
+							ui.toast_push(&app.toasts, txt, .Info, 3.0)
+						}
+					} else {
+						entry.status = .Error
+						entry.progress = 0.0
+						err_txt := transmute(string)(job.error_buf[:job.error_len]) if job.error_len > 0 else "Remove failed"
+						app_set_error(entry, err_txt)
+						ui.toast_push(&app.toasts, err_txt, .Danger, 4.0)
+					}
+				} else {
+					if res.ok && job.ok {
+						ver := transmute(string)(job.target_ver_buf[:job.target_ver_len])
+						app_set_installed_version(entry, ver)
+						entry.status = .Up_To_Date
+						entry.progress = 1.0
+						entry.error_len = 0
+						app.catalog.generation += 1
+						app.filter_dirty = true
+						atelier_save_config_async(app)
+						msg_buf: [96]u8
+						a := memory.arena_make(msg_buf[:])
+						args := [2]format.Value{format.value(app_name(entry)), format.value(ver)}
+						if txt, ok := format.format_arena(&a, "Installed {0} {1}", args[:]); ok {
+							ui.toast_push(&app.toasts, txt, .Success, 3.5)
+						}
+					} else {
+						entry.status = .Error
+						entry.progress = 0.0
+						err_txt := transmute(string)(job.error_buf[:job.error_len]) if job.error_len > 0 else "Installation failed"
+						app_set_error(entry, err_txt)
+						ui.toast_push(&app.toasts, err_txt, .Danger, 4.5)
+					}
+				}
+			}
+		}
+		if state != nil do state.want_redraw = true
+	}
+	return handled
+}
+
+@(private)
+status_badge_color :: proc "contextless" (s: ^ui.State, status: App_Status) -> base.Color {
+	switch status {
+	case .Not_Installed:    return s.theme.surface_raised
+	case .Up_To_Date:       return s.theme.good
+	case .Update_Available: return s.theme.warn
+	case .Downloading:      return s.theme.accent
+	case .Installing:       return s.theme.accent
+	case .Error:            return s.theme.danger
+	}
+	return s.theme.surface_raised
+}
+
+@(private)
+execute_command_id :: proc(app: ^Atelier_App, h: ^host.Host, cmd_id: string) {
+	s := h.state
+	if cmd_id == "pal.open" {
+		app.palette.open = !app.palette.open
+	} else if cmd_id == "settings.open" {
+		app.settings_open = !app.settings_open
+	} else if cmd_id == "feed.check" {
+		atelier_trigger_feed_check(app)
+	} else if cmd_id == "apps.update_all" {
+		atelier_trigger_update_all(app)
+	} else if cmd_id == "search.focus" {
+		app.focus_search_next = true
+	} else if cmd_id == "filter.all" {
+		if app.filter_tab != 0 { app.filter_tab = 0; app.filter_dirty = true }
+	} else if cmd_id == "filter.installed" {
+		if app.filter_tab != 1 { app.filter_tab = 1; app.filter_dirty = true }
+	} else if cmd_id == "filter.updates" {
+		if app.filter_tab != 2 { app.filter_tab = 2; app.filter_dirty = true }
+	} else if cmd_id == "theme.cycle" {
+		app.prefs.preset_idx = (app.prefs.preset_idx + 1) & 3
+		prefs_page.apply_to_ui(&app.prefs, s)
+		h.background = s.theme.background
+		atelier_save_config_async(app)
+		ui.toast_push(&app.toasts, "Theme switched", .Info, 2.5)
+	} else if cmd_id == "app.install_sel" {
+		atelier_trigger_install(app, app.selected_app)
+	} else if cmd_id == "app.remove_sel" {
+		atelier_trigger_remove(app, app.selected_app)
+	}
+}
+
+// Main immediate-mode frame builder passed to `gt:host.host_open`.
+atelier_build :: proc(h: ^host.Host, size: host.Vec2) {
+	app := (^Atelier_App)(h.user)
+	s := h.state
+	if app == nil || s == nil do return
+
+	// 1. Poll completed worker tasks without blocking.
+	_ = atelier_poll_tasks(app, s)
+
+	// 2. Dispatch global/window keyboard shortcuts via `gt:shortcuts`.
+	for i in 0 ..< s.key_count {
+		_, cmd_id, matched := shortcuts.registry_match_event(&app.reg, s.key_events[i], .Window)
+		if matched {
+			execute_command_id(app, h, cmd_id)
+		}
+	}
+
+	if app.filter_dirty {
+		atelier_rebuild_filter(app)
+	}
+	atelier_refresh_markdown(app)
+
+	total_apps, installed_apps, updates_count := catalog_counts(&app.catalog)
+
+	if ui.column_begin(s, 8.0, 10.0) {
+		// Top dashboard bar.
+		if ui.row_begin(s, 8.0) {
+			_ = ui.label(s, "Atelier")
+
+			count_buf: [96]u8
+			ca := memory.arena_make(count_buf[:])
+			cargs := [3]format.Value{
+				format.value(total_apps),
+				format.value(installed_apps),
+				format.value(updates_count),
+			}
+			if summary_lbl, ok := format.format_arena(&ca, "{0} apps · {1} installed · {2} updates", cargs[:]); ok {
+				_ = ui.label(s, summary_lbl, true)
+			}
+
+			check_lbl := "Checking..." if app.catalog.feed_status == .Fetching else "Check Updates"
+			check_res := ui.button(s, "btn_check", check_lbl, .Secondary)
+			app.rect_check_btn = check_res.rect
+			if check_res.clicked && app.catalog.feed_status != .Fetching {
+				atelier_trigger_feed_check(app)
+			}
+
+			upd_buf: [48]u8
+			ua := memory.arena_make(upd_buf[:])
+			uargs := [1]format.Value{format.value(updates_count)}
+			upd_lbl := "Update All"
+			if updates_count > 0 {
+				if formatted, ok := format.format_arena(&ua, "Update All ({0})", uargs[:]); ok {
+					upd_lbl = formatted
+				}
+			}
+			upd_intent := ui.Button_Intent.Primary if updates_count > 0 else ui.Button_Intent.Secondary
+			upd_res := ui.button(s, "btn_upd_all", upd_lbl, upd_intent)
+			app.rect_update_all = upd_res.rect
+			if upd_res.clicked {
+				atelier_trigger_update_all(app)
+			}
+
+			pal_res := ui.button(s, "btn_pal", "Commands", .Ghost)
+			app.rect_palette_btn = pal_res.rect
+			if pal_res.clicked {
+				app.palette.open = true
+			}
+
+			set_res := ui.button(s, "btn_settings", "Settings", .Secondary)
+			app.rect_settings_btn = set_res.rect
+			if set_res.clicked {
+				app.settings_open = !app.settings_open
+			}
+			ui.row_end(s)
+		}
+
+		// Filter tabs + fuzzy search bar.
+		filter_labels := [3]string{"All", "Installed", "Updates"}
+		tabs_c := &s.containers[s.container_len - 1]
+		tabs_y := tabs_c.cursor_y + (tabs_c.gap if tabs_c.child_count > 0 else f32(0.0))
+		tabs_x := tabs_c.content_rect.x
+		if ui.tabs(s, "filter_tabs", filter_labels[:], &app.filter_tab) {
+			app.filter_dirty = true
+			atelier_rebuild_filter(app)
+		}
+		fs_cur := ui.font_size(s)
+		tabs_h := font.font_line_height(s.font_sys, fs_cur) + 14.0
+		w0, _ := font.font_measure_text(s.font_sys, filter_labels[0], fs_cur)
+		w1, _ := font.font_measure_text(s.font_sys, filter_labels[1], fs_cur)
+		w2, _ := font.font_measure_text(s.font_sys, filter_labels[2], fs_cur)
+		app.rect_tab_all = base.Rect{x = tabs_x, y = tabs_y, width = w0 + 24.0, height = tabs_h}
+		tx1 := tabs_x + w0 + 28.0
+		app.rect_tab_installed = base.Rect{x = tx1, y = tabs_y, width = w1 + 24.0, height = tabs_h}
+		tx2 := tx1 + w1 + 28.0
+		app.rect_tab_updates = base.Rect{x = tx2, y = tabs_y, width = w2 + 24.0, height = tabs_h}
+
+		if ui.row_begin(s, 8.0) {
+			if app.focus_search_next {
+				s.focused_id = base.id_hash_str(&s.ids, "search_box")
+				app.focus_search_next = false
+			}
+			ui.next(s, ui.Layout_Hint{width = ui.px(320.0)})
+			sr := ui.line_edit(s, "###search_box", &app.search_edit, "Search Froment apps...")
+			app.rect_search = sr.rect
+			if sr.changed {
+				app.filter_dirty = true
+				atelier_rebuild_filter(app)
+			}
+			if len(ui.line_edit_string(&app.search_edit)) > 0 {
+				if ui.button(s, "btn_clear_search", "Clear", .Ghost).clicked {
+					ui.line_edit_clear(&app.search_edit)
+					app.filter_dirty = true
+					atelier_rebuild_filter(app)
+				}
+			}
+			ui.row_end(s)
+		}
+
+		// Split dashboard: Left catalog list | Right detail inspector.
+		body_h := size.y - 148.0
+		if body_h < 220.0 do body_h = 220.0
+
+		if ui.dock_split_begin(s, "atelier_split", &app.split, body_h) {
+			// ---- Left Pane: Virtualized App Card/Row List ----
+			row_h := f32(68.0)
+			vl := ui.virtual_list_begin(s, "apps_list", app.filtered_count, row_h, body_h - 8.0)
+			fs := ui.font_size(s)
+			lh := font.font_line_height(s.font_sys, fs)
+			small_fs := fs * 0.88 if fs > 12.0 else fs
+
+			app.rect_first_row = base.Rect{}
+			app.rect_second_row = base.Rect{}
+
+			for vis_i in vl.first ..< vl.last {
+				app_idx := app.filtered_indices[vis_i]
+				entry := &app.catalog.apps[app_idx]
+				rr := ui.virtual_list_row_rect(vl, vis_i)
+				card_r := base.rect_inset(rr, 4.0, 3.0)
+				if vis_i == 0 do app.rect_first_row = card_r
+				if vis_i == 1 do app.rect_second_row = card_r
+
+				is_sel := app.selected_app == app_idx
+				hovered := base.rect_contains(card_r, s.mouse_pos) && !app.settings_open && !app.palette.open
+
+				// Right-side row action button geometry.
+				action_lbl := ""
+				can_act := false
+				if entry.status == .Not_Installed {
+					action_lbl = "Install"
+					can_act = true
+				} else if entry.status == .Update_Available {
+					action_lbl = "Update"
+					can_act = true
+				} else if entry.status == .Error {
+					action_lbl = "Retry"
+					can_act = true
+				} else if entry.status == .Up_To_Date {
+					action_lbl = "Remove"
+					can_act = true
+				}
+
+				btn_w := f32(72.0)
+				btn_h := f32(26.0)
+				btn_r := base.Rect{
+					x      = card_r.x + card_r.width - btn_w - 8.0,
+					y      = card_r.y + (card_r.height - btn_h) * 0.5,
+					width  = btn_w,
+					height = btn_h,
+				}
+				btn_hov := can_act && hovered && base.rect_contains(btn_r, s.mouse_pos)
+
+				if hovered && s.mouse_pressed && s.mouse_button == .Left {
+					if btn_hov {
+						app.selected_app = app_idx
+						if entry.status == .Up_To_Date {
+							atelier_trigger_remove(app, app_idx)
+						} else {
+							atelier_trigger_install(app, app_idx)
+						}
+					} else {
+						app.selected_app = app_idx
+					}
+				}
+
+				if s.draw_list != nil {
+					bg := s.theme.selection_bg if is_sel else (s.theme.surface_raised if hovered else s.theme.surface)
+					render.draw_rounded_rect(s.draw_list, card_r, s.theme.radius_sm, bg)
+					bcol := s.theme.focus_ring if is_sel else s.theme.border
+					render.draw_border_rect(s.draw_list, card_r, s.theme.radius_sm, 1.0, bcol)
+
+					ink := s.theme.selection_ink if is_sel else s.theme.text
+					weak_ink := s.theme.selection_ink if is_sel else s.theme.text_weak
+
+					// Line 1: App name + version info + status badge.
+					name_str := app_name(entry)
+					nx := card_r.x + 10.0
+					ny := card_r.y + 8.0
+					render.draw_text(s.draw_list, nx, ny, name_str, fs, ink)
+					nw, _ := font.font_measure_text(s.font_sys, name_str, fs)
+
+					ver_buf: [96]u8
+					va := memory.arena_make(ver_buf[:])
+					inst_v := app_installed_version(entry)
+					lat_v := app_latest_version(entry)
+					ver_str := lat_v
+					if len(inst_v) > 0 && entry.status == .Update_Available {
+						vargs := [2]format.Value{format.value(inst_v), format.value(lat_v)}
+						if f, ok := format.format_arena(&va, "{0} -> {1}", vargs[:]); ok do ver_str = f
+					} else if len(inst_v) > 0 {
+						ver_str = inst_v
+					}
+					render.draw_text(s.draw_list, nx + nw + 10.0, ny + 1.0, ver_str, small_fs, weak_ink)
+
+					// Status badge pill (left of action button).
+					st_lbl := app_status_label(entry.status)
+					stw, _ := font.font_measure_text(s.font_sys, st_lbl, small_fs)
+					pill_w := stw + 14.0
+					pill_h := lh + 2.0
+					pill_r := base.Rect{
+						x      = btn_r.x - pill_w - 8.0,
+						y      = card_r.y + 7.0,
+						width  = pill_w,
+						height = pill_h,
+					}
+					pill_bg := status_badge_color(s, entry.status)
+					pill_ink := ui.theme_ink_on(&s.theme, pill_bg)
+					render.draw_rounded_rect(s.draw_list, pill_r, pill_h * 0.5, pill_bg)
+					render.draw_text(s.draw_list, pill_r.x + 7.0, pill_r.y + 1.0, st_lbl, small_fs, pill_ink)
+
+					// Line 2: Live progress bar while busy, otherwise summary or error text.
+					y2 := card_r.y + 34.0
+					avail_text_w := (btn_r.x - 10.0) - nx
+					if entry.status == .Downloading || entry.status == .Installing {
+						track := base.Rect{x = nx, y = y2 + 4.0, width = avail_text_w - 46.0, height = 8.0}
+						if track.width > 20.0 {
+							render.draw_rounded_rect(s.draw_list, track, 4.0, s.theme.well)
+							frac := base.clamp_f32(entry.progress, 0.0, 1.0)
+							fill := base.Rect{x = track.x, y = track.y, width = track.width * frac, height = track.height}
+							render.draw_rounded_rect(s.draw_list, fill, 4.0, s.theme.accent)
+						}
+						pbuf: [16]u8
+						pa := memory.arena_make(pbuf[:])
+						pargs := [1]format.Value{format.value(int(entry.progress * 100.0))}
+						if pt, ok := format.format_arena(&pa, "{0}%", pargs[:]); ok {
+							render.draw_text(s.draw_list, nx + avail_text_w - 40.0, y2, pt, small_fs, ink)
+						}
+					} else {
+						line2 := app_summary(entry)
+						line2_col := weak_ink
+						if entry.status == .Error && entry.error_len > 0 {
+							line2 = app_error_message(entry)
+							line2_col = s.theme.danger
+						}
+						clip_r := base.Rect{x = nx, y = y2 - 2.0, width = avail_text_w, height = lh + 6.0}
+						render.draw_clip_push(s.draw_list, clip_r)
+						render.draw_text(s.draw_list, nx, y2, line2, small_fs, line2_col)
+						render.draw_clip_pop(s.draw_list)
+					}
+
+					// Action button inside row.
+					if can_act {
+						abg := s.theme.accent if (entry.status == .Update_Available || entry.status == .Not_Installed) else s.theme.surface_raised
+						if btn_hov {
+							abg = s.theme.accent_hover if (entry.status == .Update_Available || entry.status == .Not_Installed) else s.theme.border
+						}
+						aink := ui.theme_ink_on(&s.theme, abg)
+						render.draw_rounded_rect(s.draw_list, btn_r, s.theme.radius_sm, abg)
+						aw, _ := font.font_measure_text(s.font_sys, action_lbl, small_fs)
+						render.draw_text(s.draw_list, btn_r.x + (btn_r.width - aw) * 0.5, btn_r.y + (btn_r.height - lh) * 0.5, action_lbl, small_fs, aink)
+					}
+				}
+			}
+			ui.virtual_list_end(s, vl, app.filtered_count)
+
+			// ---- Right Pane: Detail Inspector ----
+			ui.dock_split_second(s)
+			if app.selected_app >= 0 && app.selected_app < app.catalog.count {
+				sel := &app.catalog.apps[app.selected_app]
+				atelier_refresh_markdown(app)
+
+				if ui.row_begin(s, 8.0) {
+					_ = ui.label(s, app_name(sel))
+					_ = ui.label(s, archive_kind_label(sel.archive_kind), true)
+					sz_buf: [32]u8
+					_ = ui.label(s, fsx.format_bytes(sel.size_bytes, sz_buf[:]), true)
+					ui.row_end(s)
+				}
+
+				meta_buf: [160]u8
+				ma := memory.arena_make(meta_buf[:])
+				inst_v := app_installed_version(sel)
+				inst_disp := inst_v if len(inst_v) > 0 else "none"
+				margs := [3]format.Value{
+					format.value(inst_disp),
+					format.value(app_latest_version(sel)),
+					format.value(app_status_label(sel.status)),
+				}
+				if meta_line, ok := format.format_arena(&ma, "Installed: {0}  ·  Latest: {1}  ·  {2}", margs[:]); ok {
+					_ = ui.label(s, meta_line, true)
+				}
+
+				path_buf: [360]u8
+				pa := memory.arena_make(path_buf[:])
+				pargs := [1]format.Value{format.value(app_install_path(sel))}
+				if path_line, ok := format.format_arena(&pa, "Path: {0}", pargs[:]); ok {
+					_ = ui.label(s, path_line, true)
+				}
+
+				sha := app_sha256_hex(sel)
+				if len(sha) > 0 {
+					sha_short := sha[:24] if len(sha) > 24 else sha
+					sha_buf: [96]u8
+					sa := memory.arena_make(sha_buf[:])
+					sargs := [1]format.Value{format.value(sha_short)}
+					if sha_line, ok := format.format_arena(&sa, "SHA-256: {0}...", sargs[:]); ok {
+						_ = ui.label(s, sha_line, true)
+					}
+				}
+
+				if sel.status == .Error && sel.error_len > 0 {
+					_ = ui.label(s, app_error_message(sel))
+				}
+
+				if sel.status == .Downloading || sel.status == .Installing {
+					ui.next(s, ui.Layout_Hint{width = ui.fill()})
+					_ = ui.progress_bar(s, sel.progress)
+				}
+
+				if ui.row_begin(s, 8.0) {
+					if sel.status == .Not_Installed || sel.status == .Update_Available || sel.status == .Error {
+						lbl := "Install" if sel.status == .Not_Installed else ("Update" if sel.status == .Update_Available else "Retry")
+						if ui.button(s, "det_install", lbl, .Primary).clicked {
+							atelier_trigger_install(app, app.selected_app)
+						}
+					}
+					if len(app_installed_version(sel)) > 0 && sel.status != .Downloading && sel.status != .Installing {
+						if ui.button(s, "det_remove", "Remove", .Danger).clicked {
+							atelier_trigger_remove(app, app.selected_app)
+						}
+					}
+					ui.row_end(s)
+				}
+
+				notes_h := body_h - 175.0
+				if notes_h < 100.0 do notes_h = 100.0
+				_ = markdown.render_view(s, "rel_notes", &app.md_doc, notes_h)
+			} else {
+				_ = ui.label(s, "No apps match the current filter.", true)
+			}
+
+			ui.dock_split_end(s)
+		}
+
+		// ---- Settings Modal (`gt:prefs_page` + `gt:config` async save) ----
+		if ui.modal_begin(s, "settings_modal", "Atelier Settings", &app.settings_open, 620.0, 440.0) {
+			pr := prefs_page.draw(s, "atelier_prefs", &app.prefs, &app.reg)
+			if pr.theme_changed {
+				h.background = s.theme.background
+				atelier_save_config_async(app)
+			} else if pr.changed {
+				atelier_save_config_async(app)
+			}
+
+			if ui.row_begin(s, 8.0) {
+				_ = ui.label(s, "Install Dir:", true)
+				ui.next(s, ui.Layout_Hint{width = ui.px(320.0)})
+				if ui.line_edit(s, "###inst_dir_ed", &app.install_dir_edit, "/path/to/apps").submitted {
+					catalog_set_install_root(&app.catalog, ui.line_edit_string(&app.install_dir_edit))
+					atelier_save_config_async(app)
+					ui.toast_push(&app.toasts, "Install directory updated", .Success, 2.5)
+				}
+				ui.row_end(s)
+			}
+
+			if ui.row_begin(s, 8.0) {
+				_ = ui.label(s, "Feed URL:", true)
+				ui.next(s, ui.Layout_Hint{width = ui.px(320.0)})
+				if ui.line_edit(s, "###feed_url_ed", &app.feed_url_edit, "http://127.0.0.1:8080/feed.json").submitted {
+					catalog_set_feed_url(&app.catalog, ui.line_edit_string(&app.feed_url_edit))
+					atelier_save_config_async(app)
+				}
+				ui.row_end(s)
+			}
+
+			if ui.row_begin(s, 8.0) {
+				if ui.button(s, "set_apply", "Save & Apply", .Primary).clicked {
+					catalog_set_install_root(&app.catalog, ui.line_edit_string(&app.install_dir_edit))
+					catalog_set_feed_url(&app.catalog, ui.line_edit_string(&app.feed_url_edit))
+					atelier_save_config_async(app)
+					ui.toast_push(&app.toasts, "Settings saved", .Success, 2.5)
+					app.settings_open = false
+				}
+				if ui.button(s, "set_close", "Close", .Secondary).clicked {
+					app.settings_open = false
+				}
+				ui.row_end(s)
+			}
+			ui.modal_end(s)
+		}
+
+		// ---- Command Palette (`Ctrl+K`) ----
+		if ci, ok_p := ui.command_palette(s, "atelier_pal", &app.palette, app.palette_items[:]); ok_p {
+			if ci >= 0 && ci < len(app.palette_items) {
+				execute_command_id(app, h, app.palette_items[ci].id)
+			}
+		}
+
+		// ---- Auto-Expiring Toast Notifications ----
+		_ = ui.toast_host_draw(s, &app.toasts)
+		ui.column_end(s)
+	}
+}

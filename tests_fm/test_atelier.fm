@@ -1,0 +1,656 @@
+module test_atelier
+
+// Strictly headless test suite for pure-Formula Atelier (zero OS windows):
+//   1. Semantic version parsing and precedence comparison.
+//   2. JSON release manifest parsing and `gt:config` persistence roundtrip.
+//   3. Live loopback HTTP/1.1 mock release server serving real `.tar.gz`,
+//      `.zip`, and `.7z` archives + corrupted SHA-256 rejection + uninstall +
+//      path-traversal rejection on real `gt:tasks` worker threads.
+//   4. Headless UI rendering, deterministic framebuffer checksum, and
+//      synthetic clicks/keys (filter tabs, fuzzy search, app selection,
+//      Settings modal, Command Palette, theme shortcut).
+
+import atelier "../src_fm"
+import "formula:compress"
+import "formula:crypto"
+import "formula:format"
+import "formula:http"
+import "formula:memory"
+import "formula:net"
+import "formula:os"
+import "formula:path"
+import "formula:sevenz"
+import "formula:socket"
+import "formula:strings"
+import "formula:tar"
+import "formula:threads"
+import "formula:zip"
+import "gt:base"
+import "gt:config"
+import "gt:host"
+import "gt:platform"
+import "gt:tasks"
+import "gt:ui"
+
+// ============================================================================
+// Test 1: Pure-Formula Semantic Version Comparator
+// ============================================================================
+
+// run: test_semver_compare() == 1
+test_semver_compare :: proc() -> int {
+	if atelier.semver_compare("0.9.0", "0.10.0") != -1 do return 10
+	if atelier.semver_compare("0.10.0", "0.9.0") != 1 do return 11
+	if atelier.semver_compare("1.2.3", "1.2.3") != 0 do return 12
+	if atelier.semver_compare("v1.2.3", "1.2.3") != 0 do return 13
+	if atelier.semver_compare("1.2", "1.2.0") != 0 do return 14
+	if atelier.semver_compare("1.0.0-alpha", "1.0.0") != -1 do return 15
+	if atelier.semver_compare("1.0.0", "1.0.0-alpha") != 1 do return 16
+	if atelier.semver_compare("1.0.0-alpha.2", "1.0.0-alpha.10") != -1 do return 17
+	if atelier.semver_compare("1.0.0-alpha", "1.0.0-beta") != -1 do return 18
+	if atelier.semver_compare("1.0.0+build.1", "1.0.0+build.99") != 0 do return 19
+	if atelier.semver_compare("2.0.0", "1.99.99") != 1 do return 20
+
+	bad := atelier.semver_parse("not-a-version")
+	if bad.valid do return 21
+	good := atelier.semver_parse("v0.24.1-rc.2+linux")
+	if !good.valid || good.major != 0 || good.minor != 24 || good.patch != 1 || good.prerelease != "rc.2" do return 22
+	return 1
+}
+
+// ============================================================================
+// Test 2: Release JSON Manifest Parsing & `gt:config` Persistence Roundtrip
+// ============================================================================
+
+// run: test_manifest_json_and_config_roundtrip() == 1
+test_manifest_json_and_config_roundtrip :: proc() -> int {
+	cat_slab, ok_c := os.memory_allocate(size_of(atelier.Catalog))
+	if !ok_c do return 10
+	defer _ = os.memory_free(cat_slab)
+	cat := (^atelier.Catalog)(raw_data(cat_slab))
+	atelier.catalog_init(cat, "/tmp/atelier_cfg_test_apps")
+
+	manifest := `{
+		"schema": 1,
+		"apps": [
+			{
+				"id": "papier",
+				"name": "Papier",
+				"summary": "Clipboard manager",
+				"installed_version": "0.23.0",
+				"latest_version": "0.24.1",
+				"download_url": "http://127.0.0.1:8080/papier.tar.gz",
+				"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				"archive_kind": "tar.gz",
+				"size_bytes": 4096,
+				"release_notes": "# Papier 0.24.1\n\n- Faster search"
+			},
+			{
+				"id": "cliche",
+				"name": "Cliche",
+				"summary": "Screenshot tool",
+				"latest_version": "0.11.0",
+				"download_url": "http://127.0.0.1:8080/cliche.zip",
+				"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				"archive_kind": "zip",
+				"size_bytes": 8192
+			},
+			{
+				"id": "feuille",
+				"name": "Feuille",
+				"summary": "PDF viewer",
+				"installed_version": "0.10.0",
+				"latest_version": "0.10.0",
+				"download_url": "http://127.0.0.1:8080/feuille.7z",
+				"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				"archive_kind": "7z",
+				"size_bytes": 16384
+			}
+		]
+	}`
+
+	n, ok_p := atelier.catalog_parse_manifest_json(cat, manifest)
+	if !ok_p || n != 3 || cat.count != 3 do return 11
+
+	// Sorted alphabetically by name: Cliche, Feuille, Papier.
+	idx_c := atelier.catalog_find_index(cat, "cliche")
+	idx_f := atelier.catalog_find_index(cat, "feuille")
+	idx_p := atelier.catalog_find_index(cat, "papier")
+	if idx_c != 0 || idx_f != 1 || idx_p != 2 do return 12
+
+	if cat.apps[idx_c].status != .Not_Installed || cat.apps[idx_c].archive_kind != .Zip do return 13
+	if cat.apps[idx_f].status != .Up_To_Date || cat.apps[idx_f].archive_kind != .SevenZ do return 14
+	if cat.apps[idx_p].status != .Update_Available || cat.apps[idx_p].archive_kind != .TarGz do return 15
+
+	// Save state via `gt:config` atomically to a temp JSON file, then reload.
+	tmp_buf: [256]u8
+	tmp_arena := memory.arena_make(tmp_buf[:])
+	ns := os.monotonic_nanoseconds()
+	targs := [1]format.Value{format.value(ns)}
+	cfg_path, ok_fmt := format.format_arena(&tmp_arena, "/tmp/atelier_test_cfg_{0}.json", targs[:])
+	if !ok_fmt do return 16
+	defer _ = os.remove_file(cfg_path)
+
+	store: config.Store
+	config.store_init(&store)
+	atelier.catalog_register_config_defaults(&store, "/tmp/atelier_cfg_test_apps", "http://127.0.0.1:9999/feed.json")
+	atelier.catalog_sync_to_config(cat, &store)
+
+	io_buf: [32768]u8
+	io_arena := memory.arena_make(io_buf[:])
+	if !config.save_file(&store, &io_arena, cfg_path) do return 17
+
+	store2: config.Store
+	config.store_init(&store2)
+	atelier.catalog_register_config_defaults(&store2, "/tmp/default", "")
+	io_arena2 := memory.arena_make(io_buf[:])
+	if !config.load_file(&store2, &io_arena2, cfg_path) do return 18
+
+	// Reload into a fresh catalog where installed_version starts empty.
+	cat2_slab, ok_c2 := os.memory_allocate(size_of(atelier.Catalog))
+	if !ok_c2 do return 19
+	defer _ = os.memory_free(cat2_slab)
+	cat2 := (^atelier.Catalog)(raw_data(cat2_slab))
+	atelier.catalog_init(cat2, "/tmp/default")
+	atelier.catalog_load_defaults(cat2)
+	atelier.catalog_sync_from_config(cat2, &store2)
+
+	p2 := atelier.catalog_find_index(cat2, "papier")
+	if p2 < 0 || atelier.app_installed_version(&cat2.apps[p2]) != "0.23.0" do return 20
+	if atelier.catalog_install_root(cat2) != "/tmp/atelier_cfg_test_apps" do return 21
+	return 1
+}
+
+// ============================================================================
+// Test 3: Live Loopback HTTP Mock Release Server + .tar.gz / .zip / .7z +
+//         SHA-256 Verification / Rejection + Atomic Extraction + Uninstall
+// ============================================================================
+
+@(private)
+Mock_Server_State :: struct {
+	listener:    socket.Tcp_Listener,
+	stop:        Atomic(u32),
+	served:      Atomic(u32),
+	feed_json:   []u8,
+	targz_pkg:   []u8,
+	zip_pkg:     []u8,
+	sevenz_pkg:  []u8,
+	corrupt_pkg: []u8,
+}
+
+@(private)
+mock_server_thread :: proc "contextless" (raw: rawptr) {
+	ctx := context_default()
+	push_context ctx {
+		srv := (^Mock_Server_State)(raw)
+		if srv == nil do return
+
+		resp_slab, ok_r := os.memory_allocate(512 * 1024)
+		if !ok_r do return
+		defer _ = os.memory_free(resp_slab)
+
+		req_buf: [4096]u8
+		hdrs: [32]http.Header
+
+		for srv.stop.load(.Acquire) == 0 {
+			ready, p_err := socket.poll_readable(srv.listener, 15)
+			if p_err != .None || !ready do continue
+
+			client, _, acc_err := socket.tcp_accept(srv.listener)
+			if acc_err != .None do continue
+			_ = socket.tcp_set_timeout_ms(client, 2000)
+
+			n, r_err := socket.tcp_read(client, req_buf[:])
+			if r_err == .None && n > 0 {
+				req, parse_err := http.parse_request(req_buf[:n], hdrs[:])
+				if parse_err == .None {
+					status := http.Status.Ok
+					ctype := "application/octet-stream"
+					payload: []u8 = nil
+
+					if req.target == "/feed.json" {
+						ctype = "application/json"
+						payload = srv.feed_json
+					} else if req.target == "/papier.tar.gz" {
+						payload = srv.targz_pkg
+					} else if req.target == "/cliche.zip" {
+						payload = srv.zip_pkg
+					} else if req.target == "/feuille.7z" {
+						payload = srv.sevenz_pkg
+					} else if req.target == "/corrupt.zip" {
+						payload = srv.corrupt_pkg
+					} else {
+						status = .Not_Found
+						ctype = "text/plain"
+						payload = transmute([]u8)string("not found")
+					}
+
+					out_hdrs := [2]http.Header{
+						{name = "Content-Type", value = ctype},
+						{name = "Connection", value = "close"},
+					}
+					wire, w_err := http.write_response(resp_slab, status, out_hdrs[:], payload)
+					if w_err == .None {
+						_ = socket.tcp_write_all(client, wire)
+						_ = srv.served.add(1, .Acq_Rel)
+					}
+				}
+			}
+			socket.tcp_close(&client)
+		}
+	}
+}
+
+@(private)
+build_test_targz :: proc(arena: ^memory.Arena, file1_name: string, file1_data: string, file2_name: string, file2_data: string) -> (bytes: []u8, ok: bool) {
+	writer := tar.tar_writer_init(arena)
+	e1 := tar.Tar_Entry{
+		name       = file1_name,
+		mode       = 0o755,
+		entry_type = .Regular,
+		data       = transmute([]u8)file1_data,
+	}
+	if tar.tar_write_entry(&writer, e1) != .None do return nil, false
+	e2 := tar.Tar_Entry{
+		name       = file2_name,
+		mode       = 0o644,
+		entry_type = .Regular,
+		data       = transmute([]u8)file2_data,
+	}
+	if tar.tar_write_entry(&writer, e2) != .None do return nil, false
+	raw_tar, fin_err := tar.tar_writer_finish(&writer)
+	if fin_err != .None do return nil, false
+
+	gz, gz_err := compress.gzip_compress(arena, raw_tar)
+	if gz_err != .None do return nil, false
+	return gz, true
+}
+
+@(private)
+build_test_zip :: proc(arena: ^memory.Arena, file1_name: string, file1_data: string, file2_name: string, file2_data: string) -> (bytes: []u8, ok: bool) {
+	writer := zip.zip_writer_init(arena)
+	if zip.zip_write_entry(&writer, file1_name, transmute([]u8)file1_data, .Deflated) != .None do return nil, false
+	if zip.zip_write_entry(&writer, file2_name, transmute([]u8)file2_data, .Deflated) != .None do return nil, false
+	out, fin_err := zip.zip_writer_finish(&writer)
+	if fin_err != .None do return nil, false
+	return out, true
+}
+
+@(private)
+build_test_sevenz :: proc(arena: ^memory.Arena, file1_name: string, file1_data: string, file2_name: string, file2_data: string) -> (bytes: []u8, ok: bool) {
+	writer := sevenz.sevenz_writer_init(arena)
+	if sevenz.sevenz_write_entry(&writer, file1_name, transmute([]u8)file1_data, .Lzma2) != .None do return nil, false
+	if sevenz.sevenz_write_entry(&writer, file2_name, transmute([]u8)file2_data, .Lzma2) != .None do return nil, false
+	out, fin_err := sevenz.sevenz_writer_finish(&writer)
+	if fin_err != .None do return nil, false
+	return out, true
+}
+
+@(private)
+file_contents_equal :: proc(file_path: string, expected: string) -> bool {
+	buf: [16384]u8
+	arena := memory.arena_make(buf[:])
+	bytes, ok := os.read_entire_file(&arena, file_path)
+	if !ok do return false
+	return transmute(string)bytes == expected
+}
+
+// run: test_live_http_install_all_archives_and_sha256() == 1
+test_live_http_install_all_archives_and_sha256 :: proc() -> int {
+	// 1. Build real in-memory .tar.gz, .zip, and .7z packages.
+	pkg_slab, ok_ps := os.memory_allocate(4 * 1024 * 1024)
+	if !ok_ps do return 10
+	defer _ = os.memory_free(pkg_slab)
+	pkg_arena := memory.arena_make(pkg_slab)
+
+	papier_bin := "#!/bin/sh\necho papier-0.25.0-pure-formula\n"
+	papier_doc := "Papier 0.25.0 release notes payload.\n"
+	targz_bytes, ok_tg := build_test_targz(&pkg_arena, "bin/papier", papier_bin, "README.txt", papier_doc)
+	if !ok_tg do return 11
+
+	cliche_bin := "CLICHE_BINARY_PAYLOAD_0_12_0_VERIFIED_DATA_VERIFIED_DATA"
+	cliche_lic := "MIT License (c) Froment Software\n"
+	zip_bytes, ok_zp := build_test_zip(&pkg_arena, "bin/cliche", cliche_bin, "LICENSE", cliche_lic)
+	if !ok_zp do return 12
+
+	feuille_bin := "FEUILLE_7Z_LZMA2_PAYLOAD_0_11_0_REPEATED_REPEATED_REPEATED"
+	feuille_doc := "# Feuille Guide\nPure-Formula 7z extraction verified.\n"
+	sevenz_bytes, ok_7z := build_test_sevenz(&pkg_arena, "bin/feuille", feuille_bin, "docs/guide.md", feuille_doc)
+	if !ok_7z do return 13
+
+	// Compute genuine SHA-256 hex digests via `formula:crypto`.
+	sha_tg_buf: [64]u8
+	sha_zp_buf: [64]u8
+	sha_7z_buf: [64]u8
+	sha_tg := atelier.sha256_format_hex(crypto.sha256_hash(targz_bytes), sha_tg_buf[:])
+	sha_zp := atelier.sha256_format_hex(crypto.sha256_hash(zip_bytes), sha_zp_buf[:])
+	sha_7z := atelier.sha256_format_hex(crypto.sha256_hash(sevenz_bytes), sha_7z_buf[:])
+	if !atelier.sha256_verify(targz_bytes, sha_tg) do return 14
+	if !atelier.sha256_verify(zip_bytes, sha_zp) do return 15
+	if !atelier.sha256_verify(sevenz_bytes, sha_7z) do return 16
+	bad_sha := "0000000000000000000000000000000000000000000000000000000000000000"
+	if atelier.sha256_verify(zip_bytes, bad_sha) do return 17
+
+	// 2. Bind ephemeral loopback TCP listener on 127.0.0.1:0.
+	listener, listen_err := socket.tcp_listen(net.Socket_Address{address = net.Ip4{127, 0, 0, 1}, port = 0}, 32)
+	if listen_err != .None do return 18
+	local_addr, addr_err := socket.tcp_local_address(listener)
+	if addr_err != .None || local_addr.port == 0 {
+		socket.tcp_close(&listener)
+		return 19
+	}
+	port := u64(local_addr.port)
+
+	// Build release feed JSON pointing at our live loopback server via `formula:json`.
+	feed_buf: [8192]u8
+	url_tg_buf: [128]u8
+	url_zp_buf: [128]u8
+	url_7z_buf: [128]u8
+	url_bad_buf: [128]u8
+	u1a := memory.arena_make(url_tg_buf[:])
+	u2a := memory.arena_make(url_zp_buf[:])
+	u3a := memory.arena_make(url_7z_buf[:])
+	u4a := memory.arena_make(url_bad_buf[:])
+	pargs := [1]format.Value{format.value(port)}
+	url_tg, ok_u1 := format.format_arena(&u1a, "http://127.0.0.1:{0}/papier.tar.gz", pargs[:])
+	url_zp, ok_u2 := format.format_arena(&u2a, "http://127.0.0.1:{0}/cliche.zip", pargs[:])
+	url_7z, ok_u3 := format.format_arena(&u3a, "http://127.0.0.1:{0}/feuille.7z", pargs[:])
+	url_bad, ok_u4 := format.format_arena(&u4a, "http://127.0.0.1:{0}/corrupt.zip", pargs[:])
+	if !ok_u1 || !ok_u2 || !ok_u3 || !ok_u4 {
+		socket.tcp_close(&listener)
+		return 20
+	}
+
+	feed_arena := memory.arena_make(feed_buf[:])
+	fargs := [11]format.Value{
+		format.value(url_tg), format.value(sha_tg), format.value(len(targz_bytes)),
+		format.value(url_zp), format.value(sha_zp), format.value(len(zip_bytes)),
+		format.value(url_7z), format.value(sha_7z), format.value(len(sevenz_bytes)),
+		format.value(url_bad), format.value(bad_sha),
+	}
+	feed_str, ok_feed := format.format_arena(
+		&feed_arena,
+		`{{"schema":1,"apps":[` +
+		`{{"id":"papier","name":"Papier","summary":"Clipboard","latest_version":"0.25.0","download_url":"{0}","sha256":"{1}","archive_kind":"tar.gz","size_bytes":{2}}},` +
+		`{{"id":"cliche","name":"Cliche","summary":"Screenshots","latest_version":"0.12.0","download_url":"{3}","sha256":"{4}","archive_kind":"zip","size_bytes":{5}}},` +
+		`{{"id":"feuille","name":"Feuille","summary":"PDF Viewer","latest_version":"0.11.0","download_url":"{6}","sha256":"{7}","archive_kind":"7z","size_bytes":{8}}},` +
+		`{{"id":"corrupt","name":"CorruptApp","summary":"Bad checksum","latest_version":"1.0.0","download_url":"{9}","sha256":"{10}","archive_kind":"zip","size_bytes":128}}` +
+		`]}}`,
+		fargs[:],
+	)
+	if !ok_feed {
+		socket.tcp_close(&listener)
+		return 20
+	}
+
+	srv := Mock_Server_State{
+		listener    = listener,
+		feed_json   = transmute([]u8)feed_str,
+		targz_pkg   = targz_bytes,
+		zip_pkg     = zip_bytes,
+		sevenz_pkg  = sevenz_bytes,
+		corrupt_pkg = zip_bytes, // valid bytes, mismatched manifest SHA-256
+	}
+	srv_thread, spawned := threads.thread_spawn(mock_server_thread, rawptr(&srv))
+	if !spawned {
+		socket.tcp_close(&listener)
+		return 21
+	}
+	defer {
+		srv.stop.store(1, .Release)
+		_ = threads.thread_join(&srv_thread)
+		socket.tcp_close(&srv.listener)
+	}
+
+	// 3. Create temp install root and Atelier_App backed by a real `gt:tasks` worker pool.
+	root_buf: [256]u8
+	root_arena := memory.arena_make(root_buf[:])
+	rargs := [1]format.Value{format.value(os.monotonic_nanoseconds())}
+	install_root, ok_rt := format.format_arena(&root_arena, "/tmp/atelier_e2e_{0}", rargs[:])
+	if !ok_rt do return 22
+	defer _ = os.remove_tree(install_root)
+
+	url_buf: [128]u8
+	url_arena := memory.arena_make(url_buf[:])
+	uargs := [1]format.Value{format.value(port)}
+	feed_url, ok_u := format.format_arena(&url_arena, "http://127.0.0.1:{0}/feed.json", uargs[:])
+	if !ok_u do return 23
+
+	app_slab, ok_app := os.memory_allocate(size_of(atelier.Atelier_App))
+	if !ok_app do return 24
+	defer _ = os.memory_free(app_slab)
+	app := (^atelier.Atelier_App)(raw_data(app_slab))
+	atelier.atelier_init(app, install_root, feed_url, "")
+
+	if !host.shared_init(&app.shared, .Dark) do return 25
+	defer host.shared_destroy(&app.shared)
+	if !tasks.pool_start(app.shared.pool, 4) do return 26
+	app.shared.pool_started = true
+	defer atelier.atelier_shutdown(app)
+
+	// 4. Fetch feed asynchronously on worker thread (bounded wait, never fixed delay).
+	ft := atelier.catalog_submit_feed_fetch(app.shared.pool, &app.catalog, &app.feed_job)
+	if !ft.ok do return 27
+
+	feed_done := false
+	for _ in 0 ..< 500 {
+		_ = atelier.atelier_poll_tasks(app, nil)
+		if app.catalog.feed_status == .Ready || app.catalog.feed_status == .Error {
+			feed_done = true
+			break
+		}
+		threads.sleep_milliseconds(5)
+	}
+	if !feed_done || app.catalog.feed_status != .Ready || app.catalog.count != 4 do return 28
+
+	// 5. Submit all 4 installs concurrently on `gt:tasks` workers!
+	for i in 0 ..< 4 {
+		t := atelier.catalog_submit_install(app.shared.pool, &app.catalog, i, &app.app_jobs[i])
+		if !t.ok do return 29
+	}
+
+	all_done := false
+	for _ in 0 ..< 1000 {
+		_ = atelier.atelier_poll_tasks(app, nil)
+		busy := false
+		for i in 0 ..< 4 {
+			st := app.catalog.apps[i].status
+			if st == .Downloading || st == .Installing {
+				busy = true
+				break
+			}
+		}
+		if !busy {
+			all_done = true
+			break
+		}
+		threads.sleep_milliseconds(5)
+	}
+	if !all_done do return 30
+
+	idx_p := atelier.catalog_find_index(&app.catalog, "papier")
+	idx_c := atelier.catalog_find_index(&app.catalog, "cliche")
+	idx_f := atelier.catalog_find_index(&app.catalog, "feuille")
+	idx_bad := atelier.catalog_find_index(&app.catalog, "corrupt")
+	if idx_p < 0 || idx_c < 0 || idx_f < 0 || idx_bad < 0 do return 31
+
+	// Verify .tar.gz install
+	if app.catalog.apps[idx_p].status != .Up_To_Date do return 32
+	if atelier.app_installed_version(&app.catalog.apps[idx_p]) != "0.25.0" do return 33
+	check_buf: [512]u8
+	ca := memory.arena_make(check_buf[:])
+	p_bin, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_p]), "bin/papier")
+	p_doc, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_p]), "README.txt")
+	if !file_contents_equal(p_bin, papier_bin) do return 34
+	if !file_contents_equal(p_doc, papier_doc) do return 35
+
+	// Verify .zip install
+	if app.catalog.apps[idx_c].status != .Up_To_Date do return 36
+	if atelier.app_installed_version(&app.catalog.apps[idx_c]) != "0.12.0" do return 37
+	ca = memory.arena_make(check_buf[:])
+	c_bin, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_c]), "bin/cliche")
+	c_lic, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_c]), "LICENSE")
+	if !file_contents_equal(c_bin, cliche_bin) do return 38
+	if !file_contents_equal(c_lic, cliche_lic) do return 39
+
+	// Verify .7z install
+	if app.catalog.apps[idx_f].status != .Up_To_Date do return 40
+	if atelier.app_installed_version(&app.catalog.apps[idx_f]) != "0.11.0" do return 41
+	ca = memory.arena_make(check_buf[:])
+	f_bin, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_f]), "bin/feuille")
+	f_doc, _ := path.join(&ca, atelier.app_install_path(&app.catalog.apps[idx_f]), "docs/guide.md")
+	if !file_contents_equal(f_bin, feuille_bin) do return 42
+	if !file_contents_equal(f_doc, feuille_doc) do return 43
+
+	// Verify corrupted SHA-256 package was rejected BEFORE touching disk!
+	if app.catalog.apps[idx_bad].status != .Error do return 44
+	if !strings.contains(atelier.app_error_message(&app.catalog.apps[idx_bad]), "SHA-256") do return 45
+	if len(atelier.app_installed_version(&app.catalog.apps[idx_bad])) != 0 do return 46
+	if os.path_exists(atelier.app_install_path(&app.catalog.apps[idx_bad])) do return 47
+
+	// 6. Test uninstall (`Remove`) of `papier` on worker thread.
+	rt := atelier.catalog_submit_remove(app.shared.pool, &app.catalog, idx_p, &app.app_jobs[idx_p])
+	if !rt.ok do return 48
+	rem_done := false
+	for _ in 0 ..< 500 {
+		_ = atelier.atelier_poll_tasks(app, nil)
+		if app.catalog.apps[idx_p].status == .Not_Installed || app.catalog.apps[idx_p].status == .Error {
+			rem_done = true
+			break
+		}
+		threads.sleep_milliseconds(5)
+	}
+	if !rem_done || app.catalog.apps[idx_p].status != .Not_Installed do return 49
+	if len(atelier.app_installed_version(&app.catalog.apps[idx_p])) != 0 do return 50
+	if os.path_exists(atelier.app_install_path(&app.catalog.apps[idx_p])) do return 51
+
+	// 7. Test path traversal rejection (`../escape.txt`).
+	evil_pkg, ok_evil := build_test_targz(&pkg_arena, "../escape.txt", "pwned", "ok.txt", "ok")
+	if !ok_evil do return 52
+	_, evil_err := atelier.extract_archive_atomic(evil_pkg, .TarGz, install_root)
+	if evil_err != .Unsafe_Path do return 53
+
+	return 1
+}
+
+// ============================================================================
+// Test 4: Headless UI Rendering & Synthetic Clicks / Keyboard Shortcuts
+// ============================================================================
+
+@(private)
+inject_click :: proc(h: ^host.Host, x: f32, y: f32) -> bool {
+	_ = platform.window_inject_event(&h.win, base.Input_Event{kind = .Mouse_Move, position = base.vec2(x, y)})
+	_ = platform.window_inject_event(&h.win, base.Input_Event{kind = .Mouse_Down, position = base.vec2(x, y), button = .Left})
+	platform.window_advance_clock(&h.win, 16_666_667)
+	if !host.host_frame(h) do return false
+	_ = platform.window_inject_event(&h.win, base.Input_Event{kind = .Mouse_Up, position = base.vec2(x, y), button = .Left})
+	platform.window_advance_clock(&h.win, 16_666_667)
+	return host.host_frame(h)
+}
+
+// run: test_headless_ui_interactions() == 1
+test_headless_ui_interactions :: proc() -> int {
+	app_slab, ok_a := os.memory_allocate(size_of(atelier.Atelier_App))
+	if !ok_a do return 10
+	defer _ = os.memory_free(app_slab)
+	app := (^atelier.Atelier_App)(raw_data(app_slab))
+	atelier.atelier_init(app, "/tmp/atelier_ui_headless_test", "", "")
+
+	opts := host.Window_Options{
+		title    = "Atelier Headless UI Test",
+		size     = base.vec2(1024.0, 640.0),
+		headless = true,
+		preset   = .Dark,
+	}
+	if !host.host_open(&app.main, &app.shared, opts, atelier.atelier_build, rawptr(app)) do return 11
+	defer host.shared_destroy(&app.shared)
+	defer host.host_close(&app.main)
+	defer atelier.atelier_shutdown(app)
+
+	if app.main.win.backend != .Headless do return 12
+
+	// 1. Two identical resting frames -> deterministic non-zero framebuffer checksum.
+	// Clear startup toast first so the expiry progress bar does not animate between frames.
+	app.toasts = ui.Toast_Host{}
+	if !host.host_frame(&app.main) do return 13
+	sum1 := host.host_checksum(&app.main)
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 14
+	sum2 := host.host_checksum(&app.main)
+	if sum1 == 0 || sum1 != sum2 do return 15
+	if app.filtered_count != 11 do return 16
+
+	// 2. Switch filter tabs via exact synthetic clicks ("Installed", "Updates", "All").
+	t1 := app.rect_tab_installed
+	if !inject_click(&app.main, t1.x + t1.width * 0.5, t1.y + t1.height * 0.5) do return 17
+	if app.filter_tab != 1 || app.filtered_count < 3 do return 18
+	for i in 0 ..< app.filtered_count {
+		if len(atelier.app_installed_version(&app.catalog.apps[app.filtered_indices[i]])) == 0 do return 19
+	}
+
+	t2 := app.rect_tab_updates
+	if !inject_click(&app.main, t2.x + t2.width * 0.5, t2.y + t2.height * 0.5) do return 20
+	if app.filter_tab != 2 || app.filtered_count != 3 do return 21
+	for i in 0 ..< app.filtered_count {
+		if app.catalog.apps[app.filtered_indices[i]].status != .Update_Available do return 22
+	}
+
+	t0 := app.rect_tab_all
+	if !inject_click(&app.main, t0.x + t0.width * 0.5, t0.y + t0.height * 0.5) do return 23
+	if app.filter_tab != 0 || app.filtered_count != 11 do return 24
+
+	// 3. Synthetic click on search bar + type "pap" -> fuzzy search narrows to Papier.
+	sx := app.rect_search.x + 20.0
+	sy := app.rect_search.y + app.rect_search.height * 0.5
+	if !inject_click(&app.main, sx, sy) do return 25
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Text_Input, codepoint = 'p'})
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Text_Input, codepoint = 'a'})
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Text_Input, codepoint = 'p'})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 26
+	if app.filtered_count < 1 || app.filtered_count > 3 do return 27
+	if atelier.app_id(&app.catalog.apps[app.filtered_indices[0]]) != "papier" do return 28
+
+	// Clear search via Ctrl+A + Backspace -> restores all 11 apps.
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .A, modifiers = base.Modifiers{ctrl = true}})
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .Backspace})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 29
+	if app.filtered_count != 11 do return 30
+
+	// 4. Synthetic click on second app card -> selects app index 1 and reparses Markdown notes.
+	r2 := app.rect_second_row
+	if base.rect_is_empty(r2) do return 31
+	if !inject_click(&app.main, r2.x + 40.0, r2.y + r2.height * 0.5) do return 32
+	if app.selected_app != app.filtered_indices[1] do return 33
+	if app.md_cached_app != app.selected_app || !app.md_doc.ok do return 34
+
+	// 5. Open Command Palette with Ctrl+K, then close with Escape.
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .K, modifiers = base.Modifiers{ctrl = true}})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 35
+	if !app.palette.open do return 36
+
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .Escape})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 37
+	if app.palette.open do return 38
+
+	// 6. Click Settings button -> opens Settings modal; Escape -> closes it.
+	sb := app.rect_settings_btn
+	if !inject_click(&app.main, sb.x + sb.width * 0.5, sb.y + sb.height * 0.5) do return 39
+	if !app.settings_open do return 40
+
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .Escape})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 41
+	if app.settings_open do return 42
+
+	// 7. Cycle theme via Ctrl+T.
+	prev_preset := app.prefs.preset_idx
+	_ = platform.window_inject_event(&app.main.win, base.Input_Event{kind = .Key_Down, key = .T, modifiers = base.Modifiers{ctrl = true}})
+	platform.window_advance_clock(&app.main.win, 16_666_667)
+	if !host.host_frame(&app.main) do return 43
+	if app.prefs.preset_idx == prev_preset do return 44
+
+	return 1
+}

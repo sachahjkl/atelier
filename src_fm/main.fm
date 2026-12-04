@@ -1,0 +1,163 @@
+module atelier
+
+// Entry point for pure-Formula Atelier supporting strictly headless `--frames=N`
+// and `--bench` modes (zero OS windows), `--feed=<url>`, `--install-dir=<path>`,
+// `--config=<path>`, and native interactive X11/Win32 mode via `gt:host`.
+
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:strings"
+import "gt:base"
+import "gt:host"
+import "gt:platform"
+import "gt:prefs_page"
+import "gt:render"
+import "gt:tasks"
+import "gt:ui"
+
+DEFAULT_WINDOW_WIDTH  :: 1024
+DEFAULT_WINDOW_HEIGHT :: 640
+
+main :: proc() -> int {
+	arg_buf: [8192]u8
+	arg_arena := memory.arena_make(arg_buf[:])
+	args, _ := os.command_line_arguments(&arg_arena)
+
+	headless_frames := 0
+	bench_mode := false
+	feed_url := ""
+	install_dir := "/tmp/atelier_apps"
+	config_path := ""
+
+	if len(args) > 1 {
+		for arg in args[1:] {
+			if strings.has_prefix(arg, "--frames=") {
+				if parsed, ok := strings.parse_int(arg[len("--frames="):]); ok && parsed > 0 {
+					headless_frames = int(parsed)
+				}
+			} else if arg == "--bench" {
+				bench_mode = true
+			} else if strings.has_prefix(arg, "--feed=") {
+				feed_url = arg[len("--feed="):]
+			} else if strings.has_prefix(arg, "--install-dir=") {
+				install_dir = arg[len("--install-dir="):]
+			} else if strings.has_prefix(arg, "--config=") {
+				config_path = arg[len("--config="):]
+			}
+		}
+	}
+
+	if bench_mode && headless_frames <= 0 {
+		headless_frames = 100
+	}
+	is_headless := headless_frames > 0
+
+	app_slab, alloc_ok := os.memory_allocate(size_of(Atelier_App))
+	if !alloc_ok do return 1
+	defer _ = os.memory_free(app_slab)
+	app := (^Atelier_App)(raw_data(app_slab))
+	atelier_init(app, install_dir, feed_url, config_path)
+
+	opts := host.Window_Options{
+		title    = "Atelier — Froment Software",
+		size     = base.vec2(f32(DEFAULT_WINDOW_WIDTH), f32(DEFAULT_WINDOW_HEIGHT)),
+		headless = is_headless,
+		preset   = ui.Theme_Preset(app.prefs.preset_idx),
+	}
+	if !host.host_open(&app.main, &app.shared, opts, atelier_build, rawptr(app)) do return 1
+	defer host.shared_destroy(&app.shared)
+	defer host.host_close(&app.main)
+	defer atelier_shutdown(app)
+
+	prefs_page.apply_to_ui(&app.prefs, app.main.state)
+	app.main.background = app.main.state.theme.background
+
+	if !is_headless {
+		if tasks.pool_start(app.shared.pool, 4) {
+			app.shared.pool_started = true
+			if len(feed_url) > 0 {
+				atelier_trigger_feed_check(app)
+			}
+		}
+	} else if len(feed_url) > 0 {
+		// In headless mode with an explicit feed URL, execute the initial fetch deterministically inline.
+		_ = catalog_submit_feed_fetch(app.shared.pool, &app.catalog, &app.feed_job)
+		_ = tasks.pool_step_inline(app.shared.pool)
+		_ = atelier_poll_tasks(app, app.main.state)
+	}
+
+	if is_headless {
+		vp := base.rect(0.0, 0.0, f32(DEFAULT_WINDOW_WIDTH), f32(DEFAULT_WINDOW_HEIGHT))
+		// Warmup 2 frames so glyph atlas and caches settle before timing.
+		for _ in 0 ..< 2 {
+			platform.window_advance_clock(&app.main.win, 16_666_667)
+			if !host.host_frame(&app.main) do return 1
+		}
+
+		total_layout_ns := i64(0)
+		total_raster_ns := i64(0)
+		for frame_idx in 0 ..< headless_frames {
+			// Exercise all three filter views and app selection deterministically across frames.
+			if (frame_idx % 25) == 0 {
+				next_tab := (frame_idx / 25) % 3
+				if app.filter_tab != next_tab {
+					app.filter_tab = next_tab
+					app.filter_dirty = true
+				}
+			}
+			platform.window_advance_clock(&app.main.win, 16_666_667)
+
+			t0 := os.monotonic_nanoseconds()
+			render.draw_list_clear(&app.main.draw_list)
+			ui.begin_frame(app.main.state, vp, &app.main.win.events, 1.0 / 60.0, app.shared.font_sys, &app.main.draw_list)
+			atelier_build(&app.main, base.vec2(f32(DEFAULT_WINDOW_WIDTH), f32(DEFAULT_WINDOW_HEIGHT)))
+			ui.end_frame(app.main.state)
+			t1 := os.monotonic_nanoseconds()
+
+			render.framebuffer_clear(&app.main.fb, app.main.background)
+			render.rasterize(&app.main.fb, &app.main.draw_list, app.shared.font_sys)
+			t2 := os.monotonic_nanoseconds()
+
+			l_ns := t1 - t0
+			r_ns := t2 - t1
+			total_layout_ns += l_ns
+			total_raster_ns += r_ns
+			prefs_page.frame_ring_push(&app.prefs.diagnostics, f32(l_ns) / 1000.0, f32(r_ns) / 1000.0)
+		}
+
+		checksum := render.framebuffer_checksum(&app.main.fb)
+		layout_us := f64(total_layout_ns) / (f64(headless_frames) * 1000.0)
+		raster_us := f64(total_raster_ns) / (f64(headless_frames) * 1000.0)
+		total_us := layout_us + raster_us
+
+		out_buf: [512]u8
+		out_arena := memory.arena_make(out_buf[:])
+		fmt_args := [6]format.Value{
+			format.value(headless_frames),
+			format.value(app.catalog.count),
+			format.value(layout_us),
+			format.value(raster_us),
+			format.value(total_us),
+			format.value(checksum),
+		}
+		if line, ok := format.format_arena(
+			&out_arena,
+			"atelier_fm: {0} headless frames (1024x640, {1} catalog apps)\n  layout+draw={2:.1f} us/frame, raster={3:.1f} us/frame, total={4:.1f} us/frame\n  checksum=0x{5:016x}\n",
+			fmt_args[:],
+		); ok {
+			_ = os.write_standard_output(line)
+		}
+		return 0
+	}
+
+	hosts := [1]^host.Host{&app.main}
+	for !platform.window_is_closed(&app.main.win) {
+		t0 := os.monotonic_nanoseconds()
+		if !host.host_frame(&app.main) do break
+		t1 := os.monotonic_nanoseconds()
+		prefs_page.frame_ring_push(&app.prefs.diagnostics, 0.0, f32(t1 - t0) / 1000.0)
+		host.hosts_wait(hosts[:], 16)
+	}
+	return 0
+}
