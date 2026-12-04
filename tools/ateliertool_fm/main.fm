@@ -1,0 +1,244 @@
+module ateliertool_fm
+
+// Pure-Formula project automation tool for Atelier: checks, builds, tests,
+// static site generation, changelog management, packaging, releases, and
+// carried Froment Software suite catalog metadata with zero Odin.
+
+import "base:target"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:path"
+import "formula:strings"
+import "gt:site"
+import "gt:toolbox"
+
+OWNER        :: "sachahjkl"
+REPOSITORY   :: "https://github.com/sachahjkl/atelier"
+SITE_URL     :: "https://atelier.froment.software/"
+DESCRIPTION  :: "Installer and updater for Froment Software apps"
+VERSION_MARK :: "{{version}}"
+
+when target.OS == .Windows {
+	PROGRAM       :: "build/atelier_fm.exe"
+	THIS_PLATFORM :: "windows-x64"
+} else {
+	PROGRAM       :: "build/atelier_fm"
+	THIS_PLATFORM :: "linux-x64"
+}
+
+Suite_Program :: struct {
+	slug:       string,
+	repository: string,
+	name:       string,
+	tagline:    string,
+	site:       string,
+}
+
+@(private)
+atelier_suite_programs :: proc(arena: ^memory.Arena) -> []Suite_Program {
+	progs, _ := memory.arena_allocate_slice(arena, Suite_Program, 9)
+	progs[0] = Suite_Program{slug = "papier",     repository = "papier",     name = "Papier",     tagline = "Clipboard manager",               site = "https://papier.froment.software/"}
+	progs[1] = Suite_Program{slug = "classeur",   repository = "classeur",   name = "Classeur",   tagline = "File manager",                    site = "https://classeur.froment.software/"}
+	progs[2] = Suite_Program{slug = "cliche",     repository = "cliche",     name = "Cliche",     tagline = "Screenshots and screen recorder", site = "https://cliche.froment.software/"}
+	progs[3] = Suite_Program{slug = "inspecteur", repository = "inspecteur", name = "Inspecteur", tagline = "System monitor",                  site = "https://inspecteur.froment.software/"}
+	progs[4] = Suite_Program{slug = "feuille",    repository = "feuille",    name = "Feuille",    tagline = "PDF viewer and editor",           site = "https://feuille.froment.software/"}
+	progs[5] = Suite_Program{slug = "plume",      repository = "plume",      name = "Plume",      tagline = "Text editor",                     site = "https://plume.froment.software/"}
+	progs[6] = Suite_Program{slug = "galerie",    repository = "galerie",    name = "Galerie",    tagline = "Image viewer",                    site = "https://galerie.froment.software/"}
+	progs[7] = Suite_Program{slug = "ardoise",    repository = "ardoise",    name = "Ardoise",    tagline = "Terminal",                        site = "https://ardoise.froment.software/"}
+	progs[8] = Suite_Program{slug = "tower",      repository = "tower",      name = "Tower",      tagline = "Coding agent client",             site = "https://tower.froment.software/"}
+	return progs
+}
+
+@(private)
+atelier_site_meta :: proc(arena: ^memory.Arena, root: string) -> site.Meta {
+	m := site.meta_default(
+		name       = "Atelier",
+		url        = SITE_URL,
+		repository = REPOSITORY,
+		tagline    = DESCRIPTION,
+		theme      = "#111113",
+		accent     = "#ec7a43",
+	)
+	m.changes, _ = path.join(arena, root, "CHANGELOG.md")
+	m.logo_file, _ = path.join(arena, root, "site/img/logo.png")
+	ld, _ := memory.arena_allocate_slice(arena, site.LD_Field, 3)
+	ld[0] = site.LD_Field{key = "applicationCategory", value = "UtilitiesApplication"}
+	ld[1] = site.LD_Field{key = "operatingSystem", value = "Windows, Linux"}
+	ld[2] = site.LD_Field{key = "license", value = "https://opensource.org/license/mit"}
+	m.ld_fields = ld
+	return m
+}
+
+@(private)
+atelier_downloads :: proc(arena: ^memory.Arena) -> []site.Download {
+	dl, _ := memory.arena_allocate_slice(arena, site.Download, 2)
+	dl[0] = site.Download{
+		os     = "windows",
+		label  = "Windows",
+		href   = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-windows-x64.exe",
+		detail = "v{{version}} · Windows 10 / 11 · x64 · .exe",
+	}
+	dl[1] = site.Download{
+		os     = "linux",
+		label  = "Linux",
+		href   = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-linux-x64",
+		detail = "v{{version}} · x64 · one executable",
+	}
+	return dl
+}
+
+@(private)
+atelier_project :: proc(arena: ^memory.Arena, root: string) -> toolbox.Project {
+	return toolbox.Project{
+		name         = "atelier",
+		title        = "Atelier",
+		description  = DESCRIPTION,
+		publisher    = "Froment Software",
+		repository   = REPOSITORY,
+		root         = root,
+		changelog    = "CHANGELOG.md",
+		version_file = "src/main.odin",
+		version_line = "APP_VERSION :: ",
+		program      = PROGRAM,
+		build_file   = "build.fm",
+		tests_dir    = "tests_fm",
+		site_dir     = "site",
+		site_meta    = atelier_site_meta(arena, root),
+		downloads    = atelier_downloads(arena),
+		version_mark = VERSION_MARK,
+		dist_dir     = "build/dist",
+	}
+}
+
+@(private)
+resolve_root :: proc(arena: ^memory.Arena) -> string {
+	cwd, ok := os.current_working_directory(arena)
+	if !ok do return "."
+	if root, found := toolbox.project_root(arena, cwd, "CHANGELOG.md"); found {
+		return root
+	}
+	return "."
+}
+
+@(private)
+inject_classic_apps_section :: proc(arena: ^memory.Arena, out_dir: string) -> (ok: bool, why: string) {
+	classic_index, _ := path.join(arena, out_dir, "classic/index.html")
+	html, has_html := site.read_utf8(arena, classic_index)
+	if !has_html do return true, ""
+	if strings.contains(html, "id=\"apps\"") do return true, ""
+	marker := "<h2>Features</h2>"
+	idx := strings.index_string(html, marker)
+	if idx < 0 do return true, ""
+
+	b := strings.builder_make(arena)
+	_ = strings.builder_append_string(&b, html[:idx])
+	_ = strings.builder_append_string(&b, "<h2 id=\"apps\">Apps</h2>\n<ul class=\"features\">\n")
+	for sp in atelier_suite_programs(arena) {
+		_ = strings.builder_append_string(&b, "<li><a href=\"")
+		_ = strings.builder_append_string(&b, site.esc(arena, sp.site))
+		_ = strings.builder_append_string(&b, "\">")
+		_ = strings.builder_append_string(&b, site.esc(arena, sp.name))
+		_ = strings.builder_append_string(&b, "</a>: ")
+		_ = strings.builder_append_string(&b, site.esc(arena, sp.tagline))
+		_ = strings.builder_append_string(&b, "</li>\n")
+	}
+	_ = strings.builder_append_string(&b, "</ul>\n")
+	_ = strings.builder_append_string(&b, html[idx:])
+	if !site.write_text(arena, classic_index, strings.builder_to_string(&b)) {
+		return false, "cannot update classic/index.html with #apps section"
+	}
+	return true, ""
+}
+
+@(private)
+cmd_site :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> toolbox.Exit {
+	p := (^toolbox.Project)(user)
+	if len(args) > 0 && args[0] == "build" {
+		words := toolbox.plain_args(arena, args[1:])
+		if len(words) < 2 {
+			toolbox.write_stderr("usage: site build <site_dir> <out_dir>\n")
+			return .Usage
+		}
+		site_dir := words[0]
+		out_dir := words[1]
+		meta := p.site_meta
+		co := site.Changelog_Options{
+			changes      = meta.changes,
+			version_mark = p.version_mark,
+			downloads    = p.downloads,
+			meta         = meta,
+		}
+		cl_ok, cl_why := site.build_changelog(arena, site_dir, out_dir, co)
+		if !cl_ok {
+			toolbox.write_line_err(arena, cl_why)
+			return .Failed
+		}
+		app_ok, app_why := inject_classic_apps_section(arena, out_dir)
+		if !app_ok {
+			toolbox.write_line_err(arena, app_why)
+			return .Failed
+		}
+		pages_n, vers_n, meta_ok, meta_why := site.build_meta(arena, meta, out_dir, out_dir)
+		if !meta_ok {
+			toolbox.write_line_err(arena, meta_why)
+			return .Failed
+		}
+		dead, checked_pages := site.check_links(arena, out_dir)
+		for d in dead do toolbox.write_line_err(arena, d)
+		if len(dead) > 0 do return .Failed
+		fargs := [3]format.Value{format.value(pages_n), format.value(vers_n), format.value(checked_pages)}
+		if msg, fok := format.format_arena(arena, "site: {} pages, {} feed versions, {} HTML pages verified\n", fargs[:]); fok {
+			toolbox.write_stdout(msg)
+		}
+		return .Done
+	}
+	return toolbox.run_site_command(arena, p, args)
+}
+
+@(private)
+cmd_programs :: proc(arena: ^memory.Arena, args: []string, user: rawptr) -> toolbox.Exit {
+	_ = args
+	_ = user
+	for sp in atelier_suite_programs(arena) {
+		fargs := [4]format.Value{format.value(sp.slug), format.value(sp.name), format.value(sp.tagline), format.value(sp.site)}
+		if line, ok := format.format_arena(arena, "{}  {}  {}  {}\n", fargs[:]); ok {
+			toolbox.write_stdout(line)
+		}
+	}
+	return .Done
+}
+
+main :: proc() -> int {
+	slab, alloc_ok := os.memory_allocate(128 * 1024 * 1024)
+	if !alloc_ok {
+		toolbox.write_stderr("ateliertool_fm: cannot allocate working arena\n")
+		return 1
+	}
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	raw_args, args_ok := os.command_line_arguments(&arena)
+	if !args_ok || len(raw_args) < 1 {
+		toolbox.write_stderr("ateliertool_fm: cannot read command line arguments\n")
+		return 2
+	}
+	joined := toolbox.args_joined(&arena, raw_args[1:])
+	root := resolve_root(&arena)
+	proj := atelier_project(&arena, root)
+
+	std := toolbox.standard_app_commands(&proj)
+	commands := [8]toolbox.Command{
+		std[0],
+		std[1],
+		std[2],
+		{name = "site", usage = "<build <site> <out>|links <dir>|check <dir>>: generate or verify static site", run_with = cmd_site, user = &proj},
+		std[4],
+		std[5],
+		std[6],
+		{name = "programs", usage = "list the Froment Software suite programs carried by Atelier", run_with = cmd_programs, user = &proj},
+	}
+
+	exit_code := toolbox.dispatch(&arena, "ateliertool_fm", commands[:], joined)
+	return int(exit_code)
+}
