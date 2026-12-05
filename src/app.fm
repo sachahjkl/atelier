@@ -182,7 +182,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	h.state.icon_font, h.state.lucide_font = icons, icons
 	h.params = app_params
 	h.background = ui.theme_lookup(&app.shared.theme, {}, "background")
-	// (TOOLKIT_DEVTOOLS=<port>: the window driven and captured over the DevTools protocol, for ateliertool shots and live)
+	// (TRAME_DEVTOOLS=<port>: the window driven and captured over the DevTools protocol, for ateliertool shots and live)
 	app.devtools = devtools.start_from_env(h.win, APP_NAME)
 	h.before_input = proc(h: ^host.Host) { app := (^App)(h.user); devtools.service(app.devtools, &h.state, &app.shared.r) }
 	// (the window where it was, at its size: the toolkit's window.placement; Wayland places it itself)

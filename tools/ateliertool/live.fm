@@ -193,7 +193,7 @@ live_window :: proc() -> bool {
 	port, free := toolbox.free_port()
 	if !free { _ = os.write_standard_error("live: no free port on 127.0.0.1 for the DevTools server\n"); return false }
 	log := fmt.printf_alloc(context.temp_allocator, "%s/window/atelier.log", fmt.value(LIVE_DIR))
-	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark"}, {fmt.printf_alloc(context.temp_allocator, "TOOLKIT_DEVTOOLS=%d", fmt.value(port))}, log)
+	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark"}, {fmt.printf_alloc(context.temp_allocator, "TRAME_DEVTOOLS=%d", fmt.value(port))}, log)
 	if why != "" {
 		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: %s\n", fmt.value(why)))
 		return false
