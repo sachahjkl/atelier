@@ -1,0 +1,48 @@
+#module atelier
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:strings"
+#import "std:testing"
+debug :: #import "trame:debug"
+#import "trame:ui"
+
+// The panels on a bare State, no window: their values set and their acts pressed as a tool does.
+@(test)
+the_debug_panels_act_on_atelier :: proc(t: ^testing.T) {
+	s: ui.State
+	ui.init(&s, nil, nil)
+	defer ui.destroy(&s)
+	b: Bundle
+	b.platform = "linux-x64"
+	programs := []Program{{slug = "atelier", name = "Atelier", own = true}, {slug = "papier", name = "Papier", version = "1.0.0"}}
+	rows := memory.allocator_make_slice(context.allocator, Row, len(programs))
+	defer memory.allocator_free_slice(context.allocator, rows)
+	rows[1].status.state = .Absent
+	app := App{bundle = &b, programs = programs, rows = rows, step = .Programs, known = true}
+	debug_panels(&s, &app)
+
+	sb := strings.allocator_builder_make(context.temp_allocator)
+	debug.list(&s, &sb)
+	listed := strings.allocator_builder_to_string(&sb)
+	for path in ([]string{"Steps/step", "Programs/Papier/state", "Bundle/platform", "Updates/phase"}) {
+		testing.expectf(t, strings.contains(listed, path), "%s listed", fmt.value(path))
+	}
+
+	testing.expect_value(t, debug.press(&s, "Steps/Select all"), "")
+	testing.expect(t, rows[1].ticked, "Select all ticks a program that can be ticked")
+	testing.expect_value(t, debug.press(&s, "Steps/Select none"), "")
+	testing.expect(t, !rows[1].ticked, "Select none")
+
+	testing.expect_value(t, debug.set(&s, "Programs/Papier/state", "Older"), "")
+	testing.expect_value(t, rows[1].status.state, State.Older)
+
+	testing.expect_value(t, debug.set(&s, "Steps/fail the next install", "true"), "")
+	testing.expect(t, app.fail_next, "the failure on demand is asked")
+
+	// (the window's guards: Retry needs the Installing step, so the act does nothing on Programs)
+	testing.expect_value(t, debug.press(&s, "Steps/Retry failed"), "")
+	testing.expect_value(t, app.step, Step.Programs)
+	testing.expect_value(t, debug.press(&s, "Steps/Back"), "")
+	testing.expect_value(t, app.step, Step.Welcome)
+}

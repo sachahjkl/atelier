@@ -9,7 +9,7 @@ The user's documentation is the [README](../../README.md); the developer's how-t
 1. One file per system (Linux x64, Windows x64) holds every program of the suite, at the versions of their own releases.
 2. The person chooses what to install. A program that is already there at the same version is not installed again.
 3. The person sees the licence of each program chosen, and of what each one includes, before anything is written.
-4. Each program already knows how to install itself (gui_toolkit's `gt:setup`: `<program> --install`). atelier never
+4. Each program already knows how to install itself (Trame's `trame:setup`: `<program> --install`). atelier never
    installs a program in its own way: the install of the suite is the install of each program, made by that program.
 5. atelier looks and behaves like the programs it installs: gui_toolkit's window, theme and widgets. It is a program of
    the suite itself: its title bar, its settings, its command palette, its install and its updates are the toolkit's,
@@ -18,7 +18,7 @@ The user's documentation is the [README](../../README.md); the developer's how-t
 ## The bundle: a zip after the program
 
 The release of atelier is the atelier program with a zip written after its own bytes
-([gt:archive](https://github.com/sachahjkl/gui_toolkit/blob/master/docs/archive.md), `zip_begin(after = ...)`). The zip's
+([trame:archive](https://github.com/sachahjkl/gui_toolkit/blob/master/docs/archive.md), `zip_begin(after = ...)`). The zip's
 offsets are the whole file's, so the program opens its own executable as a zip (`archive.open_as(exe, .Zip)`).
 
 Refused alternatives:
@@ -26,7 +26,7 @@ Refused alternatives:
 - **`#load` of every program into the source.** The compiler holds the bytes in memory and in the object file: a build of
   100 MB of data is slow and needs gigabytes. Each new version of a program would need a new compile of atelier.
 - **A download at install time.** The person wants one file that works offline, and the version that is offered must be
-  the version that is installed. Each program updates itself after its install anyway (`gt:update`).
+  the version that is installed. Each program updates itself after its install anyway (`trame:update`).
 - **A format of our own after the program.** A zip is read by the toolkit already, and `unzip -l atelier-…` shows what a
   release carries.
 
@@ -41,7 +41,7 @@ file of its release (the same file that its updater downloads), its logo, and it
    "licences": [{"title": "MIT License", "file": "papier/LICENSE"}, {"title": "Lucide icons", "file": "papier/LUCIDE-LICENSE.txt"}]}]}
 ```
 
-`tools/ateliertool bundle` makes it: for each program of `tools/ateliertool/programs.odin`, the latest release's update
+`tools/ateliertool bundle` makes it: for each program of `tools/ateliertool/programs.fm`, the latest release's update
 manifest (`update-<platform>.json`, or `update-<platform>-stable.json`) names the file and its SHA-256; the tool downloads
 the file and checks the SHA-256. The licence files come from the release's archive (`.tar.gz` or `.zip`): every file of
 it but the program, the README and the changelog. A program without a file for a platform is not in that platform's
@@ -113,7 +113,7 @@ program before it installs it, once the person agrees. (Intent of the toolkit's 
 
    A program built before the toolkit's `--quit` says no `quit:` line. Its `--quit` would open its window or fail, so
    atelier never runs it: it ends the program's process.
-4. **atelier itself** never runs beside this atelier: one atelier at a time (`gt:instance`), and a second start hands
+4. **atelier itself** never runs beside this atelier: one atelier at a time (`trame:instance`), and a second start hands
    itself over to the first. Its own row has no look, and its Close is `Skipped`.
 
 Refused: an install that skips a running program without a word, and a close without a question. The person may have
@@ -136,7 +136,7 @@ finish: the program gave no reason. Its exit code: 3". The row keeps the exit co
 A Windows exit code above 255 is an NTSTATUS: it is shown in hex, with its meaning when atelier knows it
 (`0xC0000135`: a DLL that it needs is missing; `0xC0000005`: it crashed). A decimal 3221225781 says nothing to anyone.
 
-Every failed phase is also written to atelier's log (gt:log): the program, the phase, the exit code and the whole output.
+Every failed phase is also written to atelier's log (`trame:log`): the program, the phase, the exit code and the whole output.
 The window's lines go when atelier ends; the log stays, so a failure can be found again and sent. `atelier install`
 prints the exit code beside "failed".
 
@@ -168,7 +168,7 @@ drift from the program's.
 
 On NixOS, Nix is the better install: it updates the programs with the system. atelier says so above the programs, with
 each program's `nix profile add github:sachahjkl/<repository>`, which the person copies. The boxes stay: a carried file
-runs where `/lib64` has an interpreter (nix-ld), and `gt:setup` makes the installed copy run by itself on NixOS. A file
+runs where `/lib64` has an interpreter (nix-ld), and `trame:setup` makes the installed copy run by itself on NixOS. A file
 that does not run there reads as `Unknown`, as on any system.
 
 ## Uninstall from Atelier
@@ -206,7 +206,7 @@ Settings > Apps' Uninstall still open the toolkit's page or dialog, as in every 
 
 Its row differs from a carried program's in what runs, not in what it shows:
 
-- **Its state** is `gt:setup`'s facts (`setup.facts(setup_options())`, on a worker), not a `--status` of a file:
+- **Its state** is `trame:setup`'s facts (`setup.facts(setup_options())`, on a worker), not a `--status` of a file:
   atelier is the running process. `prefs_page.Install` keeps only whether this is the installed copy, so the row reads
   the facts itself; the read is a few `stat`s. The facts map onto the states:
 
@@ -230,7 +230,7 @@ Its row differs from a carried program's in what runs, not in what it shows:
 
 ## The steps of the window
 
-One window, one step at a time. The steps are an explicit state machine (`Step` in `src/wizard.odin`):
+One window, one step at a time. The steps are an explicit state machine (`Step` in `src/wizard.fm`):
 
 ```
 Welcome -> Programs -> Licences -> Checking -> Installing
@@ -304,13 +304,13 @@ copy: each program's own install writes atomically).
 ## A program like the others
 
 atelier is a meta program, but the person meets it as one more program of the suite. Each part below is the toolkit's,
-wired as papier wires it (`src/settings.odin`, `settings_view.odin`, `actions.odin`, `setup_view.odin`, `updates.odin`).
+wired as papier wires it (`src/settings.fm`, `settings_view.fm`, `actions.fm`, `setup_view.fm`, `updates.fm`).
 A part that atelier made in its own way would drift from the programs it installs.
 
 - **The window**: its own title bar (`integrated_title`), with atelier's mark and name, the steps, the update's badge,
   the palette's and the settings' buttons and the window's buttons. The standard setting `window.system_title` gives the
   system's title bar instead, at once. The window's place is kept (`prefs_page.Placement_Keeper`).
-- **One atelier at a time** (`gt:instance`): a second start hands its launcher's activation token to the first, whose
+- **One atelier at a time** (`trame:instance`): a second start hands its launcher's activation token to the first, whose
   window comes to the front, and ends. Two ateliers would race to install the same programs. `--demo` owns nothing: it
   is for the pictures. Its handler takes the toolkit's `instance.MESSAGE_PING` and `instance.MESSAGE_QUIT`:
   `atelier --quit` closes the atelier that runs, as it closes every program of the suite.
@@ -330,14 +330,14 @@ A part that atelier made in its own way would drift from the programs it install
   program count and date), website and online release notes, and a primary "What's new" button that jumps straight to
   the embedded `CHANGELOG.md` page in Settings (`prefs_page.CHANGELOG_PAGE`). After an update, a notice offers to
   open What's new once (off in `--demo`).
-- **Its own install** (`gt:setup` through `prefs_page.Install`): `--install`, `--uninstall`, `--status`, `--setup` and
+- **Its own install** (`trame:setup` through `prefs_page.Install`): `--install`, `--uninstall`, `--status`, `--setup` and
   the Installation page. No offer at a start: atelier's own row of the Programs step installs it (above, "atelier's own
   row"). The person opens atelier again from the menu to add a program later. The install copies the running file, which is the program and its bundle: the installed copy carries its
   programs. Its identity names no NixOS libraries: the toolkit would patch the file with patchelf, and the bundle after the
   ELF must stay byte for byte. It is the person's only (`scopes = {.User}`), never for everyone: the programs it
   installs are each in the person's profile, and a copy for everyone is updated by an administrator alone, so the suite's
   update (its own file, then the programs) could not run from it.
-- **Its updates** (`gt:update`): the release's file *is* the update. The signed manifest (`update-<platform>.json` and
+- **Its updates** (`trame:update`): the release's file *is* the update. The signed manifest (`update-<platform>.json` and
   `.sig`) names `atelier-<version>-<platform>[.exe]`, the program with its bundle after it, which is exactly the name
   `update.expected_file_name` expects. An installed atelier that updates itself gets the new programs too. The product's
   `max_binary` is 1 GiB: the toolkit's 256 MiB bound is for a program alone, and a bundle grows with the suite.
@@ -365,7 +365,7 @@ installed copy would then carry no programs, or the programs of its first instal
 The person updates the programs from atelier in two moves: atelier updates itself, then installs what its new bundle
 carries. The only trusted channel is atelier's own signed update: a new atelier release carries the programs' latest
 versions (the daily `refresh.yml` makes sure of it), and its file is signed and checked (signature, SHA-256) by
-`gt:update`.
+`trame:update`.
 
 1. **Check.** "Check for updates" (a button in the Programs step's head, the palette's command) asks the updater now.
    Its button turns while the updater checks. The check runs on the updater's thread, never in a frame.
@@ -386,7 +386,7 @@ When atelier is already the latest, the answer to the check is "Everything is up
 are `Older` already offer "Update from …". When the check fails (offline), the toast says "The updates cannot be
 checked:" and the reason. Nothing waits for it.
 
-The pure parts are in `src/suite.odin` (what is newer, the banner's words), tested by `suite_test.odin`.
+The pure parts are in `src/suite.fm` (what is newer, the banner's words), tested by `suite_test.fm`.
 
 Refused: reading each program's own update manifest from atelier and installing those files. That is a second way to
 install a program, beside the bundle, with as many keys as programs; the bundle's file is already signed as a whole.
@@ -401,8 +401,8 @@ again at an install (its first try failed) is checked against its SHA-256, so a 
 
 ### The debug panels
 
-A build with the devtools has four panels (`gt:debug`, Ctrl+Alt+Shift+D), registered at the window's start
-(`debug_panels.odin`):
+A build with the devtools has four panels (`trame:debug`, Ctrl+Alt+Shift+D), registered at the window's start
+(`debug_panels.fm`):
 
 - **Steps**: the step, the install stage, the look and its batch. The acts are the step buttons' own (Next, Back, Select
   all, Select none, Retry failed), with the same guards (`action_enabled`).
@@ -429,7 +429,7 @@ thread: each act that does is a task, as the buttons' are.
 - `atelier uninstall <slug>… | all [--close]`: those programs uninstalled without a window (exit 0 when each one
   uninstalled or was not installed). The slug `atelier` is Atelier itself; `all` includes it. A program managed by Nix
   is left as it is. A program that runs is left as it is (exit 1), unless `--close` allows Atelier to close it first.
-- `atelier --install`, `--uninstall`, `--status`, `--quit`, `--setup`: Atelier's own install (`gt:setup`), as in every
+- `atelier --install`, `--uninstall`, `--status`, `--quit`, `--setup`: Atelier's own install (`trame:setup`), as in every
   program.
 - `atelier prefs`, `atelier set <name> <value>`, `--pref name=value`: the preferences.
 - `atelier --bundle <file>`: read the programs from another file (a bundle built by `ateliertool bundle` without the

@@ -1,0 +1,84 @@
+#module ateliertool
+
+// behind: whether atelier's latest release carries the latest release of each program. The daily workflow
+// (.github/workflows/refresh.yml) runs it; when a program is newer, it writes the changelog fragment that says so, and
+// the workflow ships a patch release, which carries the new versions.
+//
+//   ateliertool behind               exit 0: up to date; 1: behind, or the releases cannot be read
+//   ateliertool behind --fragment    exit 0: up to date, or behind and the fragment written (changelog.d/*-programs.md:
+//                                    the workflow sees the new file); 1: failed
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+changelog :: #import "trame:changelog"
+cli :: #import "trame:cli"
+toolbox :: #import "trame:toolbox"
+
+run_behind :: proc(args: []string) -> cli.Exit {
+	fragment := len(args) == 1 && args[0] == "--fragment"
+	tag, tok := latest_tag(fmt.printf_alloc(context.temp_allocator, "%s/atelier", fmt.value(OWNER)))
+	carried := collections.map_alloc_make(context.temp_allocator, string, string, 16)
+	if tok {
+		// (the manifest of the Linux file: every program of the suite has a Linux file)
+		version := strings.trim_prefix(tag, "v")
+		name := fmt.printf_alloc(context.temp_allocator, "atelier-%s-linux-x64.json", fmt.value(version))
+		text, code := toolbox.capture({"gh", "release", "download", tag, "--repo", fmt.printf_alloc(context.temp_allocator, "%s/atelier", fmt.value(OWNER)), "--pattern", name, "--output", "-"})
+		if code != 0 {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s of %s cannot be read\n", fmt.value(name), fmt.value(tag)))
+			return .Failed
+		}
+		progs, pok := parse_manifest_programs(text, context.temp_allocator)
+		if !pok {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s does not read\n", fmt.value(name)))
+			return .Failed
+		}
+		for p in progs { collections.map_alloc_set(&carried, p.slug, p.version) }
+	}
+	news := collections.array_alloc_make(context.temp_allocator, string, len(PROGRAMS))
+	for p in PROGRAMS {
+		latest, ok := latest_tag(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(OWNER), fmt.value(p.repository)))
+		if !ok {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s has no release\n", fmt.value(p.repository)))
+			return .Failed
+		}
+		latest = strings.trim_prefix(latest, "v")
+		have, _ := collections.map_alloc_get(&carried, p.slug)
+		if have == latest {
+			_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s %s\n", fmt.value(p.slug), fmt.value(latest)))
+			continue
+		}
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s %s -> %s\n", fmt.value(p.slug), fmt.value(have != "" ? have : "-"), fmt.value(latest)))
+		collections.array_alloc_append(&news, fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(p.name), fmt.value(latest)))
+	}
+	if news.count == 0 {
+		_ = os.write_standard_output("behind: atelier carries the latest of each program\n")
+		return .Done
+	}
+	if !fragment {
+		_ = os.write_standard_output("behind: atelier is behind\n")
+		return .Failed
+	}
+	joined, _ := strings.join(context.temp_allocator, collections.array_alloc_slice(&news), ", ")
+	text := fmt.printf_alloc(context.temp_allocator, "type: Changed\n\n**The programs' latest versions**: atelier now carries %s.\n", fmt.value(joined))
+	now := time.now()
+	y, mo, d := time.time_date(now)
+	h, mi, s := time.time_clock(now)
+	path := fmt.printf_alloc(context.temp_allocator, "changelog.d/%04d%02d%02d-%02d%02d%02d-programs.md", fmt.value(y), fmt.value(int(mo)), fmt.value(d), fmt.value(h), fmt.value(mi), fmt.value(s))
+	if !os.write_entire_file(path, transmute([]u8)text) {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s cannot be written\n", fmt.value(path)))
+		return .Failed
+	}
+	p := project()
+	errors, _ := changelog.check(changelog.project_options(&p))
+	if errors.count > 0 {
+		for e in collections.array_alloc_slice(&errors) {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s\n", fmt.value(e)))
+		}
+		return .Failed
+	}
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "behind: wrote %s\n", fmt.value(path)))
+	return .Done
+}

@@ -1,31 +1,35 @@
 # atelier
 
-The suite of Froment Software's desktop programs as one download, in Odin, on the `ext/gui_toolkit` submodule
-(collection `gt`). The release is the atelier program with a zip of the programs written after it.
+The suite of Froment Software's desktop programs as one download, in Formula, on the `ext/gui_toolkit` submodule
+(Trame, collections `trame` and `vendor`). The release is the atelier program with a zip of the programs written after it.
 
 Read first: [README.md](README.md), [src/md/README.md](src/md/README.md), [docs/development.md](docs/development.md).
 
 ## Build and test
 
-Every step is a command of `tools/ateliertool` (`help` lists them):
+Every step is a command of `tools/ateliertool` (`help` lists them). Build it once:
 
-    odin run tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -keep-executable -- <command>
+    mkdir -p build
+    formula build --emit-obj --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor tools/ateliertool -o build/ateliertool.o
+    cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
+    rm -f build/ateliertool.o
+    ./build/ateliertool <command>
 
 - `build [release]` builds `build/atelier` (`build.sh` / `build.bat` are shortcuts). That build carries no programs:
   `build/atelier --bundle build/bundle-linux-x64.zip` reads them from a bundle.
 - `bundle [platform]` downloads the programs' latest releases, checks them, and writes `build/bundle-<platform>.zip`.
 - `package [version]` writes the release file: the release build with this system's bundle after it.
 - `build`, `test` and `check` are the toolkit's (`toolbox.build_commands`). `check`: the changelog's fragments and the
-  roadmap, the scopes, the French catalogue, `odin check` (this system, Windows and macOS), the tool (`-vet`), the
-  tests, a release build.
+  roadmap, the scopes, the French catalogue, `formula check` (this system and Windows), the tool, the tests, a release
+  build.
 - `shots` makes the pictures, `ship <patch|minor|major|x.y.z>` a release, `site build` the site, `changelog new` a fragment,
   `i18n` the catalogues, `logo` the logo's files.
 - Linux: `nix develop` first (`flake.nix`).
 
 ## Rules
 
-- A program of the suite is a line of `tools/ateliertool/programs.odin`. It must install itself with `--install` and
-  answer `--status` (gui_toolkit's `gt:setup`). atelier never installs a program in its own way.
+- A program of the suite is a line of `tools/ateliertool/programs.fm`. It must install itself with `--install` and
+  answer `--status` (Trame's `trame:setup`). atelier never installs a program in its own way.
 - What more than one program needs goes in gui_toolkit, generic, with its docs, test and changelog fragment; atelier then
   points to the toolkit's new tag.
 - What changed is one fragment in `changelog.d/` (its README), never an edit of `CHANGELOG.md`.

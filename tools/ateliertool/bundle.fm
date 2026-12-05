@@ -1,0 +1,398 @@
+#module ateliertool
+
+// bundle: the zip of the suite's programs for a platform (src/md/README.md, "The bundle"). For each program of
+// programs.fm: the latest release's update manifest names its single file and the file's SHA-256; the file is
+// downloaded and checked. The licence files come from the release's Linux archive (the same code on every platform):
+// every file of it but the program, the README and the changelog. The logo is the repository's at the release's tag.
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+filepath :: #import "std:path"
+#import "std:strings"
+time :: #import "std:temporal"
+archive :: #import "trame:archive"
+cli :: #import "trame:cli"
+fsx :: #import "trame:fsx"
+tk_json :: #import "trame:json"
+toolbox :: #import "trame:toolbox"
+
+DOWNLOADS :: "build/downloads"
+
+// What bundle.json says (src/md/README.md): the names are the JSON's.
+Bundle_Licence :: struct {
+	title: string,
+	file:  string,
+}
+
+Bundle_Program :: struct {
+	slug:       string,
+	name:       string,
+	tagline:    string,
+	version:    string,
+	repository: string,
+	site:       string,
+	file:       string,
+	size:       i64,
+	sha256:     string,
+	logo:       string,
+	licences:   []Bundle_Licence,
+	// what goes beside the program in its folder (Windows: the toolkit's trame_webp.dll, the console launcher <slug>.com):
+	// its install copies them with it, and the program loads them from there
+	beside:     []Bundle_Beside,
+}
+
+// A file beside a program: its path in the zip, its size and SHA-256 (checked when it is taken out).
+Bundle_Beside :: struct {
+	file:   string,
+	size:   i64,
+	sha256: string,
+}
+
+Bundle_Manifest :: struct {
+	schema:   int,
+	platform: string,
+	made:     string,
+	programs: []Bundle_Program,
+}
+
+// A file the bundle will hold: its name in the zip and where it is on the disk.
+@(private = "file")
+Bundle_File :: struct {
+	name: string,
+	path: string,
+	mode: u32,
+}
+
+// The update manifest of a program's latest release (update-<platform>.json, or -stable for a program with channels).
+@(private = "file")
+Release_File :: struct {
+	version: string,
+	file:    string,
+	size:    i64,
+	sha256:  string,
+}
+
+// `bundle [platform] [--out file]`: build/bundle-<platform>.zip by default.
+run_bundle :: proc(args: []string) -> cli.Exit {
+	platform, out := THIS_PLATFORM, ""
+	for i := 0; i < len(args); i += 1 {
+		switch {
+		case args[i] == "--out" && i + 1 < len(args): i += 1; out = args[i]
+		case strings.has_prefix(args[i], "--"):
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s is not an option\n", fmt.value(args[i])))
+			return .Usage
+		case: platform = args[i]
+		}
+	}
+	if out == "" { out = fmt.printf_alloc(context.temp_allocator, "build/bundle-%s.zip", fmt.value(platform)) }
+	return toolbox.ended(make_bundle(platform, out, ""))
+}
+
+// Writes the bundle of `platform` to `out`, after the bytes of `host` when it is not "" (the atelier program: then `out`
+// is the release's file). Says each program and its version.
+make_bundle :: proc(platform, out, host: string) -> bool {
+	_ = os.make_directory_all(DOWNLOADS)
+	files := collections.array_alloc_make(context.temp_allocator, Bundle_File, 32)
+	programs := collections.array_alloc_make(context.temp_allocator, Bundle_Program, len(PROGRAMS))
+	for p in PROGRAMS {
+		entry, ok, carried := fetch_program(p, platform, &files)
+		if !ok { return false }
+		if !carried {
+			_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s no %s file: not carried\n", fmt.value(p.slug), fmt.value(platform)))
+			continue
+		}
+		collections.array_alloc_append(&programs, entry)
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s %s\n", fmt.value(p.slug), fmt.value(entry.version)))
+	}
+	// (when, to the second, in UTC (RFC 3339): atelier says it in the reader's local time and words)
+	now := time.now()
+	y, mo, d := time.time_date(now)
+	h, mi, s := time.time_clock(now)
+	made := fmt.printf_alloc(context.temp_allocator, "%04d-%02d-%02dT%02d:%02d:%02dZ", fmt.value(y), fmt.value(int(mo)), fmt.value(d), fmt.value(h), fmt.value(mi), fmt.value(s))
+	manifest := Bundle_Manifest{schema = 1, platform = platform, made = made, programs = collections.array_alloc_slice(&programs)}
+	text := marshal_manifest(manifest, context.temp_allocator)
+
+	w: archive.Zip_Writer
+	if err := archive.zip_begin(&w, out, after = host); err != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %d\n", fmt.value(out), fmt.value(int(err))))
+		return false
+	}
+	archive.zip_add(&w, "atelier/bundle.json", transmute([]u8)text)
+	for f in collections.array_alloc_slice(&files) {
+		data, rok := fsx.read_all(f.path, context.allocator, max_size = 1 << 30)
+		if !rok {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s cannot be read\n", fmt.value(f.path)))
+			archive.zip_end(&w)
+			return false
+		}
+		archive.zip_add(&w, f.name, data, f.mode)
+		memory.allocator_free_slice(context.allocator, data)
+	}
+	if err := archive.zip_end(&w); err != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %d\n", fmt.value(out), fmt.value(int(err))))
+		return false
+	}
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "bundle: %s, %d programs\n", fmt.value(out), fmt.value(programs.count)))
+	return true
+}
+
+@(private = "file")
+marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
+	b := strings.allocator_builder_make(allocator)
+	w := tk_json.writer_make(&b, "  ")
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "schema"); tk_json.write_integer(&w, i64(m.schema))
+	tk_json.key(&w, "platform"); tk_json.write_text(&w, m.platform)
+	tk_json.key(&w, "made"); tk_json.write_text(&w, m.made)
+	tk_json.key(&w, "programs")
+	tk_json.begin_array(&w)
+	for p in m.programs {
+		tk_json.begin_object(&w)
+		tk_json.key(&w, "slug"); tk_json.write_text(&w, p.slug)
+		tk_json.key(&w, "name"); tk_json.write_text(&w, p.name)
+		tk_json.key(&w, "tagline"); tk_json.write_text(&w, p.tagline)
+		tk_json.key(&w, "version"); tk_json.write_text(&w, p.version)
+		tk_json.key(&w, "repository"); tk_json.write_text(&w, p.repository)
+		tk_json.key(&w, "site"); tk_json.write_text(&w, p.site)
+		tk_json.key(&w, "file"); tk_json.write_text(&w, p.file)
+		tk_json.key(&w, "size"); tk_json.write_integer(&w, p.size)
+		tk_json.key(&w, "sha256"); tk_json.write_text(&w, p.sha256)
+		tk_json.key(&w, "logo"); tk_json.write_text(&w, p.logo)
+		tk_json.key(&w, "licences")
+		tk_json.begin_array(&w)
+		for l in p.licences {
+			tk_json.begin_object(&w)
+			tk_json.key(&w, "title"); tk_json.write_text(&w, l.title)
+			tk_json.key(&w, "file"); tk_json.write_text(&w, l.file)
+			tk_json.end_object(&w)
+		}
+		tk_json.end_array(&w)
+		tk_json.key(&w, "beside")
+		tk_json.begin_array(&w)
+		for bes in p.beside {
+			tk_json.begin_object(&w)
+			tk_json.key(&w, "file"); tk_json.write_text(&w, bes.file)
+			tk_json.key(&w, "size"); tk_json.write_integer(&w, bes.size)
+			tk_json.key(&w, "sha256"); tk_json.write_text(&w, bes.sha256)
+			tk_json.end_object(&w)
+		}
+		tk_json.end_array(&w)
+		tk_json.end_object(&w)
+	}
+	tk_json.end_array(&w)
+	tk_json.end_object(&w)
+	return strings.allocator_builder_to_string(&b)
+}
+
+// Parses a Bundle_Manifest JSON document (for `behind`).
+parse_manifest_programs :: proc(text: string, allocator: Allocator) -> (programs: []Bundle_Program, ok: bool) {
+	v, err := json.parse_value(allocator, transmute([]u8)text)
+	if err.kind != .None { return nil, false }
+	arr := tk_json.array(v, "programs")
+	out := collections.array_alloc_make(allocator, Bundle_Program, arr.count)
+	for elem in json.array_slice(&arr) {
+		collections.array_alloc_append(&out, Bundle_Program{
+			slug    = tk_json.text(elem, "slug"),
+			version = tk_json.text(elem, "version"),
+		})
+	}
+	return collections.array_alloc_slice(&out), true
+}
+
+// One program's files for the bundle. carried = false: its latest release has no file for the platform.
+@(private = "file")
+fetch_program :: proc(p: Suite_Program, platform: string, files: ^collections.Array(Bundle_File)) -> (entry: Bundle_Program, ok: bool, carried: bool) {
+	repo := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(OWNER), fmt.value(p.repository))
+	tag, tok := latest_tag(repo)
+	if !tok {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: no release\n", fmt.value(repo)))
+		return
+	}
+	release, found := release_file(repo, tag, platform)
+	if !found { return {}, true, false }
+	base := fmt.printf_alloc(context.temp_allocator, "https://github.com/%s/releases/download/%s", fmt.value(repo), fmt.value(tag))
+	dir := fmt.printf_alloc(context.temp_allocator, "%s/%s-%s", fmt.value(DOWNLOADS), fmt.value(p.slug), fmt.value(release.version))
+	program := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dir), fmt.value(release.file))
+	if why := toolbox.download_pinned(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(base), fmt.value(release.file)), program, release.sha256, quiet = true); why != "" {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s\n", fmt.value(why)))
+		return
+	}
+	exe_name := platform == "windows-x64" ? fmt.printf_alloc(context.temp_allocator, "%s.exe", fmt.value(p.slug)) : p.slug
+	file := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(p.slug), fmt.value(exe_name))
+	collections.array_alloc_append(files, Bundle_File{name = file, path = program, mode = 0o755})
+
+	logo := fmt.printf_alloc(context.temp_allocator, "%s/logo.png", fmt.value(dir))
+	if !download(fmt.printf_alloc(context.temp_allocator, "https://raw.githubusercontent.com/%s/%s/assets/logo_64.png", fmt.value(repo), fmt.value(tag)), logo) { return }
+	collections.array_alloc_append(files, Bundle_File{name = fmt.printf_alloc(context.temp_allocator, "%s/logo.png", fmt.value(p.slug)), path = logo, mode = 0o644})
+
+	licences, lok := fetch_licences(p, repo, tag, release.version, dir, files)
+	if !lok { return }
+	beside: []Bundle_Beside
+	if platform == "windows-x64" {
+		bok: bool
+		beside, bok = fetch_beside(p, repo, tag, release.version, dir, files)
+		if !bok { return }
+	}
+	entry = {
+		slug = p.slug, name = p.name, tagline = p.tagline, version = release.version,
+		repository = fmt.printf_alloc(context.temp_allocator, "https://github.com/%s", fmt.value(repo)), site = p.site,
+		file = file, size = release.size, sha256 = release.sha256, logo = fmt.printf_alloc(context.temp_allocator, "%s/logo.png", fmt.value(p.slug)),
+		licences = licences, beside = beside,
+	}
+	return entry, true, true
+}
+
+// What a Windows release puts beside the program, from its zip (checked against the zip's .sha256): every file of it but
+// the program itself, the README, the changelog and the licences (carried apart). A release without a zip (the program
+// alone) has nothing beside it.
+@(private = "file")
+fetch_beside :: proc(p: Suite_Program, repo, tag, version, dir: string, files: ^collections.Array(Bundle_File)) -> (beside: []Bundle_Beside, ok: bool) {
+	name := fmt.printf_alloc(context.temp_allocator, "%s-%s-windows-x64.zip", fmt.value(p.slug), fmt.value(version))
+	base := fmt.printf_alloc(context.temp_allocator, "https://github.com/%s/releases/download/%s", fmt.value(repo), fmt.value(tag))
+	sums, code := toolbox.capture({"curl", "-fsSL", "--retry", "5", fmt.printf_alloc(context.temp_allocator, "%s/%s.sha256", fmt.value(base), fmt.value(name))})
+	if code != 0 { return nil, true }   // (no zip in this release)
+	sum := strings.fields_alloc(context.temp_allocator, sums)
+	if len(sum) == 0 || len(sum[0]) != 64 {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s.sha256 does not read\n", fmt.value(name)))
+		return
+	}
+	path := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dir), fmt.value(name))
+	if why := toolbox.download_pinned(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(base), fmt.value(name)), path, sum[0], quiet = true); why != "" {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s\n", fmt.value(why)))
+		return
+	}
+	idx, err := archive.open(path)
+	if err != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %d\n", fmt.value(path), fmt.value(int(err))))
+		return
+	}
+	defer archive.index_destroy(&idx)
+	list := collections.array_alloc_make(context.temp_allocator, Bundle_Beside, 4)
+	exe_upper := strings.to_upper_alloc(context.temp_allocator, fmt.printf_alloc(context.temp_allocator, "%s.exe", fmt.value(p.slug)))
+	for e in collections.array_alloc_slice(&idx.entries) {
+		if e.dir { continue }
+		base_name := filepath.base_name(e.name)
+		upper := strings.to_upper_alloc(context.temp_allocator, base_name)
+		if upper == exe_upper || strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") || strings.contains(upper, "LICENSE") || strings.contains(upper, "LICENCE") || strings.contains(upper, "NOTICE") { continue }
+		out := fmt.printf_alloc(context.temp_allocator, "%s/beside/%s", fmt.value(dir), fmt.value(base_name))
+		if archive.extract(&idx, e.name, out) != .None {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %s cannot be taken out\n", fmt.value(path), fmt.value(e.name)))
+			return
+		}
+		data, _ := fsx.read_all(out, context.temp_allocator, max_size = 1 << 30)
+		in_zip := fmt.printf_alloc(context.temp_allocator, "%s/beside/%s", fmt.value(p.slug), fmt.value(base_name))
+		collections.array_alloc_append(&list, Bundle_Beside{file = in_zip, size = i64(len(data)), sha256 = toolbox.sha256_hex(data)})
+		collections.array_alloc_append(files, Bundle_File{name = in_zip, path = out, mode = 0o644})
+	}
+	return collections.array_alloc_slice(&list), true
+}
+
+// The licence files of a release, from its Linux archive: what it holds beside the program, the README and the changelog.
+@(private = "file")
+fetch_licences :: proc(p: Suite_Program, repo, tag, version, dir: string, files: ^collections.Array(Bundle_File)) -> (licences: []Bundle_Licence, ok: bool) {
+	name := fmt.printf_alloc(context.temp_allocator, "%s-%s-linux-x64.tar.gz", fmt.value(p.slug), fmt.value(version))
+	path := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dir), fmt.value(name))
+	if !os.path_exists(path) && !download(fmt.printf_alloc(context.temp_allocator, "https://github.com/%s/releases/download/%s/%s", fmt.value(repo), fmt.value(tag), fmt.value(name)), path) { return }
+	idx, err := archive.open(path)
+	if err != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %d\n", fmt.value(path), fmt.value(int(err))))
+		return
+	}
+	defer archive.index_destroy(&idx)
+	list := collections.array_alloc_make(context.temp_allocator, Bundle_Licence, 4)
+	for e in collections.array_alloc_slice(&idx.entries) {
+		if e.dir { continue }
+		base := filepath.base_name(e.name)
+		upper := strings.to_upper_alloc(context.temp_allocator, base)
+		if base == p.slug || strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") { continue }
+		out := fmt.printf_alloc(context.temp_allocator, "%s/licences/%s", fmt.value(dir), fmt.value(base))
+		if archive.extract(&idx, e.name, out) != .None {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s: %s cannot be taken out\n", fmt.value(path), fmt.value(e.name)))
+			return
+		}
+		text, _ := fsx.read_all(out, context.temp_allocator)
+		in_zip := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(p.slug), fmt.value(base))
+		collections.array_alloc_append(&list, Bundle_Licence{title = licence_title(base, string(text)), file = in_zip})
+		collections.array_alloc_append(files, Bundle_File{name = in_zip, path = out, mode = 0o644})
+	}
+	// (the program's own licence first, the parts it includes after)
+	items := collections.array_alloc_slice(&list)
+	for l, i in items { if filepath.base_name(l.file) == "LICENSE" && i > 0 { items[0], items[i] = items[i], items[0] } }
+	return items, true
+}
+
+// What a licence file is to a reader. The program's own (LICENSE): its first line ("MIT License"). Another: what it is
+// about, from its file's name, and the licence its first line names ("Lucide (ISC License)", "Third party notices").
+licence_title :: proc(file, text: string) -> string {
+	first := ""
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		t := strings.trim_space(line)
+		if t == "" { continue }
+		if len(t) <= 60 && !strings.has_suffix(t, ".") && strings.contains(strings.to_lower_alloc(context.temp_allocator, t), "licen") { first = t }
+		break
+	}
+	if file == "LICENSE" { return first != "" ? first : "Licence" }
+	name := strings.trim_suffix(strings.trim_suffix(file, ".txt"), ".md")
+	for suffix in ([]string{"-LICENSE", "_LICENSE", "-LICENCE"}) { name = strings.trim_suffix(name, suffix) }
+	b := strings.allocator_builder_make(context.temp_allocator)
+	start := true
+	lower := strings.to_lower_alloc(context.temp_allocator, name)
+	for i := 0; i < len(lower); {
+		r, w := strings.utf8_decode(lower[i:])
+		if w <= 0 { i += 1; continue }
+		i += w
+		switch {
+		case r == '-' || r == '_': strings.allocator_builder_append_byte(&b, ' '); start = true
+		case start:                strings.allocator_builder_append_rune(&b, (r >= 'a' && r <= 'z') ? r - 32 : r); start = false
+		case:                      strings.allocator_builder_append_rune(&b, r)
+		}
+	}
+	words := strings.allocator_builder_to_string(&b)
+	return first != "" ? fmt.printf_alloc(context.temp_allocator, "%s (%s)", fmt.value(words), fmt.value(first)) : words
+}
+
+// The tag of a repository's latest release ("v0.23.2").
+latest_tag :: proc(repo: string) -> (tag: string, ok: bool) {
+	out, code := toolbox.capture({"gh", "release", "view", "--repo", repo, "--json", "tagName", "--jq", ".tagName"})
+	tag = strings.trim_space(out)
+	return tag, code == 0 && tag != ""
+}
+
+// The update manifest of a release for a platform (the stable channel's for a program with channels).
+@(private = "file")
+release_file :: proc(repo, tag, platform: string) -> (r: Release_File, ok: bool) {
+	names := [2]string{
+		fmt.printf_alloc(context.temp_allocator, "update-%s.json", fmt.value(platform)),
+		fmt.printf_alloc(context.temp_allocator, "update-%s-stable.json", fmt.value(platform)),
+	}
+	assets, code := toolbox.capture({"gh", "release", "view", tag, "--repo", repo, "--json", "assets", "--jq", ".assets[].name"})
+	if code != 0 { return }
+	for name in names {
+		if !strings.contains(assets, fmt.printf_alloc(context.temp_allocator, "%s\n", fmt.value(name))) { continue }
+		text, c := toolbox.capture({"gh", "release", "download", tag, "--repo", repo, "--pattern", name, "--output", "-"})
+		if c != 0 { return }
+		v, err := json.parse_value(context.temp_allocator, transmute([]u8)text)
+		if err.kind != .None { return }
+		r = {
+			version = tk_json.text(v, "version"),
+			file    = tk_json.text(v, "file"),
+			size    = tk_json.integer(v, "size"),
+			sha256  = tk_json.text(v, "sha256"),
+		}
+		return r, r.file != "" && len(r.sha256) == 64
+	}
+	return
+}
+
+// A file whose integrity nothing pins (a logo, a release's archive read for its licences): curl, with retries.
+@(private = "file")
+download :: proc(url, path: string) -> bool {
+	_ = os.make_directory_all(filepath.parent(path))
+	if toolbox.run({"curl", "-fsSL", "--retry", "5", "--retry-delay", "5", "-o", path, url}) { return true }
+	_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "bundle: %s cannot be downloaded\n", fmt.value(url)))
+	return false
+}

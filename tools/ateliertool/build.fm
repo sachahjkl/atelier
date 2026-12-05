@@ -1,0 +1,104 @@
+#module ateliertool
+
+// build, test, check and package: the program and its tests, the same steps on a laptop and in the CI.
+
+#import "base:target"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+archive :: #import "trame:archive"
+changelog :: #import "trame:changelog"
+cli :: #import "trame:cli"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+atelier_update :: #import "../../src/update"
+
+DIST :: "build/dist"
+
+// build, test and check are the toolkit's (toolbox.build_commands): atelier's program alone, its French catalogue checked.
+build_options :: proc() -> toolbox.Build_Options {
+	p := project()
+	return {project = p, changelog_command = changelog.command(p), catalogues = I18N}
+}
+
+// `package [version]`: the release build, this platform's bundle written after it, its .sha256 beside it, and the
+// update manifest of that whole file (update-<platform>.json and .sig) signed by $UPDATE_SIGNING_KEY. A version given (a
+// tag, "v" or not) must be the sources', and needs the key: the installed ateliers update themselves from the release's
+// manifest. Without a version and without the key, the file is unsigned (a try).
+//
+// The manifest names the whole file, not the program alone (as release.package_ would): the file's name is the one
+// update.expected_file_name gives atelier's product, so an installed atelier that updates itself gets the bundle too.
+run_package :: proc(args: []string) -> cli.Exit {
+	p := project()
+	version := toolbox.project_version(p)
+	if version == "" { _ = os.write_standard_error("package: the version of the sources cannot be read\n"); return .Failed }
+	if len(args) > 0 {
+		asked := strings.trim_prefix(args[0], "v")
+		if asked != version {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s asked, the sources say %s\n", fmt.value(asked), fmt.value(version)))
+			return .Failed
+		}
+	}
+	signed := os.get_env(context.temp_allocator, toolbox.UPDATE_KEY_ENV) != ""
+	if len(args) > 0 && !signed {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: a release signs its update manifest: set %s\n", fmt.value(toolbox.UPDATE_KEY_ENV)))
+		return .Failed
+	}
+	if !toolbox.program_build(build_options(), release = true) { return .Failed }
+	_ = os.make_directory_all(DIST)
+	// (the name the updater expects of the release's file: atelier-<version>-<platform>, .exe on Windows)
+	out := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(DIST), fmt.value(update.expected_file_name(atelier_update.PRODUCT, version, update.PLATFORM, context.temp_allocator)))
+	host := PROGRAM
+	#if target.OS != .Windows {
+		// (a binary built in a Nix shell carries a /nix/store interpreter: patch a staging copy before appending the zip)
+		staged := fmt.printf_alloc(context.temp_allocator, "%s/atelier-host", fmt.value(DIST))
+		_ = os.remove(staged)
+		if err := os.copy_file(staged, PROGRAM); err != .None {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s cannot be copied to %s\n", fmt.value(PROGRAM), fmt.value(staged)))
+			return .Failed
+		}
+		defer _ = os.remove(staged)
+		if !toolbox.run({"patchelf", "--set-interpreter", "/lib64/ld-linux-x86-64.so.2", "--remove-rpath", staged}) {
+			_ = os.write_standard_error("package: patchelf failed (nix develop has it)\n")
+			return .Failed
+		}
+		host = staged
+	}
+	if !make_bundle(THIS_PLATFORM, out, host) { return .Failed }
+	#if target.OS != .Windows {
+		_ = os.chmod(out, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other})
+	}
+	sum, sok := toolbox.sha256_file(out)
+	if !sok {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s cannot be read\n", fmt.value(out)))
+		return .Failed
+	}
+	name := out[len(DIST) + 1:]
+	if !os.write_entire_file(fmt.printf_alloc(context.temp_allocator, "%s.sha256", fmt.value(out)), transmute([]u8)fmt.printf_alloc(context.temp_allocator, "%s  %s\n", fmt.value(sum), fmt.value(name))) { return .Failed }
+	// (the manifest beside the file: what the release carries, read by `behind` without downloading the release)
+	idx, ierr := archive.open_as(out, .Zip)
+	if ierr != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s does not read back: %d\n", fmt.value(out), fmt.value(int(ierr))))
+		return .Failed
+	}
+	defer archive.index_destroy(&idx)
+	manifest, merr := archive.read(&idx, "atelier/bundle.json", allocator = context.temp_allocator)
+	if merr != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s has no manifest\n", fmt.value(out)))
+		return .Failed
+	}
+	if !os.write_entire_file(fmt.printf_alloc(context.temp_allocator, "%s/atelier-%s-%s.json", fmt.value(DIST), fmt.value(version), fmt.value(THIS_PLATFORM)), manifest) { return .Failed }
+	update_manifest := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(DIST), fmt.value(update.manifest_name(update.PLATFORM, "", context.temp_allocator)))
+	if signed {
+		if why := toolbox.update_manifest(atelier_update.PRODUCT, out, version, "", update_manifest); why != "" {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s\n", fmt.value(why)))
+			return .Failed
+		}
+	} else {
+		// (an earlier signed package's manifest would name another file)
+		_ = os.remove(update_manifest)
+		_ = os.remove(fmt.printf_alloc(context.temp_allocator, "%s.sig", fmt.value(update_manifest)))
+	}
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "package: %s%s\n", fmt.value(out), fmt.value(signed ? "" : " (unsigned: no update manifest)")))
+	return .Done
+}

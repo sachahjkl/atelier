@@ -8,10 +8,10 @@
   };
 
   inputs = {
-    # The toolkit, at the submodule's commit: reuse its prebuilt `odin` and `native` (libgt_native.a)
+    # The toolkit, at the submodule's commit: reuse its prebuilt `formula` and `native` (libtrame_native.a)
     # derivations directly from https://cache.froment.software (0s Cargo).
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/a35b7fe0a0df9eba2489127500ade45b36335122";
+      url = "github:sachahjkl/gui_toolkit/48b863d58f70b6e58225d8440e491ca1afd04941";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2605";
@@ -31,8 +31,8 @@
     pkgs = nixpkgs.legacyPackages.${system};
     inherit (pkgs) lib;
 
-    inherit (gui_toolkit.packages.${system}) odin;
-    gtNative = gui_toolkit.packages.${system}.native;
+    inherit (gui_toolkit.packages.${system}) formula;
+    trameNative = gui_toolkit.packages.${system}.native;
 
     runtime = with pkgs; [
       vulkan-loader
@@ -45,7 +45,7 @@
       fontconfig
       freetype
       dbus
-      curl # gt:http opens libcurl at run time: the updates, and the live check's DevTools WebSocket
+      curl # trame:http opens libcurl at run time: the updates, and the live check's DevTools WebSocket
     ];
 
     preCommitCheck = git-hooks.lib.${system}.run {
@@ -60,20 +60,20 @@
   in {
     # (no package of atelier: on Nix each program is installed from its own flake; atelier is the download for the others)
     packages.${system} = {
-      inherit odin;
-      gt-native = gtNative;
+      inherit formula;
+      trame-native = trameNative;
     };
     checks.${system}.pre-commit = preCommitCheck;
     formatter.${system} = pkgs.alejandra;
 
     devShells.${system}.default = pkgs.mkShell {
-      # (sway and dbus: ateliertool shots and live; gh and curl: the programs' releases, ateliertool bundle; libwebp: site build)
-      packages = [odin] ++ (with pkgs; [sway dbus gh curl libwebp]) ++ preCommitCheck.enabledPackages;
+      # (sway and dbus: ateliertool shots and live; gh, curl and jq: the programs' releases, ateliertool bundle; libwebp: site build; patchelf: Linux release interpreter)
+      packages = [formula] ++ (with pkgs; [sway dbus gh curl jq libwebp patchelf]) ++ preCommitCheck.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       shellHook =
         preCommitCheck.shellHook
         + ''
-          export GT_NATIVE_PREBUILT=${gtNative}
+          export TRAME_NATIVE_PREBUILT=${trameNative}
           export LD_LIBRARY_PATH=${lib.makeLibraryPath runtime}
         '';
     };

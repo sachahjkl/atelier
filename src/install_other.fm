@@ -1,0 +1,25 @@
+#+build !windows
+#module atelier
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+
+// A file taken out of a zip is not runnable: mode 755, as the release's archive gives it.
+make_runnable :: proc(path: string) -> bool {
+	return os.chmod(path, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other}) == .None
+}
+
+// The environment of a program atelier runs: atelier's, without the loader's paths. A release file brings what it needs;
+// a library path set for atelier (a development shell, a launcher's wrapper) would load another C library's pieces into
+// it, and it would not start.
+child_env :: proc(allocator: Allocator = context.temp_allocator) -> []string {
+	all, ok := os.environ_list(allocator)
+	if !ok { return nil }
+	out := collections.array_alloc_make(allocator, string, len(all))
+	for e in all {
+		if strings.has_prefix(e, "LD_LIBRARY_PATH=") || strings.has_prefix(e, "LD_PRELOAD=") { continue }
+		collections.array_alloc_append(&out, e)
+	}
+	return collections.array_alloc_slice(&out)
+}

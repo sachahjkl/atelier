@@ -97,14 +97,14 @@ installs it. A failed install has a Retry button.
 
 ## Build
 
-Odin, on [gui_toolkit](https://github.com/sachahjkl/gui_toolkit) (the submodule `ext/gui_toolkit`).
+Formula, on [Trame](https://github.com/sachahjkl/gui_toolkit) (the submodule `ext/gui_toolkit`).
 [docs/development.md](docs/development.md) says the steps; in short:
 
 ```sh
 git clone --recursive https://github.com/sachahjkl/atelier && cd atelier
 nix develop
 ./build.sh                                   # build/atelier, no programs carried
-odin run tools/ateliertool -collection:gt=ext/gui_toolkit/src -out:build/ateliertool -- bundle
+./build/ateliertool bundle
 build/atelier --bundle build/bundle-linux-x64.zip
 ```
 
