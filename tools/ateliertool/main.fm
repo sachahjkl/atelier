@@ -46,8 +46,8 @@ commands :: proc() -> []toolbox.Command {
 	r := release.commands({project = p, dist = DIST, check = proc() -> cli.Exit { return toolbox.ended(toolbox.program_check(build_options())) }})
 	// (the build carries no programs: --bundle reads them)
 	b := toolbox.build_commands(build_options())
-	list := collections.array_alloc_make(context.temp_allocator, toolbox.Command, 16)
-	collections.array_alloc_append_slice(&list, []toolbox.Command{
+	list := collections.array_make(toolbox.Command, 16, context.temp_allocator)
+	_ = collections.append_slice(&list, []toolbox.Command{
 		b[0], b[1], b[2],
 		toolbox.Command{name = "bundle", usage = "[linux-x64|windows-x64] [--out file]: the programs' latest releases, checked, in build/bundle-<platform>.zip", run = run_bundle},
 		toolbox.Command{name = "package", usage = "[version]: build/dist/atelier-<version>-<platform>: the release build with this platform's bundle after it, its .sha256, and its update manifest signed by $UPDATE_SIGNING_KEY (a release, with its version, needs the key)", run = run_package},
@@ -60,12 +60,12 @@ commands :: proc() -> []toolbox.Command {
 		site_command(),
 	})
 	#if target.OS == .Linux {
-		collections.array_alloc_append_slice(&list, []toolbox.Command{
+		_ = collections.append_slice(&list, []toolbox.Command{
 			toolbox.Command{name = "shots", usage = "[--out folder]: the pictures of the README and the site, the program's own frames in a sway nobody sees", run = run_shots},
 			toolbox.Command{name = "live", usage = ": every carried program installed for real by atelier, in a home of its own (build/live/home)", run = run_live},
 		})
 	}
-	return collections.array_alloc_slice(&list)
+	return collections.to_slice(&list)
 }
 
 main :: proc() {

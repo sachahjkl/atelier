@@ -21,13 +21,13 @@ Newer_Program :: struct {
 
 // The name of the manifest published beside a release of atelier.
 suite_manifest_name :: proc(version, platform: string, allocator: Allocator = context.temp_allocator) -> string {
-	return fmt.printf_alloc(allocator, "atelier-%s-%s.json", fmt.value(version), fmt.value(platform))
+	return fmt.to_string("atelier-{}-{}.json", version, platform, allocator = allocator)
 }
 
 // The programs of a published manifest (`data`) newer than in `carried`, their strings owned (newer_destroy). ok false:
 // not a manifest this atelier reads.
 suite_newer_of :: proc(carried: []Program, data: []u8, allocator: Allocator = context.allocator) -> (newer: []Newer_Program, ok: bool) {
-	b := memory.allocator_new(context.allocator, Bundle)
+	b, _ := memory.new(Bundle)
 	defer bundle_destroy(b)
 	if !bundle_parse(b, data) { return nil, false }
 	return suite_newer(carried, b.programs, allocator), true
@@ -36,7 +36,7 @@ suite_newer_of :: proc(carried: []Program, data: []u8, allocator: Allocator = co
 // The programs of `published` newer than in `carried` (atelier's own row is not a carried program), their strings owned.
 // A version that does not read as one is not newer: nothing to offer.
 suite_newer :: proc(carried, published: []Program, allocator: Allocator = context.allocator) -> []Newer_Program {
-	out := collections.array_alloc_make(allocator, Newer_Program, len(published))
+	out := collections.array_make(Newer_Program, len(published), allocator)
 	for p in published {
 		have := ""
 		for c in carried { if !c.own && c.slug == p.slug { have = c.version } }
@@ -44,22 +44,21 @@ suite_newer :: proc(carried, published: []Program, allocator: Allocator = contex
 			order, ok := update.version_compare(p.version, have)
 			if !ok || order <= 0 { continue }
 		}
-		collections.array_alloc_append(&out, Newer_Program{
-			strings.clone_or_empty(allocator, p.slug),
-			strings.clone_or_empty(allocator, p.name),
-			strings.clone_or_empty(allocator, p.version),
-		})
+		slug_c, _ := strings.clone(p.slug, allocator)
+		name_c, _ := strings.clone(p.name, allocator)
+		ver_c, _ := strings.clone(p.version, allocator)
+		_ = collections.append(&out, Newer_Program{slug_c, name_c, ver_c})
 	}
-	return collections.array_alloc_slice(&out)
+	return collections.to_slice(&out)
 }
 
 newer_destroy :: proc(newer: []Newer_Program, allocator: Allocator = context.allocator) {
 	for n in newer {
-		memory.allocator_free_string(allocator, n.slug)
-		memory.allocator_free_string(allocator, n.name)
-		memory.allocator_free_string(allocator, n.version)
+		memory.free(n.slug, allocator)
+		memory.free(n.name, allocator)
+		memory.free(n.version, allocator)
 	}
-	memory.allocator_free_slice(allocator, newer)
+	memory.free(newer, allocator)
 }
 
 // The version of `slug` that the newer atelier carries ("": none newer).
@@ -70,9 +69,9 @@ suite_available :: proc(newer: []Newer_Program, slug: string) -> string {
 
 // The banner's words: atelier's new version, and the programs newer than this copy's (temp memory).
 suite_banner :: proc(version: string, newer: []Newer_Program) -> string {
-	if len(newer) == 0 { return fmt.printf_alloc(context.temp_allocator, i18n.tr("A newer suite is available (Atelier %s)."), fmt.value(version)) }
-	names := collections.array_alloc_make(context.temp_allocator, string, len(newer))
-	for n in newer { collections.array_alloc_append(&names, fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(n.name), fmt.value(n.version))) }
-	list, _ := strings.join(context.temp_allocator, collections.array_alloc_slice(&names), ", ")
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr(len(newer), "A newer suite is available (Atelier %s): %s is newer than what this copy carries.", "A newer suite is available (Atelier %s): %s are newer than what this copy carries."), fmt.value(version), fmt.value(list))
+	if len(newer) == 0 { return fmt.temp(i18n.tr("A newer suite is available (Atelier {})."), version) }
+	names := collections.array_make(string, len(newer), context.temp_allocator)
+	for n in newer { _ = collections.append(&names, fmt.temp("{} {}", n.name, n.version)) }
+	list, _ := strings.join(collections.to_slice(&names), ", ", context.temp_allocator)
+	return fmt.temp(i18n.tr(len(newer), "A newer suite is available (Atelier {}): {} is newer than what this copy carries.", "A newer suite is available (Atelier {}): {} are newer than what this copy carries."), version, list)
 }

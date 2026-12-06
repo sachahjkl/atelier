@@ -68,7 +68,7 @@ USAGE :: `atelier: Froment Software's programs, chosen and installed at once
 NO_BUNDLE :: "This copy of atelier carries no programs: build it with ateliertool package."
 
 main :: proc() {
-	os.exit_process(run(process.command_line_args()))
+	os.exit(run(process.command_line_args()))
 }
 
 // How the window starts (main's options).
@@ -87,7 +87,7 @@ Run_Options :: struct {
 run :: proc(all_args: []string) -> int {
 	opts := Run_Options{step = .Welcome}
 	step_asked := false
-	args := collections.array_alloc_make(context.temp_allocator, string, len(all_args))
+	args := collections.array_make(string, len(all_args), context.temp_allocator)
 	for i := 0; i < len(all_args); i += 1 {
 		a := all_args[i]
 		switch a {
@@ -99,19 +99,19 @@ run :: proc(all_args: []string) -> int {
 				opts.bundle = all_args[i]
 			case "--step":
 				s, finished, ok := step_of(all_args[i])
-				if !ok { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: no step %s\n", fmt.value(all_args[i]))); return 2 }
+				if !ok { process.console_error(fmt.temp("atelier: no step {}\n", all_args[i])); return 2 }
 				opts.step, opts.finished, step_asked = s, finished, true
 			case "--demo-case":
 				c, ok := demo_case_of(all_args[i])
-				if !ok { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: no demo case %s\n", fmt.value(all_args[i]))); return 2 }
+				if !ok { process.console_error(fmt.temp("atelier: no demo case {}\n", all_args[i])); return 2 }
 				opts.demo_case = c
 			}
 		case "--demo": opts.demo = true
 		case "--after-update": opts.after_update = true
 		// (the standard appearance.mode for this run: a picture's look never reaches the person's file)
-		case "--look=dark":  collections.array_alloc_append_slice(&args, []string{"--pref", "appearance.mode=dark"})
-		case "--look=light": collections.array_alloc_append_slice(&args, []string{"--pref", "appearance.mode=light"})
-		case: collections.array_alloc_append(&args, a)
+		case "--look=dark":  _ = collections.append_slice(&args, []string{"--pref", "appearance.mode=dark"})
+		case "--look=light": _ = collections.append_slice(&args, []string{"--pref", "appearance.mode=light"})
+		case: _ = collections.append(&args, a)
 		}
 	}
 	if opts.bundle == "" { opts.bundle = process.executable_path() }
@@ -120,12 +120,12 @@ run :: proc(all_args: []string) -> int {
 	// (the new copy after the suite's update: the person chooses what to update)
 	if opts.after_update && !step_asked { opts.step = .Programs }
 	prefs: config.Prefs
-	rest, problems := prefs_open(&prefs, collections.array_alloc_slice(&args))
+	rest, problems := prefs_open(&prefs, collections.to_slice(&args))
 	defer config.prefs_destroy(&prefs)
-	for p in collections.array_alloc_slice(&problems) { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: %s\n", fmt.value(p))) }
+	for p in collections.to_slice(&problems) { process.console_error(fmt.temp("atelier: {}\n", p)) }
 	// (--install, --uninstall and --status: atelier's own install, no window; --setup is the window's)
-	cmd, words_arr := setup.command_of(collections.array_alloc_slice(&rest))
-	words := collections.array_alloc_slice(&words_arr)
+	cmd, words_arr := setup.command_of(collections.to_slice(&rest))
+	words := collections.to_slice(&words_arr)
 	// (its Exit is the process's code: 0 done, 1 failed, 2 to repair for --status)
 	if setup.command_alone(cmd) { return int(setup.command_run(cmd, setup_options(), process.console_write)) }
 	verb := len(words) > 0 ? words[0] : ""
@@ -136,21 +136,21 @@ run :: proc(all_args: []string) -> int {
 		if len(words) > 1 { break }
 		return list_run(opts.bundle)
 	case "install", "uninstall":
-		slugs := collections.array_alloc_make(context.temp_allocator, string, len(words))
+		slugs := collections.array_make(string, len(words), context.temp_allocator)
 		close := false
 		for w in words[1:] {
-			if w == "--close" { close = true } else { collections.array_alloc_append(&slugs, w) }
+			if w == "--close" { close = true } else { _ = collections.append(&slugs, w) }
 		}
 		if slugs.count == 0 { break }
-		if words[0] == "uninstall" { return uninstall_run(opts.bundle, collections.array_alloc_slice(&slugs), close) }
-		return install_run(opts.bundle, collections.array_alloc_slice(&slugs), close)
+		if words[0] == "uninstall" { return uninstall_run(opts.bundle, collections.to_slice(&slugs), close) }
+		return install_run(opts.bundle, collections.to_slice(&slugs), close)
 	case "prefs":
 		return prefs_list(&prefs)
 	case "set":
 		if len(words) != 3 { break }
 		return prefs_set(&prefs, words[1], words[2])
 	case "version", "--version":
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "atelier %s\n", fmt.value(APP_VERSION)))
+		process.console_write(fmt.temp("atelier {}\n", APP_VERSION))
 		return 0
 	case "help", "-h", "--help":
 		process.console_write(USAGE)
@@ -166,8 +166,8 @@ bundle_for_command :: proc(path: string) -> ^Bundle {
 	b, err := bundle_open(path)
 	switch err {
 	case .None:
-	case .No_Bundle:    process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: %s\n", fmt.value(NO_BUNDLE)))
-	case .Bad_Manifest: process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: the list of programs in %s cannot be read\n", fmt.value(path)))
+	case .No_Bundle:    process.console_error(fmt.temp("atelier: {}\n", NO_BUNDLE))
+	case .Bad_Manifest: process.console_error(fmt.temp("atelier: the list of programs in {} cannot be read\n", path))
 	}
 	return b
 }
@@ -178,20 +178,20 @@ list_run :: proc(path: string) -> int {
 	b := bundle_for_command(path)
 	if b == nil { return 1 }
 	defer bundle_destroy(b)
-	process.console_write(fmt.printf_alloc(context.temp_allocator, "atelier %s: %d programs for %s, made %s\n", fmt.value(APP_VERSION), fmt.value(len(b.programs)), fmt.value(b.platform), fmt.value(b.made)))
+	process.console_write(fmt.temp("atelier {}: {} programs for {}, made {}\n", APP_VERSION, len(b.programs), b.platform, b.made))
 	// (atelier's own line first, as its row in the window)
 	{
 		s := own_status()
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "  %-16s %-10s %s\n", fmt.value(APP_NAME), fmt.value(APP_VERSION), fmt.value(state_words(s))))
+		process.console_write(fmt.temp("  {:<16} {:<10} {}\n", APP_NAME, APP_VERSION, state_words(s)))
 		status_destroy(&s)
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 	}
 	for p in b.programs {
 		s := status_of(b, p)
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "  %-16s %-10s %s\n", fmt.value(p.slug), fmt.value(p.version), fmt.value(state_words(s))))
+		process.console_write(fmt.temp("  {:<16} {:<10} {}\n", p.slug, p.version, state_words(s)))
 		status_destroy(&s)
 		scratch_remove(p)
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 	}
 	scratch_end()
 	return 0
@@ -200,7 +200,10 @@ list_run :: proc(path: string) -> int {
 // The state of a program: its file taken out, then asked (Unknown when it cannot be taken out).
 status_of :: proc(b: ^Bundle, p: Program, allocator: Allocator = context.allocator) -> Status {
 	path, why := take_out(b, p, context.temp_allocator)
-	if why != "" { return {state = .Unknown, reason = strings.clone_or_empty(allocator, why)} }
+	if why != "" {
+		reason, _ := strings.clone(why, allocator)
+		return {state = .Unknown, reason = reason}
+	}
 	return status_read(path, p.version, allocator)
 }
 
@@ -213,40 +216,41 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 	if b == nil { return 1 }
 	defer bundle_destroy(b)
 	// (heap: own_install's caller frees the temporary memory between programs)
-	chosen := collections.array_alloc_make(context.allocator, ^Program, len(b.programs))
-	defer collections.array_alloc_destroy(&chosen)
+	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
+	defer collections.destroy(&chosen)
 	own := false
 	for s in slugs {
 		if s == "all" {
 			own = true
-			for &p in b.programs { collections.array_alloc_append(&chosen, &p) }
+			for &p in b.programs { _ = collections.append(&chosen, &p) }
 			continue
 		}
 		if s == APP_NAME { own = true; continue }
 		p := program_of(b, s)
-		if p == nil { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: no program %s in this bundle\n", fmt.value(s))); return 2 }
-		collections.array_alloc_append(&chosen, p)
+		if p == nil { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return 2 }
+		_ = collections.append(&chosen, p)
 	}
 	failed := 0
 	if own && !own_install_run() { failed += 1 }
-	for p in collections.array_alloc_slice(&chosen) {
+	for p in collections.to_slice(&chosen) {
 		file, why := take_out(b, p^, context.temp_allocator)
 		ok: bool
 		output: string
 		exit_code: Maybe(int)
 		if why != "" {
-			ok, output = false, strings.clone_or_empty(context.allocator, why)
+			ok = false
+			output, _ = strings.clone(why)
 		} else {
 			// (a program installed at this version or a newer one stays as it is: the window does not tick it either)
 			s := open_read(file, p.version)
 			defer status_destroy(&s)
 			if s.state == .Current || s.state == .Newer {
-				process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: %s, left as it is\n", fmt.value(p.slug), fmt.value(p.version), fmt.value(state_words(s))))
+				process.console_write(fmt.temp("{} {}: {}, left as it is\n", p.slug, p.version, state_words(s)))
 				scratch_remove(p^)
 				continue
 			}
 			if s.running && !close {
-				process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: it runs: left as it is (close it, or run atelier install --close)\n", fmt.value(p.slug), fmt.value(p.version)))
+				process.console_write(fmt.temp("{} {}: it runs: left as it is (close it, or run atelier install --close)\n", p.slug, p.version))
 				scratch_remove(p^)
 				failed += 1
 				continue
@@ -254,10 +258,11 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 			not_closed := ""
 			if s.running {
 				not_closed = close_program(s.program, s.quits, file)
-				if not_closed == "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: closed\n", fmt.value(p.slug), fmt.value(p.version))) }
+				if not_closed == "" { process.console_write(fmt.temp("{} {}: closed\n", p.slug, p.version)) }
 			}
 			if not_closed != "" {
-				ok, output = false, strings.clone_or_empty(context.allocator, not_closed)
+				ok = false
+				output, _ = strings.clone(not_closed)
 			} else {
 				ok, output, exit_code = install_one(file)
 			}
@@ -265,11 +270,11 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 		result := "installed"
 		if !ok {
 			result = "failed"
-			if code, ran := exit_code.?; ran { result = fmt.printf_alloc(context.temp_allocator, "failed (exit code %s)", fmt.value(exit_code_words(code))) }
+			if code, ran := exit_code.?; ran { result = fmt.temp("failed (exit code {})", exit_code_words(code)) }
 		}
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: %s\n", fmt.value(p.slug), fmt.value(p.version), fmt.value(result)))
-		if output != "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "    %s\n", fmt.value(indent(output)))) }
-		memory.allocator_free_string(context.allocator, output)
+		process.console_write(fmt.temp("{} {}: {}\n", p.slug, p.version, result))
+		if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
+		memory.free(output)
 		scratch_remove(p^)
 		if !ok { failed += 1 }
 	}
@@ -281,22 +286,22 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 // installs it), as a carried program. True when it is in place.
 @(private = "file")
 own_install_run :: proc() -> bool {
-	defer memory.allocator_free_all(context.temp_allocator)   // (trame:setup's strings)
+	defer memory.free_all(context.temp_allocator)   // (trame:setup's strings)
 	s := own_status()
 	defer status_destroy(&s)
 	if s.state == .Current || s.state == .Newer {
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: %s, left as it is\n", fmt.value(APP_NAME), fmt.value(APP_VERSION), fmt.value(state_words(s))))
+		process.console_write(fmt.temp("{} {}: {}, left as it is\n", APP_NAME, APP_VERSION, state_words(s)))
 		return true
 	}
 	ok, output := false, ""
 	if s.state == .Unknown {
-		output = strings.clone_or_empty(context.allocator, s.reason)
+		output, _ = strings.clone(s.reason)
 	} else {
 		ok, output = own_install()
 	}
-	defer memory.allocator_free_string(context.allocator, output)
-	process.console_write(fmt.printf_alloc(context.temp_allocator, "%s %s: %s\n", fmt.value(APP_NAME), fmt.value(APP_VERSION), fmt.value(ok ? "installed" : "failed")))
-	if output != "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "    %s\n", fmt.value(indent(output)))) }
+	defer memory.free(output)
+	process.console_write(fmt.temp("{} {}: {}\n", APP_NAME, APP_VERSION, ok ? "installed" : "failed"))
+	if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
 	return ok
 }
 
@@ -306,43 +311,44 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 	b := bundle_for_command(path)
 	if b == nil { return 1 }
 	defer bundle_destroy(b)
-	chosen := collections.array_alloc_make(context.allocator, ^Program, len(b.programs))
-	defer collections.array_alloc_destroy(&chosen)
+	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
+	defer collections.destroy(&chosen)
 	own := false
 	for s in slugs {
 		if s == "all" {
 			own = true
-			for &p in b.programs { collections.array_alloc_append(&chosen, &p) }
+			for &p in b.programs { _ = collections.append(&chosen, &p) }
 			continue
 		}
 		if s == APP_NAME { own = true; continue }
 		p := program_of(b, s)
-		if p == nil { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: no program %s in this bundle\n", fmt.value(s))); return 2 }
-		collections.array_alloc_append(&chosen, p)
+		if p == nil { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return 2 }
+		_ = collections.append(&chosen, p)
 	}
 	failed := 0
-	for p in collections.array_alloc_slice(&chosen) {
+	for p in collections.to_slice(&chosen) {
 		file, why := take_out(b, p^, context.temp_allocator)
 		ok: bool
 		output: string
 		exit_code: Maybe(int)
 		if why != "" {
-			ok, output = false, strings.clone_or_empty(context.allocator, why)
+			ok = false
+			output, _ = strings.clone(why)
 		} else {
 			s := open_read(file, p.version)
 			defer status_destroy(&s)
 			if s.by_nix {
-				process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: installed by Nix, left as it is\n", fmt.value(p.slug)))
+				process.console_write(fmt.temp("{}: installed by Nix, left as it is\n", p.slug))
 				scratch_remove(p^)
 				continue
 			}
 			if !state_uninstallable(s.state) {
-				process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: %s, left as it is\n", fmt.value(p.slug), fmt.value(state_words(s))))
+				process.console_write(fmt.temp("{}: {}, left as it is\n", p.slug, state_words(s)))
 				scratch_remove(p^)
 				continue
 			}
 			if s.running && !close {
-				process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: it runs: left as it is (close it, or run atelier uninstall --close)\n", fmt.value(p.slug)))
+				process.console_write(fmt.temp("{}: it runs: left as it is (close it, or run atelier uninstall --close)\n", p.slug))
 				scratch_remove(p^)
 				failed += 1
 				continue
@@ -350,10 +356,11 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 			not_closed := ""
 			if s.running {
 				not_closed = close_program(s.program, s.quits, file)
-				if not_closed == "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: closed\n", fmt.value(p.slug))) }
+				if not_closed == "" { process.console_write(fmt.temp("{}: closed\n", p.slug)) }
 			}
 			if not_closed != "" {
-				ok, output = false, strings.clone_or_empty(context.allocator, not_closed)
+				ok = false
+				output, _ = strings.clone(not_closed)
 			} else {
 				ok, output, exit_code = uninstall_one(file)
 			}
@@ -361,11 +368,11 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 		result := "uninstalled"
 		if !ok {
 			result = "failed"
-			if code, ran := exit_code.?; ran { result = fmt.printf_alloc(context.temp_allocator, "failed (exit code %s)", fmt.value(exit_code_words(code))) }
+			if code, ran := exit_code.?; ran { result = fmt.temp("failed (exit code {})", exit_code_words(code)) }
 		}
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: %s\n", fmt.value(p.slug), fmt.value(result)))
-		if output != "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "    %s\n", fmt.value(indent(output)))) }
-		memory.allocator_free_string(context.allocator, output)
+		process.console_write(fmt.temp("{}: {}\n", p.slug, result))
+		if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
+		memory.free(output)
 		scratch_remove(p^)
 		if !ok { failed += 1 }
 	}
@@ -377,28 +384,28 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 
 @(private = "file")
 own_uninstall_run :: proc() -> bool {
-	defer memory.allocator_free_all(context.temp_allocator)
+	defer memory.free_all(context.temp_allocator)
 	s := own_status()
 	defer status_destroy(&s)
 	if s.by_nix {
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: installed by Nix, left as it is\n", fmt.value(APP_NAME)))
+		process.console_write(fmt.temp("{}: installed by Nix, left as it is\n", APP_NAME))
 		return true
 	}
 	if !state_uninstallable(s.state) {
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: %s, left as it is\n", fmt.value(APP_NAME), fmt.value(state_words(s))))
+		process.console_write(fmt.temp("{}: {}, left as it is\n", APP_NAME, state_words(s)))
 		return true
 	}
 	ok, output := own_uninstall()
-	defer memory.allocator_free_string(context.allocator, output)
-	process.console_write(fmt.printf_alloc(context.temp_allocator, "%s: %s\n", fmt.value(APP_NAME), fmt.value(ok ? "uninstalled" : "failed")))
-	if output != "" { process.console_write(fmt.printf_alloc(context.temp_allocator, "    %s\n", fmt.value(indent(output)))) }
+	defer memory.free(output)
+	process.console_write(fmt.temp("{}: {}\n", APP_NAME, ok ? "uninstalled" : "failed"))
+	if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
 	return ok
 }
 
 // A program's output under its line: each of its lines indented.
 @(private = "file")
 indent :: proc(text: string) -> string {
-	s, _ := strings.replace_all(context.temp_allocator, text, "\n", "\n    ")
+	s, _ := strings.replace_all(text, "\n", "\n    ", context.temp_allocator)
 	return s
 }
 
@@ -431,7 +438,7 @@ prefs_list :: proc(prefs: ^config.Prefs) -> int {
 		r := config.ref_of(prefs, name)
 		e := config.entry(prefs, r)
 		if e.def.hidden { continue }
-		process.console_write(fmt.printf_alloc(context.temp_allocator, "%s = %s%s\n    %s\n", fmt.value(name), fmt.value(config.value_string(prefs, r)), fmt.value(config.is_default(prefs, r) ? "" : "   (changed)"), fmt.value(e.def.description)))
+		process.console_write(fmt.temp("{} = {}{}\n    {}\n", name, config.value_string(prefs, r), config.is_default(prefs, r) ? "" : "   (changed)", e.def.description))
 	}
 	return 0
 }
@@ -440,10 +447,10 @@ prefs_list :: proc(prefs: ^config.Prefs) -> int {
 @(private = "file")
 prefs_set :: proc(prefs: ^config.Prefs, name, value: string) -> int {
 	if err := config.set_from_string(prefs, name, value, .User); err != .None {
-		process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: %s: %s\n", fmt.value(name), fmt.value(config.set_error_text(err))))
+		process.console_error(fmt.temp("atelier: {}: {}\n", name, config.set_error_text(err)))
 		return 1
 	}
 	path := prefs_file()
-	if !config.save_user(prefs, path) { process.console_error(fmt.printf_alloc(context.temp_allocator, "atelier: %s cannot be written\n", fmt.value(path))); return 1 }
+	if !config.save_user(prefs, path) { process.console_error(fmt.temp("atelier: {} cannot be written\n", path)); return 1 }
 	return 0
 }

@@ -1,6 +1,5 @@
 #module atelier
 
-fmt :: #import "std:format"
 #import "std:testing"
 
 @(test)
@@ -17,7 +16,7 @@ the_steps_follow_the_intent :: proc(t: ^testing.T) {
 	}
 	for step in Step {
 		for event in Step_Event {
-			testing.expectf(t, step_next(step, event) == after[step][event], "%d + %d: %d, not %d", fmt.value(int(step)), fmt.value(int(event)), fmt.value(int(step_next(step, event))), fmt.value(int(after[step][event])))
+			testing.expectf(t, step_next(step, event) == after[step][event], "{} + {}: {}, not {}", int(step), int(event), int(step_next(step, event)), int(after[step][event]))
 		}
 	}
 }
@@ -33,7 +32,7 @@ the_install_stage_follows_the_intent :: proc(t: ^testing.T) {
 	}
 	for s in Install_Stage {
 		for event in Stage_Event {
-			testing.expectf(t, stage_next(s, event) == after[s][event], "%d + %d: %d, not %d", fmt.value(int(s)), fmt.value(int(event)), fmt.value(int(stage_next(s, event))), fmt.value(int(after[s][event])))
+			testing.expectf(t, stage_next(s, event) == after[s][event], "{} + {}: {}, not {}", int(s), int(event), int(stage_next(s, event)), int(after[s][event]))
 		}
 	}
 }
@@ -76,7 +75,7 @@ a_result_follows_the_intent :: proc(t: ^testing.T) {
 	}
 	for r in Result {
 		for event in Result_Event {
-			testing.expectf(t, result_next(r, event) == after[r][event], "%d + %d: %d, not %d", fmt.value(int(r)), fmt.value(int(event)), fmt.value(int(result_next(r, event))), fmt.value(int(after[r][event])))
+			testing.expectf(t, result_next(r, event) == after[r][event], "{} + {}: {}, not {}", int(r), int(event), int(result_next(r, event)), int(after[r][event]))
 		}
 	}
 	testing.expect(t, result_busy(.Waiting) && result_busy(.Retrying) && result_busy(.Installing))
@@ -93,7 +92,7 @@ the_look_follows_the_intent :: proc(t: ^testing.T) {
 	}
 	for l in Look {
 		for event in Look_Event {
-			testing.expectf(t, look_next(l, event) == after[l][event], "%d + %d: %d, not %d", fmt.value(int(l)), fmt.value(int(event)), fmt.value(int(look_next(l, event))), fmt.value(int(after[l][event])))
+			testing.expectf(t, look_next(l, event) == after[l][event], "{} + {}: {}, not {}", int(l), int(event), int(look_next(l, event)), int(after[l][event]))
 		}
 	}
 }
@@ -121,7 +120,7 @@ the_uninstall_ask_follows_the_intent :: proc(t: ^testing.T) {
 	}
 	for u in Uninstall_Ask {
 		for event in Uninstall_Event {
-			testing.expectf(t, uninstall_ask_next(u, event) == after[u][event], "%d + %d: %d, not %d", fmt.value(int(u)), fmt.value(int(event)), fmt.value(int(uninstall_ask_next(u, event))), fmt.value(int(after[u][event])))
+			testing.expectf(t, uninstall_ask_next(u, event) == after[u][event], "{} + {}: {}, not {}", int(u), int(event), int(uninstall_ask_next(u, event)), int(after[u][event]))
 		}
 	}
 }

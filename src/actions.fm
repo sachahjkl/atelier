@@ -65,7 +65,8 @@ ACTIONS := [Action]ui.Command{
 // The id of a program's "Open" line: its slug, which the bundle keeps from one version to the next (lower case: an id
 // has no capital).
 open_command_id :: proc(slug: string, allocator: Allocator = context.allocator) -> string {
-	s, _ := strings.concatenate(allocator, []string{"open.", strings.to_lower_alloc(context.temp_allocator, slug)})
+	lower, _ := strings.to_lower(slug, context.temp_allocator)
+	s, _ := strings.concatenate([]string{"open.", lower}, allocator)
 	return s
 }
 
@@ -182,8 +183,8 @@ program_openable :: proc(app: ^App, row: int) -> bool {
 
 // The usage memory and the settings source, once the window, the updater and the install are made.
 palette_init :: proc(app: ^App) {
-	app.palette_state.table = collections.array_alloc_make(context.allocator, ui.Command, len(Action) + len(app.programs))
-	app.palette_state.disabled = collections.array_alloc_make(context.allocator, bool, len(Action) + len(app.programs))
+	app.palette_state.table = collections.array_make(ui.Command, len(Action) + len(app.programs), context.allocator)
+	app.palette_state.disabled = collections.array_make(bool, len(Action) + len(app.programs), context.allocator)
 	ui.palette_memory_open(&app.palette, &app.main.state, palette_choices_path())
 	open :: proc(user: rawptr) { (^App)(user).settings_open = true }
 	options :: proc(user: rawptr) -> prefs_page.Page_Options { return settings_options((^App)(user)) }
@@ -194,8 +195,8 @@ palette_destroy :: proc(app: ^App) {
 	ps := &app.palette_state
 	ui.palette_destroy(&app.palette)
 	palette_table_free(ps)
-	collections.array_alloc_destroy(&ps.table)
-	collections.array_alloc_destroy(&ps.disabled)
+	collections.destroy(&ps.table)
+	collections.destroy(&ps.disabled)
 }
 
 // The search words of a program's "Open" line.
@@ -204,13 +205,13 @@ OPEN_TAGS := [3]string{"start", "run", "launch"}
 
 @(private = "file")
 palette_table_free :: proc(ps: ^Palette_State) {
-	for c, i in collections.array_alloc_slice(&ps.table) {
+	for c, i in collections.to_slice(&ps.table) {
 		if i >= len(Action) {
-			memory.allocator_free_string(context.allocator, c.label)
-			memory.allocator_free_string(context.allocator, c.id)
+			memory.free(c.label)
+			memory.free(c.id)
 		}
 	}
-	collections.array_alloc_clear(&ps.table)
+	collections.clear(&ps.table)
 }
 
 // The table, made again when the language changes. True when it was made now.
@@ -220,15 +221,15 @@ palette_table_make :: proc(app: ^App) -> (fresh: bool) {
 	// (the keys of its "Open" lines are read at each frame: the table is made once per language, never at a frame)
 	if ps.made && ps.language == i18n.version() { return false }
 	palette_table_free(ps)
-	for a in Action { collections.array_alloc_append(&ps.table, ACTIONS[a]) }
+	for a in Action { _ = collections.append(&ps.table, ACTIONS[a]) }
 	// (one line per row, atelier's own too, so that a line's index is its row's: atelier's is never enabled)
 	for p in app.programs {
 		// (the program's name is no word to translate: the label is made in the language in use)
-		collections.array_alloc_append(&ps.table, ui.Command{id = open_command_id(p.slug), label = fmt.printf_alloc(context.allocator, i18n.tr("Open %s"), fmt.value(p.name)), group = i18n.later("Programs"), icon = lucide.PLAY, tags = OPEN_TAGS[:]})
+		_ = collections.append(&ps.table, ui.Command{id = open_command_id(p.slug), label = fmt.to_string(i18n.tr("Open {}"), p.name, allocator = context.allocator), group = i18n.later("Programs"), icon = lucide.PLAY, tags = OPEN_TAGS[:]})
 	}
 	// (a table made at run time: its ids known again, before a key of it is read)
-	ui.keymap_known(&app.keymap, collections.array_alloc_slice(&ps.table))
-	collections.array_alloc_resize(&ps.disabled, ps.table.count)
+	ui.keymap_known(&app.keymap, collections.to_slice(&ps.table))
+	_ = collections.resize(&ps.disabled, ps.table.count)
 	ps.language, ps.made = i18n.version(), true
 	return true
 }
@@ -238,7 +239,7 @@ palette_table_make :: proc(app: ^App) -> (fresh: bool) {
 open_keys :: proc(app: ^App) {
 	palette_table_make(app)
 	ps := &app.palette_state
-	tbl := collections.array_alloc_slice(&ps.table)
+	tbl := collections.to_slice(&ps.table)
 	for i in len(Action) ..< len(tbl) {
 		row := i - len(Action)
 		if row >= len(app.rows) { break }
@@ -252,13 +253,13 @@ palette_give :: proc(app: ^App) {
 	ps := &app.palette_state
 	fresh := palette_table_make(app)
 	if key := can_act_key(app); fresh || key != ps.made_for {
-		dis := collections.array_alloc_slice(&ps.disabled)
+		dis := collections.to_slice(&ps.disabled)
 		for a in Action { dis[int(a)] = !action_enabled(app, a) }
 		for _, i in app.rows { dis[len(Action) + i] = !program_openable(app, i) }
 		ps.made_for = key
 		ps.version += 1
 	}
-	ui.palette_commands(&app.palette, collections.array_alloc_slice(&ps.table), collections.array_alloc_slice(&ps.disabled), {version = ps.version})
+	ui.palette_commands(&app.palette, collections.to_slice(&ps.table), collections.to_slice(&ps.disabled), {version = ps.version})
 }
 
 // Ctrl+K and Ctrl+Shift+P (the toolkit's command, read by its own reader): the palette opens or closes. True when they

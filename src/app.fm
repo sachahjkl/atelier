@@ -122,15 +122,16 @@ the_app: ^App
 
 // app_run takes the registry: it is the App's from now on (`prefs` is left empty).
 app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> int {
-	app := memory.allocator_new(context.allocator, App)
-	defer memory.allocator_free_ptr(context.allocator, app)
+	app, _ := memory.new(App)
+	defer memory.free(app)
 	the_app = app
 	defer the_app = nil
-	app.batch = collections.array_alloc_make(context.allocator, int, 8)
-	app.asking = collections.array_alloc_make(context.allocator, int, 8)
+	app.batch = collections.array_make(int, 8, context.allocator)
+	app.asking = collections.array_make(int, 8, context.allocator)
 	app.demo, app.demo_case, app.after_update, app.copied, app.uninstall_row = opts.demo, opts.demo_case, opts.after_update, -1, -1
 	// (read once, before the window: no frame reads the clock)
-	app.started_ms = time.time_to_unix_nano(time.now()) / 1_000_000
+	sec, nsec := time.instant_to_unix_seconds(time.instant_now())
+	app.started_ms = sec * 1000 + i64(nsec / 1_000_000)
 	// (host.program_start said it in the log)
 	app.start = opts.start
 	if opts.start.last_crash != "" { crash_bar.init(&app.crash_bar, opts.start.last_crash) }
@@ -151,12 +152,12 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	// (a start-up read, before the window: the end of the file, then the manifest; no frame waits for it)
 	app.bundle, app.bundle_error = bundle_open(opts.bundle)
 	if app.bundle != nil {
-		app.programs = memory.allocator_make_slice(context.allocator, Program, len(app.bundle.programs) + 1)
+		app.programs, _ = memory.make_slice(Program, len(app.bundle.programs) + 1)
 		app.programs[0] = own_program()
 		copy(app.programs[1:], app.bundle.programs)
-		app.rows = memory.allocator_make_slice(context.allocator, Row, len(app.programs))
+		app.rows, _ = memory.make_slice(Row, len(app.programs))
 	} else if app.bundle_error == .Bad_Manifest {
-		log.error(fmt.printf_alloc(context.temp_allocator, "the list of programs in %s cannot be read", fmt.value(opts.bundle)))
+		log.errorf("the list of programs in {} cannot be read", opts.bundle)
 	}
 
 	platform.set_app_id(APP_NAME)
@@ -263,14 +264,14 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 
 @(private = "file")
 app_free :: proc(app: ^App) {
-	memory.allocator_free_slice(context.allocator, app.rows)
-	collections.array_alloc_destroy(&app.batch)
-	collections.array_alloc_destroy(&app.asking)
-	memory.allocator_free_string(context.allocator, app.suite_version)
+	memory.free(app.rows)
+	collections.destroy(&app.batch)
+	collections.destroy(&app.asking)
+	memory.free(app.suite_version)
 	newer_destroy(app.suite_newer)
-	memory.allocator_free_slice(context.allocator, app.programs)
+	memory.free(app.programs)
 	bundle_destroy(app.bundle)
-	memory.allocator_free_string(context.allocator, app.prefs_path)
+	memory.free(app.prefs_path)
 	crash_bar.destroy(&app.crash_bar)
 	prefs_page.themes_file_destroy(&app.themes_file)
 	palette_destroy(app)
@@ -299,7 +300,7 @@ themes_list: []ui.Theme_Def
 // The themes the window can show: atelier's, then the toolkit's (gui_toolkit docs/themes.md).
 themes :: proc() -> []ui.Theme_Def {
 	if len(themes_list) == 0 {
-		themes_list = memory.allocator_make_slice(os.heap_allocator(), ui.Theme_Def, len(ui.THEMES) + 1)
+		themes_list, _ = memory.make_slice(ui.Theme_Def, len(ui.THEMES) + 1, os.heap_allocator())
 		themes_list[0] = THEME_ATELIER
 		copy(themes_list[1:], ui.THEMES[:])
 	}
@@ -313,7 +314,7 @@ app_params :: proc(h: ^host.Host, bp: ^ui.Build_Params) {
 	app := (^App)(h.user)
 	// (applied only when it changes, or the system goes light or dark: a palette applied starts a cross-fade)
 	choice := prefs_page.appearance_choice(app.settings.look)
-	if ui.theme_show(&app.shared.theme, collections.array_alloc_slice(&app.themes_file.all), choice, &app.theme_shown, render.blend_space(&app.shared.r)) {
+	if ui.theme_show(&app.shared.theme, collections.to_slice(&app.themes_file.all), choice, &app.theme_shown, render.blend_space(&app.shared.r)) {
 		platform.set_dark_title(h.win, !app.theme_shown.light)
 		h.background = ui.theme_lookup(&app.shared.theme, {}, "background")
 	}
@@ -354,15 +355,15 @@ app_message :: proc(user: rawptr, message: []byte) {
 		}, nil, 0)
 		return
 	}
-	token := strings.clone_or_empty(context.allocator, string(message))
-	if !ui.post(&app.main.state, app_message_raise, rawptr(raw_data(token)), u64(len(token))) { memory.allocator_free_string(context.allocator, token) }
+	token, _ := strings.clone(string(message))
+	if !ui.post(&app.main.state, app_message_raise, rawptr(raw_data(token)), u64(len(token))) { memory.free(token) }
 }
 
 // The window comes to the front, with the second start's token (Wayland gives it the keyboard with it).
 @(private = "file")
 app_message_raise :: proc(data: rawptr, word: u64) {
 	token := string(([^]u8)(data)[:word])
-	defer memory.allocator_free_string(context.allocator, token)
+	defer memory.free(token)
 	app := the_app
 	if app == nil || app.closing { return }
 	platform.raise_window_token(app.main.win, token)
@@ -381,12 +382,12 @@ app_step :: proc(app: ^App, event: Step_Event) {
 	app.copied = -1
 	// "Accept and install": the rows ticked are chosen, then the look for the copies that run
 	if from == .Licences && next == .Checking {
-		collections.array_alloc_clear(&app.batch)
+		collections.clear(&app.batch)
 		for &r, i in app.rows {
 			r.result, r.close = .None, false
 			if !r.ticked { continue }
 			r.result = result_next(r.result, .Choose)
-			collections.array_alloc_append(&app.batch, i)
+			_ = collections.append(&app.batch, i)
 		}
 		// (the demo's look is made up: demo_step says what it shows)
 		if !app.demo { look_start(app) }
@@ -449,7 +450,7 @@ Pixels :: struct { rgba: []u8, w, h: int }
 
 @(private = "file")
 start_ask :: proc(app: ^App) {
-	j := memory.allocator_new(context.allocator, Start_Job)
+	j, _ := memory.new(Start_Job)
 	j.bundle, j.programs, j.demo = app.bundle, app.programs, app.demo
 	ui.task(&app.main.state, start_work, start_done, j, start_lost)
 }
@@ -457,8 +458,8 @@ start_ask :: proc(app: ^App) {
 @(private = "file")
 start_work :: proc(data: rawptr) {
 	j := (^Start_Job)(data)
-	j.logos = memory.allocator_make_slice(context.allocator, Pixels, len(j.programs))
-	j.licences = memory.allocator_make_slice(context.allocator, []string, len(j.programs))
+	j.logos, _ = memory.make_slice(Pixels, len(j.programs))
+	j.licences, _ = memory.make_slice([]string, len(j.programs))
 	for p, i in j.programs {
 		// (atelier's own: its logo is the window's, its licences are in the program)
 		if p.own {
@@ -469,14 +470,18 @@ start_work :: proc(data: rawptr) {
 			if file, err := bundle_read(j.bundle, p.logo); !err {
 				rgba, w, h, ok := png.decode(file)
 				if ok { j.logos[i] = {rgba, w, h} }
-				memory.allocator_free_slice(context.allocator, file)
+				memory.free(file)
 			}
 		}
-		texts := memory.allocator_make_slice(context.allocator, string, len(p.licences))
+		texts, _ := memory.make_slice(string, len(p.licences))
 		for l, k in p.licences {
 			file, failed := bundle_read(j.bundle, l.file)
 			// (a licence that cannot be read is said in its place: the person is never shown an empty licence as read)
-			texts[k] = failed ? strings.clone_or_empty(context.allocator, i18n.tr("This licence cannot be read from the bundle.")) : string(file)
+			if failed {
+				texts[k], _ = strings.clone(i18n.tr("This licence cannot be read from the bundle."))
+			} else {
+				texts[k] = string(file)
+			}
 		}
 		j.licences[i] = texts
 	}
@@ -509,14 +514,14 @@ start_done :: proc(data: rawptr, _: u64) {
 @(private = "file")
 start_lost :: proc(data: rawptr) {
 	j := (^Start_Job)(data)
-	for px in j.logos { memory.allocator_free_slice(context.allocator, px.rgba) }
-	memory.allocator_free_slice(context.allocator, j.logos)
+	for px in j.logos { memory.free(px.rgba) }
+	memory.free(j.logos)
 	for t in j.licences {
-		for s in t { memory.allocator_free_string(context.allocator, s) }
-		memory.allocator_free_slice(context.allocator, t)
+		for s in t { memory.free(s) }
+		memory.free(t)
 	}
-	memory.allocator_free_slice(context.allocator, j.licences)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j.licences)
+	memory.free(j)
 }
 
 ////////////////////////////////
@@ -533,7 +538,7 @@ Status_Job :: struct {
 
 status_ask :: proc(app: ^App, index: int) {
 	if index >= len(app.rows) { return }
-	j := memory.allocator_new(context.allocator, Status_Job)
+	j, _ := memory.new(Status_Job)
 	j.bundle, j.program, j.index = app.bundle, app.programs[index], index
 	ui.task(&app.main.state, status_work, status_done, j, status_lost)
 }
@@ -544,13 +549,14 @@ status_work :: proc(data: rawptr) {
 	p := j.program
 	if p.own {
 		j.status = own_status()
-		memory.allocator_free_all(context.temp_allocator)   // (trame:setup's facts)
+		memory.free_all(context.temp_allocator)   // (trame:setup's facts)
 		return
 	}
 	why: string
 	j.scratch, why = take_out(j.bundle, p)
 	if why != "" {
-		j.status = {state = .Unknown, reason = strings.clone_or_empty(context.allocator, why)}
+		reason, _ := strings.clone(why)
+		j.status = {state = .Unknown, reason = reason}
 		return
 	}
 	j.status = status_read(j.scratch, p.version)
@@ -559,17 +565,17 @@ status_work :: proc(data: rawptr) {
 @(private = "file")
 status_done :: proc(data: rawptr, _: u64) {
 	j := (^Status_Job)(data)
-	defer memory.allocator_free_ptr(context.allocator, j)
+	defer memory.free(j)
 	app := the_app
 	if app == nil || app.closing {
 		status_destroy(&j.status)
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		return
 	}
 	r := &app.rows[j.index]
 	// (programs.ticked off: every box starts empty, the person ticks what they want)
 	row_status(r, j.status, tick = app.step <= .Programs, ticked = app.settings.ticked)
-	memory.allocator_free_string(context.allocator, r.scratch)
+	memory.free(r.scratch)
 	r.scratch = j.scratch
 }
 
@@ -577,8 +583,8 @@ status_done :: proc(data: rawptr, _: u64) {
 status_lost :: proc(data: rawptr) {
 	j := (^Status_Job)(data)
 	status_destroy(&j.status)
-	memory.allocator_free_string(context.allocator, j.scratch)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j.scratch)
+	memory.free(j)
 }
 
 ////////////////////////////////
@@ -607,13 +613,14 @@ Look_Row :: struct {
 @(private = "file")
 look_start :: proc(app: ^App) {
 	app.look = look_next(app.look, .Start)
-	collections.array_alloc_clear(&app.asking)
-	j := memory.allocator_new(context.allocator, Look_Job)
+	collections.clear(&app.asking)
+	j, _ := memory.new(Look_Job)
 	j.bundle = app.bundle
-	batch := collections.array_alloc_slice(&app.batch)
-	j.rows = memory.allocator_make_slice(context.allocator, Look_Row, len(batch))
+	batch := collections.to_slice(&app.batch)
+	j.rows, _ = memory.make_slice(Look_Row, len(batch))
 	for i, k in batch {
-		j.rows[k] = {index = i, program = app.programs[i], scratch = strings.clone_or_empty(context.allocator, app.rows[i].scratch)}
+		scratch_c, _ := strings.clone(app.rows[i].scratch)
+		j.rows[k] = {index = i, program = app.programs[i], scratch = scratch_c}
 	}
 	ui.task(&app.main.state, look_work, look_done, j, look_lost)
 }
@@ -631,7 +638,7 @@ look_work :: proc(data: rawptr) {
 			if why != "" { continue }
 		}
 		r.status, r.read = open_read(r.scratch, r.program.version), true
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 	}
 }
 
@@ -648,7 +655,7 @@ look_done :: proc(data: rawptr, _: u64) {
 		if !lr.read || lr.status.state == .Unknown { continue }
 		row_status(r, lr.status, tick = false)
 		lr.status = {}
-		if r.status.running { collections.array_alloc_append(&app.asking, lr.index) }
+		if r.status.running { _ = collections.append(&app.asking, lr.index) }
 	}
 	if app.asking.count == 0 {
 		app.look = look_next(app.look, .None_Run)
@@ -663,11 +670,11 @@ look_done :: proc(data: rawptr, _: u64) {
 look_lost :: proc(data: rawptr) {
 	j := (^Look_Job)(data)
 	for &r in j.rows {
-		memory.allocator_free_string(context.allocator, r.scratch)
+		memory.free(r.scratch)
 		status_destroy(&r.status)
 	}
-	memory.allocator_free_slice(context.allocator, j.rows)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j.rows)
+	memory.free(j)
 }
 
 // The question's id among the window's views.
@@ -677,16 +684,16 @@ ASK_VIEW :: "close_running"
 ask_build :: proc(app: ^App) {
 	#partial switch app.look {
 	case .To_Ask:
-		names := collections.array_alloc_make(context.temp_allocator, string, app.asking.count)
-		for i in collections.array_alloc_slice(&app.asking) { collections.array_alloc_append(&names, app.programs[i].name) }
+		names := collections.array_make(string, app.asking.count, context.temp_allocator)
+		for i in collections.to_slice(&app.asking) { _ = collections.append(&names, app.programs[i].name) }
 		n := names.count
-		list, _ := strings.join(context.temp_allocator, collections.array_alloc_slice(&names), ", ")
+		list, _ := strings.join(collections.to_slice(&names), ", ", context.temp_allocator)
 		ui.confirm_open(ASK_VIEW, {
-			title = fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "This program is open: %s.", "These programs are open: %s."), fmt.value(list)),
+			title = fmt.temp(i18n.tr(n, "This program is open: {}.", "These programs are open: {}."), list),
 			note = i18n.tr(n, "Atelier closes it before it installs it. It keeps your data.", "Atelier closes them before it installs them. They keep your data."),
 			act = i18n.tr(n, "Close it and install", "Close them and install"),
 			act_intent = ui.Intent.Success,
-			labels = {cancel = i18n.tr("Back"), enter = i18n.tr("%s (Enter)")},
+			labels = {cancel = i18n.tr("Back"), enter = i18n.tr("{} (Enter)")},
 		})
 		app.look = look_next(app.look, .Shown)
 	case .Asking:
@@ -703,13 +710,13 @@ ask_build :: proc(app: ^App) {
 ask_answer :: proc(app: ^App, close: bool) {
 	app.look = look_next(app.look, .Answer)
 	if close {
-		for i in collections.array_alloc_slice(&app.asking) { app.rows[i].close = true }
+		for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
 		install_go(app)
 		return
 	}
-	for i in collections.array_alloc_slice(&app.batch) { app.rows[i].result = result_next(app.rows[i].result, .Give_Up) }
-	collections.array_alloc_clear(&app.batch)
-	collections.array_alloc_clear(&app.asking)
+	for i in collections.to_slice(&app.batch) { app.rows[i].result = result_next(app.rows[i].result, .Give_Up) }
+	collections.clear(&app.batch)
+	collections.clear(&app.asking)
 	// (the first install goes back to the licences; a retry leaves its rows failed)
 	if app.step == .Checking { app_step(app, .Back) } else { install_finished(app) }
 }
@@ -746,24 +753,26 @@ install_go :: proc(app: ^App) {
 		return
 	}
 	if app.step == .Checking { app_step(app, .Next) }
-	for i in collections.array_alloc_slice(&app.batch) {
+	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
 		if r.result != .Waiting && r.result != .Retrying { continue }
 		p := app.programs[i]
 		r.result = result_next(r.result, .Start)
 		// (atelier's own has nothing to take out nor to close: install_steps skips them)
 		r.phase = p.own ? .Install : r.close ? .Close : .Unpack
-		memory.allocator_free_string(context.allocator, r.output)
+		memory.free(r.output)
 		r.output, r.exit_code, r.details = "", nil, false
-		j := memory.allocator_new(context.allocator, Install_Job)
-		j.bundle, j.program, j.index, j.scratch, j.phase = app.bundle, p, i, strings.clone_or_empty(context.allocator, r.scratch), r.phase
-		j.close, j.exe, j.quits = r.close, strings.clone_or_empty(context.allocator, r.status.program), r.status.quits
+		j, _ := memory.new(Install_Job)
+		scratch_c, _ := strings.clone(r.scratch)
+		exe_c, _ := strings.clone(r.status.program)
+		j.bundle, j.program, j.index, j.scratch, j.phase = app.bundle, p, i, scratch_c, r.phase
+		j.close, j.exe, j.quits = r.close, exe_c, r.status.quits
 		// (one install fails, the first that runs a job: atelier's own goes another way)
 		if app.fail_next && !p.own { j.fail, app.fail_next = true, false }
 		ui.task(&app.main.state, install_work, install_done, j, install_lost)
 	}
-	collections.array_alloc_clear(&app.batch)
-	collections.array_alloc_clear(&app.asking)
+	collections.clear(&app.batch)
+	collections.clear(&app.asking)
 	install_finished(app)
 }
 
@@ -778,14 +787,14 @@ install_finished :: proc(app: ^App) {
 // nothing while one is under way.
 retry :: proc(app: ^App, rows: []int) {
 	if app.look != .Idle { return }
-	collections.array_alloc_clear(&app.batch)
+	collections.clear(&app.batch)
 	for i in rows {
 		r := &app.rows[i]
 		if r.result != .Failed { continue }
 		r.result, r.close, r.phase = result_next(r.result, .Retry), false, {}
-		memory.allocator_free_string(context.allocator, r.output)
+		memory.free(r.output)
 		r.output, r.exit_code, r.details = "", nil, false
-		collections.array_alloc_append(&app.batch, i)
+		_ = collections.append(&app.batch, i)
 	}
 	if app.batch.count == 0 { return }
 	// (a row retried while others still install: the stage stays as it is, Running or Retrying)
@@ -797,9 +806,9 @@ retry :: proc(app: ^App, rows: []int) {
 
 // Every failed row started again.
 retry_failed :: proc(app: ^App) {
-	failed := collections.array_alloc_make(context.temp_allocator, int, len(app.rows))
-	for r, i in app.rows { if r.result == .Failed { collections.array_alloc_append(&failed, i) } }
-	retry(app, collections.array_alloc_slice(&failed))
+	failed := collections.array_make(int, len(app.rows), context.temp_allocator)
+	for r, i in app.rows { if r.result == .Failed { _ = collections.append(&failed, i) } }
+	retry(app, collections.to_slice(&failed))
 }
 
 // Whether a retry can start now: a row failed, and no look is under way.
@@ -831,23 +840,23 @@ install_work :: proc(data: rawptr) {
 	}
 	// (a failed install keeps its file: a retry checks it again and uses it)
 	defer if j.ok { scratch_remove(p) }
-	if j.fail { j.output = strings.clone_or_empty(context.allocator, "a failure that the debug panel asked for"); return }
+	if j.fail { j.output, _ = strings.clone("a failure that the debug panel asked for"); return }
 	// Close: the copy that runs ends, and the installed file is free
 	if j.close {
 		// (no file taken out: its --quit has nowhere to write its output, and the process is ended instead)
 		why := close_program(j.exe, j.quits && j.scratch != "", j.scratch)
-		memory.allocator_free_all(context.temp_allocator)
-		if why != "" { j.output = strings.clone_or_empty(context.allocator, why); return }
+		memory.free_all(context.temp_allocator)
+		if why != "" { j.output, _ = strings.clone(why); return }
 		phase_post(j, .Unpack)
 	}
 	// Unpack: the file taken out now, or the one taken out before checked again (taken out again when it changed)
 	why: string
 	if j.scratch != "" && check_scratch(j.scratch, p) != "" {
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		j.scratch = ""
 	}
 	if j.scratch == "" { j.scratch, why = take_out(j.bundle, p) }
-	if why != "" { j.output = strings.clone_or_empty(context.allocator, why); return }
+	if why != "" { j.output, _ = strings.clone(why); return }
 	phase_post(j, .Install)
 	j.ok, j.output, j.exit_code = install_one(j.scratch)
 	if !j.ok { return }
@@ -856,8 +865,8 @@ install_work :: proc(data: rawptr) {
 	j.status = status_read(j.scratch, p.version)
 	if j.status.state != .Current {
 		j.ok = false
-		memory.allocator_free_string(context.allocator, j.output)
-		j.output = fmt.printf_alloc(context.allocator, i18n.tr("After its install, the program says: %s"), fmt.value(state_words(j.status)))
+		memory.free(j.output)
+		j.output = fmt.to_string(i18n.tr("After its install, the program says: {}"), state_words(j.status), allocator = context.allocator)
 	}
 }
 
@@ -865,7 +874,7 @@ install_work :: proc(data: rawptr) {
 // this version). Its phase starts at Install: Unpack has nothing to do.
 @(private = "file")
 own_install_work :: proc(j: ^Install_Job) {
-	defer memory.allocator_free_all(context.temp_allocator)   // (trame:setup's strings)
+	defer memory.free_all(context.temp_allocator)   // (trame:setup's strings)
 	j.phase = .Install
 	j.ok, j.output = own_install()
 	if !j.ok { return }
@@ -873,15 +882,15 @@ own_install_work :: proc(j: ^Install_Job) {
 	j.status = own_status()
 	if j.status.state != .Current || j.status.installed != APP_VERSION {
 		j.ok = false
-		memory.allocator_free_string(context.allocator, j.output)
-		j.output = fmt.printf_alloc(context.allocator, i18n.tr("After its install, the program says: %s"), fmt.value(state_words(j.status)))
+		memory.free(j.output)
+		j.output = fmt.to_string(i18n.tr("After its install, the program says: {}"), state_words(j.status), allocator = context.allocator)
 	}
 }
 
 @(private = "file")
 install_done :: proc(data: rawptr, _: u64) {
 	j := (^Install_Job)(data)
-	defer memory.allocator_free_ptr(context.allocator, j)
+	defer memory.free(j)
 	app := the_app
 	if app == nil || app.closing {
 		install_free(j)
@@ -893,9 +902,9 @@ install_done :: proc(data: rawptr, _: u64) {
 	if !j.ok {
 		code := "-"
 		if c, ran := j.exit_code.?; ran { code = exit_code_words(c) }
-		log.error(fmt.printf_alloc(context.temp_allocator, "%s %s: the %s phase failed (exit code %s):\n%s", fmt.value(j.program.slug), fmt.value(j.program.version), fmt.value(phase_words(j.phase, j.program.own)), fmt.value(code), fmt.value(j.output != "" ? j.output : "(no output)")))
+		log.errorf("{} {}: the {} phase failed (exit code {}):\n{}", j.program.slug, j.program.version, phase_words(j.phase, j.program.own), code, j.output != "" ? j.output : "(no output)")
 	}
-	memory.allocator_free_string(context.allocator, r.output)
+	memory.free(r.output)
 	r.output, j.output = j.output, ""
 	if j.ok {
 		status_destroy(&r.status)
@@ -903,7 +912,7 @@ install_done :: proc(data: rawptr, _: u64) {
 		row_scratch_set(r, "")
 	} else {
 		// (kept for a retry: install_work checks it again)
-		memory.allocator_free_string(context.allocator, r.scratch)
+		memory.free(r.scratch)
 		r.scratch, j.scratch = j.scratch, ""
 	}
 	install_free(j)
@@ -912,9 +921,9 @@ install_done :: proc(data: rawptr, _: u64) {
 
 @(private = "file")
 install_free :: proc(j: ^Install_Job) {
-	memory.allocator_free_string(context.allocator, j.scratch)
-	memory.allocator_free_string(context.allocator, j.exe)
-	memory.allocator_free_string(context.allocator, j.output)
+	memory.free(j.scratch)
+	memory.free(j.exe)
+	memory.free(j.output)
 	status_destroy(&j.status)
 }
 
@@ -922,7 +931,7 @@ install_free :: proc(j: ^Install_Job) {
 install_lost :: proc(data: rawptr) {
 	j := (^Install_Job)(data)
 	install_free(j)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j)
 }
 
 ////////////////////////////////
@@ -943,11 +952,11 @@ uninstall_ask :: proc(app: ^App, index: int) {
 		return
 	}
 	app.uninstall_ask = uninstall_ask_next(app.uninstall_ask, .Start)
-	j := memory.allocator_new(context.allocator, Uninstall_Check_Job)
+	j, _ := memory.new(Uninstall_Check_Job)
 	j.bundle = app.bundle
 	j.program = app.programs[index]
 	j.index = index
-	j.scratch = strings.clone_or_empty(context.allocator, r.scratch)
+	j.scratch, _ = strings.clone(r.scratch)
 	ui.task(&app.main.state, uninstall_check_work, uninstall_check_done, j, uninstall_check_lost)
 }
 
@@ -976,21 +985,21 @@ uninstall_check_work :: proc(data: rawptr) {
 @(private = "file")
 uninstall_check_done :: proc(data: rawptr, _: u64) {
 	j := (^Uninstall_Check_Job)(data)
-	defer memory.allocator_free_ptr(context.allocator, j)
+	defer memory.free(j)
 	app := the_app
 	if app == nil || app.closing {
 		status_destroy(&j.status)
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		return
 	}
 	if j.index >= len(app.rows) || app.step != .Programs || app.uninstall_ask != .Checking || app.uninstall_row != j.index {
 		status_destroy(&j.status)
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		if app.uninstall_ask == .Checking { app.uninstall_ask, app.uninstall_row = .Idle, -1 }
 		return
 	}
 	r := &app.rows[j.index]
-	memory.allocator_free_string(context.allocator, r.scratch)
+	memory.free(r.scratch)
 	r.scratch, j.scratch = j.scratch, ""
 	if j.read {
 		row_status(r, j.status, tick = false)
@@ -1009,8 +1018,8 @@ uninstall_check_done :: proc(data: rawptr, _: u64) {
 uninstall_check_lost :: proc(data: rawptr) {
 	j := (^Uninstall_Check_Job)(data)
 	status_destroy(&j.status)
-	memory.allocator_free_string(context.allocator, j.scratch)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j.scratch)
+	memory.free(j)
 }
 
 // Opens the uninstall confirmation once ready, and acts on its answer.
@@ -1022,18 +1031,18 @@ uninstall_build :: proc(app: ^App) {
 			return
 		}
 		p := app.programs[app.uninstall_row]
-		note := p.own ? i18n.tr("Atelier removes itself from your computer. Your settings and data stay.") : fmt.printf_alloc(context.temp_allocator, i18n.tr("Atelier removes %s from your computer. Your settings and data stay."), fmt.value(p.name))
+		note := p.own ? i18n.tr("Atelier removes itself from your computer. Your settings and data stay.") : fmt.temp(i18n.tr("Atelier removes {} from your computer. Your settings and data stay."), p.name)
 		act := i18n.tr("Uninstall")
 		if app.uninstall_running {
-			note = fmt.printf_alloc(context.temp_allocator, i18n.tr("%s is open. Atelier closes it and removes it from your computer. Your settings and data stay."), fmt.value(p.name))
+			note = fmt.temp(i18n.tr("{} is open. Atelier closes it and removes it from your computer. Your settings and data stay."), p.name)
 			act = i18n.tr("Close and uninstall")
 		}
 		ui.confirm_open(UNINSTALL_VIEW, {
-			title = fmt.printf_alloc(context.temp_allocator, i18n.tr("Uninstall %s?"), fmt.value(p.name)),
+			title = fmt.temp(i18n.tr("Uninstall {}?"), p.name),
 			note = note,
 			act = act,
 			act_intent = ui.Intent.Danger,
-			labels = {cancel = i18n.tr("Cancel"), enter = i18n.tr("%s (Enter)")},
+			labels = {cancel = i18n.tr("Cancel"), enter = i18n.tr("{} (Enter)")},
 		})
 		app.uninstall_ask = uninstall_ask_next(app.uninstall_ask, .Shown)
 	case .Asking:
@@ -1076,15 +1085,16 @@ uninstall_go :: proc(app: ^App, index: int, close: bool) {
 	if app.demo {
 		row_status(r, {state = .Absent}, tick = false)
 		r.ticked = false
-		ui.announce(&app.announcer, .Good, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s uninstalled."), fmt.value(p.name)))
+		ui.announce(&app.announcer, .Good, fmt.temp(i18n.tr("{} uninstalled."), p.name))
 		return
 	}
 	r.uninstalling = true
 	r.ticked = false
-	j := memory.allocator_new(context.allocator, Uninstall_Job)
+	j, _ := memory.new(Uninstall_Job)
 	j.bundle, j.program, j.index = app.bundle, p, index
-	j.scratch = strings.clone_or_empty(context.allocator, r.scratch)
-	j.close, j.exe, j.quits = close, strings.clone_or_empty(context.allocator, r.status.program), r.status.quits
+	j.scratch, _ = strings.clone(r.scratch)
+	exe_c, _ := strings.clone(r.status.program)
+	j.close, j.exe, j.quits = close, exe_c, r.status.quits
 	ui.task(&app.main.state, uninstall_work, uninstall_done, j, uninstall_lost)
 }
 
@@ -1093,7 +1103,7 @@ uninstall_work :: proc(data: rawptr) {
 	j := (^Uninstall_Job)(data)
 	p := j.program
 	if p.own {
-		defer memory.allocator_free_all(context.temp_allocator)
+		defer memory.free_all(context.temp_allocator)
 		j.ok, j.output = own_uninstall()
 		if j.ok {
 			j.status = own_status()
@@ -1103,16 +1113,16 @@ uninstall_work :: proc(data: rawptr) {
 	}
 	if j.close {
 		why := close_program(j.exe, j.quits && j.scratch != "", j.scratch)
-		memory.allocator_free_all(context.temp_allocator)
-		if why != "" { j.output = strings.clone_or_empty(context.allocator, why); return }
+		memory.free_all(context.temp_allocator)
+		if why != "" { j.output, _ = strings.clone(why); return }
 	}
 	why: string
 	if j.scratch != "" && check_scratch(j.scratch, p) != "" {
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		j.scratch = ""
 	}
 	if j.scratch == "" { j.scratch, why = take_out(j.bundle, p) }
-	if why != "" { j.output = strings.clone_or_empty(context.allocator, why); return }
+	if why != "" { j.output, _ = strings.clone(why); return }
 	j.ok, j.output, j.exit_code = uninstall_one(j.scratch)
 	if !j.ok { return }
 	j.status = status_read(j.scratch, p.version)
@@ -1123,20 +1133,20 @@ uninstall_work :: proc(data: rawptr) {
 uninstall_done :: proc(data: rawptr, _: u64) {
 	j := (^Uninstall_Job)(data)
 	defer {
-		memory.allocator_free_string(context.allocator, j.exe)
-		memory.allocator_free_string(context.allocator, j.output)
-		memory.allocator_free_ptr(context.allocator, j)
+		memory.free(j.exe)
+		memory.free(j.output)
+		memory.free(j)
 	}
 	app := the_app
 	if app == nil || app.closing {
-		memory.allocator_free_string(context.allocator, j.scratch)
+		memory.free(j.scratch)
 		status_destroy(&j.status)
 		return
 	}
 	r := &app.rows[j.index]
 	p := app.programs[j.index]
 	r.uninstalling = false
-	memory.allocator_free_string(context.allocator, r.scratch)
+	memory.free(r.scratch)
 	r.scratch, j.scratch = j.scratch, ""
 	if j.ok {
 		if j.has_status {
@@ -1146,25 +1156,25 @@ uninstall_done :: proc(data: rawptr, _: u64) {
 			row_status(r, {state = .Absent}, tick = false)
 		}
 		r.ticked = false
-		ui.announce(&app.announcer, .Good, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s uninstalled."), fmt.value(p.name)))
+		ui.announce(&app.announcer, .Good, fmt.temp(i18n.tr("{} uninstalled."), p.name))
 	} else {
 		status_destroy(&j.status)
 		reason := uninstall_failure_reason(j.output, j.exit_code)
 		code := "-"
 		if c, ran := j.exit_code.?; ran { code = exit_code_words(c) }
-		log.error(fmt.printf_alloc(context.temp_allocator, "%s: uninstall failed (exit %s):\n%s", fmt.value(p.slug), fmt.value(code), fmt.value(j.output)))
-		ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s could not be uninstalled: %s"), fmt.value(p.name), fmt.value(reason)))
+		log.errorf("{}: uninstall failed (exit {}):\n{}", p.slug, code, j.output)
+		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} could not be uninstalled: {}"), p.name, reason))
 	}
 }
 
 @(private = "file")
 uninstall_lost :: proc(data: rawptr) {
 	j := (^Uninstall_Job)(data)
-	memory.allocator_free_string(context.allocator, j.scratch)
-	memory.allocator_free_string(context.allocator, j.exe)
-	memory.allocator_free_string(context.allocator, j.output)
+	memory.free(j.scratch)
+	memory.free(j.exe)
+	memory.free(j.output)
 	status_destroy(&j.status)
-	memory.allocator_free_ptr(context.allocator, j)
+	memory.free(j)
 }
 
 ////////////////////////////////
@@ -1174,13 +1184,13 @@ uninstall_lost :: proc(data: rawptr) {
 open_program :: proc(app: ^App, path: string) {
 	if app.demo || path == "" { return }
 	Open :: struct { path: string }
-	o := memory.allocator_new(os.heap_allocator(), Open)
-	o.path = strings.clone_or_empty(os.heap_allocator(), path)
+	o, _ := memory.new(Open, os.heap_allocator())
+	o.path, _ = strings.clone(path, os.heap_allocator())
 	ui.task(&app.main.state, proc(d: rawptr) {
 		o := (^Open)(d)
-		if !setup.launch(o.path) { log.error(fmt.printf_alloc(context.temp_allocator, "%s does not start", fmt.value(o.path))) }
-		memory.allocator_free_string(os.heap_allocator(), o.path)
-		memory.allocator_free_ptr(os.heap_allocator(), o)
+		if !setup.launch(o.path) { log.errorf("{} does not start", o.path) }
+		memory.free(o.path, os.heap_allocator())
+		memory.free(o, os.heap_allocator())
 	}, nil, o)
 }
 

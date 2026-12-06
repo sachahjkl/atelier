@@ -58,7 +58,7 @@ setup_options :: proc() -> setup.Setup_Options {
 		prepare = proc(o: ^desktop.Integration_Options, choices: []bool, user: rawptr) {
 			if len(choices) == len(SETUP_CHOICES) { o.add_to_path = choices[0] }
 			// (a test's places come from the environment: its install never reaches the person's desktop)
-			desktop.roots_from_env(o, proc(name: string) -> string { return os.get_env(context.temp_allocator, name) })
+			desktop.roots_from_env(o, proc(name: string) -> string { return os.get_env(name, context.temp_allocator) })
 		},
 	}
 }

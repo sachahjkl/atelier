@@ -1,6 +1,5 @@
 #module atelier
 
-fmt :: #import "std:format"
 #import "std:memory"
 #import "std:testing"
 setup :: #import "trame:setup"
@@ -24,7 +23,7 @@ each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 	for c in cases {
 		s := own_status_of(c.facts)
 		defer status_destroy(&s)
-		testing.expectf(t, s.state == c.state && s.by_nix == c.by_nix, "%d: %d (nix %t), not %d", fmt.value(int(c.facts.state)), fmt.value(int(s.state)), fmt.value(s.by_nix), fmt.value(int(c.state)))
+		testing.expectf(t, s.state == c.state && s.by_nix == c.by_nix, "{}: {} (nix {}), not {}", int(c.facts.state), int(s.state), s.by_nix, int(c.state))
 	}
 	s := own_status_of({state = .This_Copy, exe_there = true, exe = "/home/me/.local/share/atelier/atelier"})
 	defer status_destroy(&s)
@@ -35,7 +34,8 @@ each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 @(test)
 atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
 	b := Bundle{}
-	app := App{bundle = &b, rows = memory.allocator_make_slice(context.temp_allocator, Row, 1), known = true}
+	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
+	app := App{bundle = &b, rows = rows, known = true}
 	app.rows[0].status = {state = .Current, by_nix = true}
 	testing.expect(t, !row_choosable(&app, app.rows[0]), "a Nix package is not choosable")
 	app.rows[0].status.by_nix = false
@@ -47,12 +47,12 @@ atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
 the_own_stepper_skips_unpack :: proc(t: ^testing.T) {
 	for result in ([]Result{.Installing, .Installed}) {
 		steps := install_steps(Row{result = result, phase = .Install}, own = true)
-		testing.expectf(t, steps[int(Install_Phase.Unpack)].state == .Skipped, "%d: Unpack %d", fmt.value(int(result)), fmt.value(int(steps[1].state)))
-		testing.expectf(t, steps[int(Install_Phase.Close)].state == .Skipped, "%d: Close %d", fmt.value(int(result)), fmt.value(int(steps[0].state)))
+		testing.expectf(t, steps[int(Install_Phase.Unpack)].state == .Skipped, "{}: Unpack {}", int(result), int(steps[1].state))
+		testing.expectf(t, steps[int(Install_Phase.Close)].state == .Skipped, "{}: Close {}", int(result), int(steps[0].state))
 		testing.expect_value(t, steps[int(Install_Phase.Install)].label, "Copy")
 	}
 	carried := install_steps(Row{result = .Installing, phase = .Install})
-	testing.expectf(t, carried[int(Install_Phase.Unpack)].state == .Done, "a carried program's Unpack is done: %d", fmt.value(int(carried[1].state)))
+	testing.expectf(t, carried[int(Install_Phase.Unpack)].state == .Done, "a carried program's Unpack is done: {}", int(carried[1].state))
 }
 
 // Close is a phase only for a program whose copy ran and was closed: skipped otherwise, pending until the install starts.
@@ -60,21 +60,21 @@ the_own_stepper_skips_unpack :: proc(t: ^testing.T) {
 the_stepper_closes_only_what_ran :: proc(t: ^testing.T) {
 	CLOSE :: int(Install_Phase.Close)
 	ran := install_steps(Row{result = .Installing, phase = .Unpack, close = true})
-	testing.expectf(t, ran[CLOSE].state == .Done, "closed: %d", fmt.value(int(ran[CLOSE].state)))
+	testing.expectf(t, ran[CLOSE].state == .Done, "closed: {}", int(ran[CLOSE].state))
 	closing := install_steps(Row{result = .Installing, phase = .Close, close = true})
-	testing.expectf(t, closing[CLOSE].state == .Active, "closing: %d", fmt.value(int(closing[CLOSE].state)))
+	testing.expectf(t, closing[CLOSE].state == .Active, "closing: {}", int(closing[CLOSE].state))
 	failed := install_steps(Row{result = .Failed, phase = .Close, close = true})
-	testing.expectf(t, failed[CLOSE].state == .Failed, "it did not end: %d", fmt.value(int(failed[CLOSE].state)))
+	testing.expectf(t, failed[CLOSE].state == .Failed, "it did not end: {}", int(failed[CLOSE].state))
 	idle := install_steps(Row{result = .Installed})
-	testing.expectf(t, idle[CLOSE].state == .Skipped, "nothing ran: %d", fmt.value(int(idle[CLOSE].state)))
+	testing.expectf(t, idle[CLOSE].state == .Skipped, "nothing ran: {}", int(idle[CLOSE].state))
 	waiting := install_steps(Row{result = .Retrying})
-	testing.expectf(t, waiting[CLOSE].state == .Pending, "not known yet: %d", fmt.value(int(waiting[CLOSE].state)))
+	testing.expectf(t, waiting[CLOSE].state == .Pending, "not known yet: {}", int(waiting[CLOSE].state))
 }
 
 // A bundle cannot name a program atelier: the slug is atelier's own row, on the command line too.
 @(test)
 a_bundle_cannot_carry_atelier :: proc(t: ^testing.T) {
-	b := memory.allocator_new(context.allocator, Bundle)
+	b, _ := memory.new(Bundle)
 	defer bundle_destroy(b)
 	manifest := `{"schema": 1, "platform": "linux-x64", "made": "2026-11-15T18:42:07Z", "programs": [{"slug": "atelier", "name": "atelier",
 		"version": "0.1.0", "file": "atelier/atelier", "size": 1, "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}]}`

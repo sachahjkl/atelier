@@ -26,7 +26,7 @@ open_whats_new :: proc(app: ^App) {
 // Bundle summary appended to About's "Copy diagnostics".
 about_diagnostics :: proc(app: ^App, allocator: Allocator = context.temp_allocator) -> string {
 	if app.bundle == nil { return "Bundle: none" }
-	return fmt.printf_alloc(allocator, "Bundle: %s, %d programs, made %s", fmt.value(app.bundle.platform), fmt.value(len(app.bundle.programs)), fmt.value(app.bundle.made))
+	return fmt.to_string("Bundle: {}, {} programs, made {}", app.bundle.platform, len(app.bundle.programs), app.bundle.made, allocator = allocator)
 }
 
 about_build :: proc(app: ^App) {
@@ -94,7 +94,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		pages = SETTINGS_PAGES[:], icon_font = ui.lucide_icons(), search_icon = lucide.SEARCH, reset_icon = lucide.ROTATE_CCW,
 		file = app.prefs_path,
 		version = APP_TITLE + " " + APP_VERSION,
-		themes = collections.array_alloc_slice(&app.themes_file.all), themes_light = app.theme_shown.light, themes_file = &app.themes_file,
+		themes = collections.to_slice(&app.themes_file.all), themes_light = app.theme_shown.light, themes_file = &app.themes_file,
 		install = &app.install, diagnostics = prefs_page.diagnostics_of(&app.main),
 		changelog = &app.changelog,
 	}

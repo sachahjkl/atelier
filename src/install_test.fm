@@ -1,14 +1,13 @@
 #module atelier
 
-fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 
 // What trame:setup's --status prints (command.fm's status_text), with the installed copy's version and place.
 @(private = "file")
 status_text :: proc(state_words, program, version: string) -> string {
-	s, _ := strings.concatenate(context.temp_allocator, []string{"Papier: ", state_words, "\n  program: ", program, "\n  version: ", version,
-		"\n  this copy: 0.23.2 /home/me/.cache/atelier/papier-0.23.2/papier\n  menu entry: yes\n  start with the session: yes\n  on the PATH: yes\n  running: false\n"})
+	s, _ := strings.concatenate([]string{"Papier: ", state_words, "\n  program: ", program, "\n  version: ", version,
+		"\n  this copy: 0.23.2 /home/me/.cache/atelier/papier-0.23.2/papier\n  menu entry: yes\n  start with the session: yes\n  on the PATH: yes\n  running: false\n"}, context.temp_allocator)
 	return s
 }
 
@@ -30,7 +29,7 @@ each_exit_code_of_status_is_a_state :: proc(t: ^testing.T) {
 	for c in cases {
 		s := status_parse(c.code, c.text, c.carried)
 		defer status_destroy(&s)
-		testing.expectf(t, s.state == c.state, "exit %d, version %q: %d, not %d", fmt.value(c.code), fmt.value(c.installed), fmt.value(int(s.state)), fmt.value(int(c.state)))
+		testing.expectf(t, s.state == c.state, "exit {}, version {:q}: {}, not {}", c.code, c.installed, int(s.state), int(c.state))
 		testing.expect_value(t, s.installed, c.installed)
 	}
 }
@@ -85,9 +84,9 @@ each_state_ticks_and_offers_its_box_as_the_table_says :: proc(t: ^testing.T) {
 	choosable := [State]bool{.Reading = false, .Absent = true, .Older = true, .Current = true, .Newer = false, .Repair = true, .Unknown = false}
 	uninstallable := [State]bool{.Reading = false, .Absent = false, .Older = true, .Current = true, .Newer = true, .Repair = true, .Unknown = false}
 	for s in State {
-		testing.expectf(t, state_ticked(s) == ticked[s], "%d ticked", fmt.value(int(s)))
-		testing.expectf(t, state_choosable(s) == choosable[s], "%d choosable", fmt.value(int(s)))
-		testing.expectf(t, state_uninstallable(s) == uninstallable[s], "%d uninstallable", fmt.value(int(s)))
+		testing.expectf(t, state_ticked(s) == ticked[s], "{} ticked", int(s))
+		testing.expectf(t, state_choosable(s) == choosable[s], "{} choosable", int(s))
+		testing.expectf(t, state_uninstallable(s) == uninstallable[s], "{} uninstallable", int(s))
 	}
 	nix := status_parse(0, status_text("installed by Nix", "-", "-"), "0.23.2")
 	defer status_destroy(&nix)

@@ -6,7 +6,6 @@
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:memory"
-#import "std:reflect"
 debug :: #import "trame:debug"
 #import "trame:ui"
 
@@ -18,9 +17,8 @@ debug_panels :: proc(s: ^ui.State, app: ^App) {
 }
 
 @(private = "file")
-watch_val :: proc(label: string, v: $T) {
-	val := v
-	debug.watch(label, reflect.Any{data = &val, id = typeid_of(T)})
+watch_val :: proc(label: string, v: any) {
+	debug.watch(label, v)
 }
 
 @(private = "file")
@@ -29,14 +27,14 @@ steps_debug :: proc(app: ^App) {
 	watch_val("stage", app.stage)
 	watch_val("look", app.look)
 	watch_val("uninstall ask", app.uninstall_ask)
-	watch_val("batch", collections.array_alloc_slice(&app.batch))
-	watch_val("asking", collections.array_alloc_slice(&app.asking))
+	watch_val("batch", collections.to_slice(&app.batch))
+	watch_val("asking", collections.to_slice(&app.asking))
 	watch_val("known", app.known)
 	// (the Nix lines above the programs, on any system)
 	debug.toggle("nixos", &app.nixos)
 	watch_val("chosen", chosen_count(app))
 	done, of := installed_count(app)
-	watch_val("installed", fmt.printf_alloc(context.temp_allocator, "%d of %d", fmt.value(done), fmt.value(of)))
+	watch_val("installed", fmt.temp("{} of {}", done, of))
 	debug.toggle("fail the next install", &app.fail_next)
 	// (the buttons' own guards: an act that the window would not offer does nothing)
 	for a in ([]Action{.Next, .Back, .Accept_Install, .Select_All, .Select_None, .Retry_Failed}) {
@@ -107,7 +105,7 @@ scratch_drop :: proc(app: ^App) {
 	if app.look != .Idle || uninstall_busy(app) { return }
 	for r in app.rows { if result_busy(r.result) { return } }
 	for &r in app.rows {
-		memory.allocator_free_string(context.allocator, r.scratch)
+		memory.free(r.scratch)
 		r.scratch = ""
 	}
 	// (the App's programs, read only: the App waits for its tasks)

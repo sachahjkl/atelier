@@ -62,23 +62,23 @@ SHOTS := [10]Shot{
 run_shots :: proc(args: []string) -> cli.Exit {
 	out := SHOTS_OUT
 	if len(args) == 2 && args[0] == "--out" { out = args[1] }
-	bundle := fmt.printf_alloc(context.temp_allocator, "build/bundle-%s.zip", fmt.value(THIS_PLATFORM))
-	if !os.path_exists(bundle) && run_bundle(nil) != .Done { return .Failed }
+	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
+	if !os.exists(bundle) && run_bundle(nil) != .Done { return .Failed }
 	if !toolbox.program_build(build_options()) { return .Failed }   // (a debug build: it has the DevTools server)
 	_ = os.make_directory_all(out)
 	toolbox.guard_groups()
 	failed := false
 	for s in SHOTS {
 		if !take(s, bundle, out) {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "ateliertool shots: %s failed\n", fmt.value(s.name)))
+			fmt.eprintln("ateliertool shots: {} failed", s.name)
 			failed = true
 		}
 	}
 	if failed { return .Failed }
 	if out != SHOTS_OUT { return .Done }
 	for s in SHOTS {
-		data, ok := fsx.read_all(fmt.printf_alloc(context.temp_allocator, "%s/%s.png", fmt.value(out), fmt.value(s.name)), context.temp_allocator)
-		if ok { _ = os.write_entire_file(fmt.printf_alloc(context.temp_allocator, "%s/%s.png", fmt.value(SHOTS_SITE), fmt.value(s.name)), data) }
+		data, ok := fsx.read_all(fmt.temp("{}/{}.png", out, s.name), context.temp_allocator)
+		if ok { _ = os.write_entire_file(fmt.temp("{}/{}.png", SHOTS_SITE, s.name), data) }
 	}
 	return .Done
 }
@@ -86,39 +86,39 @@ run_shots :: proc(args: []string) -> cli.Exit {
 // One picture: a sway of its own, atelier on the step, its frame once the text shows.
 @(private = "file")
 take :: proc(s: Shot, bundle, out: string) -> bool {
-	command := collections.array_alloc_make(context.temp_allocator, string, 12)
-	collections.array_alloc_append_slice(&command, []string{PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step})
-	collections.array_alloc_append_slice(&command, s.flags)
+	command := collections.array_make(string, 12, context.temp_allocator)
+	_ = collections.append_slice(&command, []string{PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step})
+	_ = collections.append_slice(&command, s.flags)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
-	if why := toolbox.program_session_start(&session, SHOTS_DIR, {command = collections.array_alloc_slice(&command), desktop = {config = SHOTS_SWAY, homes = true}, wait = SHOTS_WAIT}); why != "" {
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s\n", fmt.value(why)))
+	if why := toolbox.program_session_start(&session, SHOTS_DIR, {command = collections.to_slice(&command), desktop = {config = SHOTS_SWAY, homes = true}, wait = SHOTS_WAIT}); why != "" {
+		fmt.eprintln("{}", why)
 		return false
 	}
 	c, why := toolbox.program_session_connect(&session)
 	if why != "" {
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s\n", fmt.value(why)))
+		fmt.eprintln("{}", why)
 		return false
 	}
 	defer cdp.close(&c)
 	if !cdp.wait_for(&c, s.seen, SHOTS_WAIT) {
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%q never showed\n", fmt.value(s.seen)))
+		fmt.eprintln("{:q} never showed", s.seen)
 		return false
 	}
 	cdp.wait_idle(&c, SHOTS_WAIT)
 	for a in s.then {
 		if known, done := cdp.act(&c, a.command, {a.arg}); !known || !done {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s %s failed\n", fmt.value(a.command), fmt.value(a.arg)))
+			fmt.eprintln("{} {} failed", a.command, a.arg)
 			return false
 		}
 		if !cdp.wait_for(&c, a.seen, SHOTS_WAIT) {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%q never showed after %s %s\n", fmt.value(a.seen), fmt.value(a.command), fmt.value(a.arg)))
+			fmt.eprintln("{:q} never showed after {} {}", a.seen, a.command, a.arg)
 			return false
 		}
 		cdp.wait_idle(&c, SHOTS_WAIT)
 	}
-	path := fmt.printf_alloc(context.temp_allocator, "%s/%s.png", fmt.value(out), fmt.value(s.name))
+	path := fmt.temp("{}/{}.png", out, s.name)
 	if !cdp.shot(&c, path) { return false }
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "wrote %s\n", fmt.value(path)))
+	fmt.println("wrote {}", path)
 	return true
 }

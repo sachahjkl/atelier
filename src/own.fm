@@ -33,8 +33,8 @@ own_program :: proc() -> Program {
 
 // The texts of atelier's licences, owned (a row frees them as it frees a carried program's).
 own_licence_texts :: proc(allocator: Allocator = context.allocator) -> []string {
-	texts := memory.allocator_make_slice(allocator, string, len(OWN_LICENCE_TEXTS))
-	for t, i in OWN_LICENCE_TEXTS { texts[i] = strings.clone_or_empty(allocator, t) }
+	texts, _ := memory.make_slice(string, len(OWN_LICENCE_TEXTS), allocator)
+	for t, i in OWN_LICENCE_TEXTS { texts[i], _ = strings.clone(t, allocator) }
 	return texts
 }
 
@@ -42,7 +42,8 @@ own_licence_texts :: proc(allocator: Allocator = context.allocator) -> []string 
 // temporary memory, which the caller frees.
 own_status :: proc(allocator: Allocator = context.allocator) -> Status {
 	if !desktop.supported() {
-		return {state = .Unknown, reason = strings.clone_or_empty(allocator, i18n.tr("Atelier cannot install itself on this system"))}
+		reason, _ := strings.clone(i18n.tr("Atelier cannot install itself on this system"), allocator)
+		return {state = .Unknown, reason = reason}
 	}
 	return own_status_of(setup.facts(setup_options()), allocator)
 }
@@ -62,8 +63,8 @@ own_status_of :: proc(f: setup.Facts, allocator: Allocator = context.allocator) 
 			if order < 0 { s.state = .Older } else if order > 0 { s.state = .Newer }
 		}
 	}
-	s.installed = strings.clone_or_empty(allocator, f.version)
-	if f.exe_there { s.program = strings.clone_or_empty(allocator, f.exe) }
+	s.installed, _ = strings.clone(f.version, allocator)
+	if f.exe_there { s.program, _ = strings.clone(f.exe, allocator) }
 	return
 }
 
@@ -72,7 +73,7 @@ own_status_of :: proc(f: setup.Facts, allocator: Allocator = context.allocator) 
 // it failed (owned; "" when it installed).
 own_install :: proc(allocator: Allocator = context.allocator) -> (ok: bool, output: string) {
 	done, exe_or_why := setup.install(setup_options(), desktop_shortcut = false, choices = nil)
-	if !done { output = strings.clone_or_empty(allocator, exe_or_why) }
+	if !done { output, _ = strings.clone(exe_or_why, allocator) }
 	return done, output
 }
 
@@ -82,10 +83,10 @@ own_uninstall :: proc(allocator: Allocator = context.allocator) -> (ok: bool, ou
 	o := setup_options()
 	done, leftovers, why := setup.uninstall(o)
 	defer {
-		for l in collections.array_alloc_slice(&leftovers) { memory.allocator_free_string(context.allocator, l) }
-		collections.array_alloc_destroy(&leftovers)
+		for l in collections.to_slice(&leftovers) { memory.free(l) }
+		collections.destroy(&leftovers)
 	}
-	if done && leftovers.count > 0 { _ = setup.remove_later(o, collections.array_alloc_slice(&leftovers)) }
-	if !done { output = strings.clone_or_empty(allocator, why) }
+	if done && leftovers.count > 0 { _ = setup.remove_later(o, collections.to_slice(&leftovers)) }
+	if !done { output, _ = strings.clone(why, allocator) }
 	return done, output
 }

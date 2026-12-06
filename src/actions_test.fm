@@ -1,7 +1,6 @@
 #module atelier
 
 #import "std:collections"
-fmt :: #import "std:format"
 #import "std:memory"
 #import "std:slice"
 #import "std:testing"
@@ -14,7 +13,7 @@ prefs_page :: #import "trame:prefs_page"
 @(test)
 no_action_key_types_text :: proc(t: ^testing.T) {
 	got := ui.command_typing_keys(slice.enumerated_array(&ACTIONS))
-	testing.expectf(t, len(got) == 0, "keys that type text: %d", fmt.value(len(got)))
+	testing.expectf(t, len(got) == 0, "keys that type text: {}", len(got))
 }
 
 // Each command's id is its name for good: the person's key and alias of it, and the palette's memory of it, are stored
@@ -22,20 +21,20 @@ no_action_key_types_text :: proc(t: ^testing.T) {
 // come from the bundle's slugs (a capital in a slug included).
 @(test)
 every_command_has_an_id :: proc(t: ^testing.T) {
-	table := collections.array_alloc_make(context.temp_allocator, ui.Command, len(Action) + 5)
-	collections.array_alloc_append_slice(&table, slice.enumerated_array(&ACTIONS))
+	table := collections.array_make(ui.Command, len(Action) + 5, context.temp_allocator)
+	_ = collections.append_slice(&table, slice.enumerated_array(&ACTIONS))
 	for slug in ([]string{APP_NAME, "papier", "Classeur", "opencode-native", "wren_2"}) {
-		collections.array_alloc_append(&table, ui.Command{id = open_command_id(slug, context.temp_allocator), label = slug})
+		_ = collections.append(&table, ui.Command{id = open_command_id(slug, context.temp_allocator), label = slug})
 	}
-	got := ui.command_ids_check(slice.enumerated_array(&ACTIONS), collections.array_alloc_slice(&table))
-	testing.expectf(t, len(got) == 0, "ids: %d", fmt.value(len(got)))
+	got := ui.command_ids_check(slice.enumerated_array(&ACTIONS), collections.to_slice(&table))
+	testing.expectf(t, len(got) == 0, "ids: {}", len(got))
 }
 
 // The settings, the keys and quit are the window's: their keys work in the settings and over a dialog.
 @(test)
 the_window_actions_are_marked :: proc(t: ^testing.T) {
 	for a in ([]Action{.Settings, .Whats_New, .About, .Shortcuts, .Quit}) {
-		testing.expectf(t, ACTIONS[a].scope == .Window, "%d is the window's", fmt.value(int(a)))
+		testing.expectf(t, ACTIONS[a].scope == .Window, "{} is the window's", int(a))
 	}
 	testing.expect_value(t, ACTIONS[.Next].scope, ui.Command_Scope.Page)
 }
@@ -46,7 +45,7 @@ the_window_actions_are_marked :: proc(t: ^testing.T) {
 no_action_takes_the_palette_keys :: proc(t: ^testing.T) {
 	for chord in ui.palette_command().keys {
 		for a in Action {
-			for k in ACTIONS[a].keys { testing.expectf(t, k != chord, "%d takes the palette's key", fmt.value(int(a))) }
+			for k in ACTIONS[a].keys { testing.expectf(t, k != chord, "{} takes the palette's key", int(a)) }
 		}
 	}
 }
@@ -69,8 +68,10 @@ the_palette_prefixes :: proc(t: ^testing.T) {
 // The steps' actions follow the step: Back only where the buttons offer it, the boxes only on Programs.
 @(test)
 the_actions_follow_the_step :: proc(t: ^testing.T) {
-	b := Bundle{programs = memory.allocator_make_slice(context.temp_allocator, Program, 1)}
-	app := App{bundle = &b, rows = memory.allocator_make_slice(context.temp_allocator, Row, 1), known = true}
+	progs, _ := memory.make_slice(Program, 1, context.temp_allocator)
+	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
+	b := Bundle{programs = progs}
+	app := App{bundle = &b, rows = rows, known = true}
 	app.step = .Welcome
 	testing.expect(t, action_enabled(&app, .Next), "Welcome: Next")
 	testing.expect(t, !action_enabled(&app, .Back), "Welcome: no Back")
@@ -97,7 +98,8 @@ the_actions_follow_the_step :: proc(t: ^testing.T) {
 about_diagnostics_summarises_the_bundle :: proc(t: ^testing.T) {
 	empty := App{}
 	testing.expect_value(t, about_diagnostics(&empty), "Bundle: none")
-	b := Bundle{platform = "linux-x64", made = "2026-11-28T10:00:00Z", programs = memory.allocator_make_slice(context.temp_allocator, Program, 8)}
+	progs, _ := memory.make_slice(Program, 8, context.temp_allocator)
+	b := Bundle{platform = "linux-x64", made = "2026-11-28T10:00:00Z", programs = progs}
 	with_bundle := App{bundle = &b}
 	testing.expect_value(t, about_diagnostics(&with_bundle), "Bundle: linux-x64, 8 programs, made 2026-11-28T10:00:00Z")
 }

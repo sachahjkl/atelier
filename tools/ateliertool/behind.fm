@@ -19,66 +19,66 @@ toolbox :: #import "trame:toolbox"
 
 run_behind :: proc(args: []string) -> cli.Exit {
 	fragment := len(args) == 1 && args[0] == "--fragment"
-	tag, tok := latest_tag(fmt.printf_alloc(context.temp_allocator, "%s/atelier", fmt.value(OWNER)))
-	carried := collections.map_alloc_make(context.temp_allocator, string, string, 16)
+	tag, tok := latest_tag(fmt.temp("{}/atelier", OWNER))
+	carried := collections.map_make(string, string, 16, context.temp_allocator)
 	if tok {
 		// (the manifest of the Linux file: every program of the suite has a Linux file)
 		version := strings.trim_prefix(tag, "v")
-		name := fmt.printf_alloc(context.temp_allocator, "atelier-%s-linux-x64.json", fmt.value(version))
-		text, code := toolbox.capture({"gh", "release", "download", tag, "--repo", fmt.printf_alloc(context.temp_allocator, "%s/atelier", fmt.value(OWNER)), "--pattern", name, "--output", "-"})
+		name := fmt.temp("atelier-{}-linux-x64.json", version)
+		text, code := toolbox.capture({"gh", "release", "download", tag, "--repo", fmt.temp("{}/atelier", OWNER), "--pattern", name, "--output", "-"})
 		if code != 0 {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s of %s cannot be read\n", fmt.value(name), fmt.value(tag)))
+			fmt.eprintln("behind: {} of {} cannot be read", name, tag)
 			return .Failed
 		}
 		progs, pok := parse_manifest_programs(text, context.temp_allocator)
 		if !pok {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s does not read\n", fmt.value(name)))
+			fmt.eprintln("behind: {} does not read", name)
 			return .Failed
 		}
-		for p in progs { collections.map_alloc_set(&carried, p.slug, p.version) }
+		for p in progs { _ = collections.set(&carried, p.slug, p.version) }
 	}
-	news := collections.array_alloc_make(context.temp_allocator, string, len(PROGRAMS))
+	news := collections.array_make(string, len(PROGRAMS), context.temp_allocator)
 	for p in PROGRAMS {
-		latest, ok := latest_tag(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(OWNER), fmt.value(p.repository)))
+		latest, ok := latest_tag(fmt.temp("{}/{}", OWNER, p.repository))
 		if !ok {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s has no release\n", fmt.value(p.repository)))
+			fmt.eprintln("behind: {} has no release", p.repository)
 			return .Failed
 		}
 		latest = strings.trim_prefix(latest, "v")
-		have, _ := collections.map_alloc_get(&carried, p.slug)
+		have, _ := collections.get(&carried, p.slug)
 		if have == latest {
-			_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s %s\n", fmt.value(p.slug), fmt.value(latest)))
+			fmt.println("{:<16} {}", p.slug, latest)
 			continue
 		}
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%-16s %s -> %s\n", fmt.value(p.slug), fmt.value(have != "" ? have : "-"), fmt.value(latest)))
-		collections.array_alloc_append(&news, fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(p.name), fmt.value(latest)))
+		fmt.println("{:<16} {} -> {}", p.slug, have != "" ? have : "-", latest)
+		_ = collections.append(&news, fmt.temp("{} {}", p.name, latest))
 	}
 	if news.count == 0 {
-		_ = os.write_standard_output("behind: atelier carries the latest of each program\n")
+		fmt.println("behind: atelier carries the latest of each program")
 		return .Done
 	}
 	if !fragment {
-		_ = os.write_standard_output("behind: atelier is behind\n")
+		fmt.println("behind: atelier is behind")
 		return .Failed
 	}
-	joined, _ := strings.join(context.temp_allocator, collections.array_alloc_slice(&news), ", ")
-	text := fmt.printf_alloc(context.temp_allocator, "type: Changed\n\n**The programs' latest versions**: atelier now carries %s.\n", fmt.value(joined))
-	now := time.now()
-	y, mo, d := time.time_date(now)
-	h, mi, s := time.time_clock(now)
-	path := fmt.printf_alloc(context.temp_allocator, "changelog.d/%04d%02d%02d-%02d%02d%02d-programs.md", fmt.value(y), fmt.value(int(mo)), fmt.value(d), fmt.value(h), fmt.value(mi), fmt.value(s))
-	if !os.write_entire_file(path, transmute([]u8)text) {
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s cannot be written\n", fmt.value(path)))
+	joined, _ := strings.join(collections.to_slice(&news), ", ", context.temp_allocator)
+	text := fmt.temp("type: Changed\n\n**The programs' latest versions**: atelier now carries {}.\n", joined)
+	now := time.instant_now()
+	y, mo, d := time.date(now)
+	h, mi, s := time.clock(now)
+	path := fmt.temp("changelog.d/{:04}{:02}{:02}-{:02}{:02}{:02}-programs.md", y, int(mo), d, h, mi, s)
+	if os.write_entire_file(path, transmute([]u8)text) != .None {
+		fmt.eprintln("behind: {} cannot be written", path)
 		return .Failed
 	}
 	p := project()
 	errors, _ := changelog.check(changelog.project_options(&p))
 	if errors.count > 0 {
-		for e in collections.array_alloc_slice(&errors) {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "behind: %s\n", fmt.value(e)))
+		for e in collections.to_slice(&errors) {
+			fmt.eprintln("behind: {}", e)
 		}
 		return .Failed
 	}
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "behind: wrote %s\n", fmt.value(path)))
+	fmt.println("behind: wrote {}", path)
 	return .Done
 }

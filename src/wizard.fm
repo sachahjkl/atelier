@@ -222,10 +222,10 @@ Row :: struct {
 
 row_destroy :: proc(r: ^Row) {
 	status_destroy(&r.status)
-	memory.allocator_free_string(context.allocator, r.scratch)
-	for t in r.licences { memory.allocator_free_string(context.allocator, t) }
-	memory.allocator_free_slice(context.allocator, r.licences)
-	memory.allocator_free_string(context.allocator, r.output)
+	memory.free(r.scratch)
+	for t in r.licences { memory.free(t) }
+	memory.free(r.licences)
+	memory.free(r.output)
 	r^ = {}
 }
 
@@ -240,6 +240,6 @@ row_status :: proc(r: ^Row, s: Status, tick: bool = true, ticked: bool = true) {
 
 // The file taken out for the row ("": none any more).
 row_scratch_set :: proc(r: ^Row, path: string) {
-	memory.allocator_free_string(context.allocator, r.scratch)
-	r.scratch = strings.clone_or_empty(context.allocator, path)
+	memory.free(r.scratch)
+	r.scratch, _ = strings.clone(path)
 }

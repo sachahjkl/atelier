@@ -42,9 +42,9 @@ Status :: struct {
 }
 
 status_destroy :: proc(s: ^Status) {
-	memory.allocator_free_string(context.allocator, s.installed)
-	memory.allocator_free_string(context.allocator, s.program)
-	memory.allocator_free_string(context.allocator, s.reason)
+	memory.free(s.installed)
+	memory.free(s.program)
+	memory.free(s.reason)
 	s^ = {}
 }
 
@@ -79,7 +79,7 @@ scratch_dir :: proc(allocator: Allocator = context.allocator) -> string {
 scratch_folder :: proc(p: Program, allocator: Allocator = context.allocator) -> string {
 	dir := scratch_dir(context.temp_allocator)
 	if dir == "" { return "" }
-	sub, _ := strings.concatenate(context.temp_allocator, []string{p.slug, "-", p.version})
+	sub, _ := strings.concatenate([]string{p.slug, "-", p.version}, context.temp_allocator)
 	return join(dir, sub, allocator)
 }
 
@@ -90,18 +90,19 @@ take_out :: proc(b: ^Bundle, p: Program, allocator: Allocator = context.allocato
 	if folder == "" { return "", i18n.tr("this system names no cache folder") }
 	data, err := archive.read(&b.index, p.file)
 	if err != .None { return "", i18n.tr("the file cannot be read from the bundle") }
-	defer memory.allocator_free_slice(context.allocator, data)
+	defer memory.free(data)
 	if i64(len(data)) != p.size || update.sha256_hex(data, context.temp_allocator) != p.sha256 {
 		return "", i18n.tr("the file in the bundle is damaged: its size or its SHA-256 differs")
 	}
 	// (the programs are taken out side by side: another worker may make the shared parent first, an error then)
-	if !os.make_directory_all(folder) && !os.is_dir(folder) { return "", i18n.tr("the scratch folder cannot be made") }
+	if os.make_directory_all(folder) != .None && !os.is_dir(folder) { return "", i18n.tr("the scratch folder cannot be made") }
 	out := join(folder, filepath.base_name(p.file), context.temp_allocator)
-	if !os.write_entire_file(out, data) { return "", i18n.tr("the file cannot be written to the scratch folder") }
+	if os.write_entire_file(out, data) != .None { return "", i18n.tr("the file cannot be written to the scratch folder") }
 	if !make_runnable(out) { return "", i18n.tr("the file cannot be made runnable") }
 	// (what its release puts beside it: its install copies it from there, the program loads it from there)
 	if beside := take_out_beside(b, p, folder); beside != "" { return "", beside }
-	return strings.clone_or_empty(allocator, out), ""
+	cloned, _ := strings.clone(out, allocator)
+	return cloned, ""
 }
 
 // Two parts of a path joined by the system's separator.
@@ -112,7 +113,7 @@ join :: proc(a, b: string, allocator: Allocator = context.allocator) -> string {
 // Deletes a program's scratch folder (after its install, and at atelier's end).
 scratch_remove :: proc(p: Program) {
 	folder := scratch_folder(p, context.temp_allocator)
-	if folder != "" { _ = os.remove_tree(folder) }
+	if folder != "" { _ = os.remove_all(folder) }
 }
 
 // At atelier's end: the scratch folder goes when it is empty (another atelier that runs keeps its own files there).
@@ -123,7 +124,10 @@ scratch_end :: proc() {
 // Runs `<file> --status` and reads what it says.
 status_read :: proc(path: string, carried: string, allocator: Allocator = context.allocator) -> Status {
 	code, out, ok := run_captured({path, "--status"})
-	if !ok { return {state = .Unknown, reason = strings.clone_or_empty(allocator, i18n.tr("the program does not start on this system"))} }
+	if !ok {
+		reason, _ := strings.clone(i18n.tr("the program does not start on this system"), allocator)
+		return {state = .Unknown, reason = reason}
+	}
 	return status_parse(code, out, carried, allocator)
 }
 
@@ -159,17 +163,17 @@ status_parse :: proc(code: int, text: string, carried: string, allocator: Alloca
 		s.state = .Unknown
 		first := strings.trim_space(text)
 		if nl := strings.index_byte(first, '\n'); nl >= 0 { first = first[:nl] }
-		s.reason = strings.clone_or_empty(allocator, first != "" ? first : i18n.tr("the program did not answer"))
+		s.reason, _ = strings.clone(first != "" ? first : i18n.tr("the program did not answer"), allocator)
 	}
-	s.installed = strings.clone_or_empty(allocator, installed)
-	s.program = strings.clone_or_empty(allocator, program)
+	s.installed, _ = strings.clone(installed, allocator)
+	s.program, _ = strings.clone(program, allocator)
 	return
 }
 
 // The value of a line `  <key>: <value>` of a --status text ("": none, or "-").
 status_field :: proc(text: string, key: string) -> string {
 	rest := text
-	for line in strings.split_lines_iterator(&rest) {
+	for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
 		if !strings.has_prefix(l, key) { continue }
 		after := l[len(key):]
@@ -187,7 +191,7 @@ open_read :: proc(path: string, carried: string, allocator: Allocator = context.
 	s := status_read(path, carried, allocator)
 	if s.running && s.program != "" {
 		// (its output beside the carried file: nothing is written in the program's own folder)
-		out_path, _ := strings.concatenate(context.temp_allocator, []string{path, ".installed.out"})
+		out_path, _ := strings.concatenate([]string{path, ".installed.out"}, context.temp_allocator)
 		_, out, ok := run_captured({s.program, "--status"}, out_path)
 		s.quits = ok && status_field(out, "quit") == "yes"
 	}
@@ -207,7 +211,7 @@ close_program :: proc(exe: string, quits: bool, scratch: string) -> (why: string
 	if exe == "" { return "" }
 	if quits {
 		// (its exit code is not the last word: the processes are looked at anyway)
-		quit_out, _ := strings.concatenate(context.temp_allocator, []string{scratch, ".quit.out"})
+		quit_out, _ := strings.concatenate([]string{scratch, ".quit.out"}, context.temp_allocator)
 		_, _, _ = run_captured({exe, "--quit"}, quit_out)
 	}
 	if !processes_end(exe, .Terminate) && !processes_end(exe, .Kill) { return i18n.tr("the program that runs does not end") }
@@ -219,7 +223,7 @@ close_program :: proc(exe: string, quits: bool, scratch: string) -> (why: string
 @(private = "file")
 processes_end :: proc(exe: string, sig: process.Signal) -> bool {
 	sent := false
-	deadline := time.tick_add(os.tick_now(), CLOSE_WAIT)
+	deadline := time.monotonic_advance(time.monotonic_now(), CLOSE_WAIT)
 	for {
 		found := process.processes_of(exe, context.temp_allocator)
 		if len(found) == 0 { return true }
@@ -227,19 +231,19 @@ processes_end :: proc(exe: string, sig: process.Signal) -> bool {
 			for p in found { _, _ = process.signal_process(p.pid, p.start_time, sig) }
 			sent = true
 		}
-		if time.tick_diff(os.tick_now(), deadline) <= 0 { return false }
-		threads.sleep_milliseconds(i64(CLOSE_POLL) / 1_000_000)
+		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
+		threads.sleep(CLOSE_POLL)
 	}
 }
 
 // Whether `cond(arg)` came true within `limit`, looked at every CLOSE_POLL.
 @(private = "file")
 wait_until :: proc(limit: time.Duration, arg: string, cond: proc(arg: string) -> bool) -> bool {
-	deadline := time.tick_add(os.tick_now(), limit)
+	deadline := time.monotonic_advance(time.monotonic_now(), limit)
 	for {
 		if cond(arg) { return true }
-		if time.tick_diff(os.tick_now(), deadline) <= 0 { return false }
-		threads.sleep_milliseconds(i64(CLOSE_POLL) / 1_000_000)
+		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
+		threads.sleep(CLOSE_POLL)
 	}
 }
 
@@ -247,10 +251,10 @@ wait_until :: proc(limit: time.Duration, arg: string, cond: proc(arg: string) ->
 // Linux refuses to write a running file, ETXTBSY). A file that is not there is free.
 @(private = "file")
 file_free :: proc(path: string) -> bool {
-	if !os.path_exists(path) { return true }
+	if !os.exists(path) { return true }
 	f, err := os.open(path, {.Write})
 	if err != .None { return false }
-	os.close(f)
+	_ = os.close(f)
 	return true
 }
 
@@ -258,15 +262,23 @@ file_free :: proc(path: string) -> bool {
 // `exit_code` its exit code (nil: it did not start).
 install_one :: proc(path: string, allocator: Allocator = context.allocator) -> (ok: bool, output: string, exit_code: Maybe(int)) {
 	code, out, started := run_captured({path, "--install"})
-	if !started { return false, strings.clone_or_empty(allocator, i18n.tr("The program does not start on this system.")), nil }
-	return code == 0, strings.clone_or_empty(allocator, strings.trim_space(out)), code
+	if !started {
+		msg, _ := strings.clone(i18n.tr("The program does not start on this system."), allocator)
+		return false, msg, nil
+	}
+	trimmed, _ := strings.clone(strings.trim_space(out), allocator)
+	return code == 0, trimmed, code
 }
 
 // Runs `<path> --uninstall` to its end. Same return shape as install_one.
 uninstall_one :: proc(path: string, allocator: Allocator = context.allocator) -> (ok: bool, output: string, exit_code: Maybe(int)) {
 	code, out, started := run_captured({path, "--uninstall"})
-	if !started { return false, strings.clone_or_empty(allocator, i18n.tr("The program does not start on this system.")), nil }
-	return code == 0, strings.clone_or_empty(allocator, strings.trim_space(out)), code
+	if !started {
+		msg, _ := strings.clone(i18n.tr("The program does not start on this system."), allocator)
+		return false, msg, nil
+	}
+	trimmed, _ := strings.clone(strings.trim_space(out), allocator)
+	return code == 0, trimmed, code
 }
 
 // The lines of an install's output that are advice, not a cause: never the reason of a failure.
@@ -276,7 +288,7 @@ NOISE := [1]string{"a Nix package is the better install"}
 @(private = "file")
 first_reason_line :: proc(output: string) -> string {
 	rest := output
-	lines: for line in strings.split_lines_iterator(&rest) {
+	lines: for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
 		if l == "" { continue }
 		for n in NOISE { if strings.contains(l, n) { continue lines } }
@@ -290,8 +302,8 @@ first_reason_line :: proc(output: string) -> string {
 failure_reason :: proc(output: string, phase: Install_Phase, exit_code: Maybe(int)) -> string {
 	if l := first_reason_line(output); l != "" { return l }
 	code, ran := exit_code.?
-	if !ran { return fmt.printf_alloc(context.temp_allocator, i18n.tr("The %s phase failed: Atelier has no reason for it."), fmt.value(phase_words(phase))) }
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr("The install did not finish: the program gave no reason. Its exit code: %s"), fmt.value(exit_code_words(code)))
+	if !ran { return fmt.temp(i18n.tr("The {} phase failed: Atelier has no reason for it."), phase_words(phase)) }
+	return fmt.temp(i18n.tr("The install did not finish: the program gave no reason. Its exit code: {}"), exit_code_words(code))
 }
 
 // Why an uninstall failed, in one line. In the temporary memory.
@@ -299,7 +311,7 @@ uninstall_failure_reason :: proc(output: string, exit_code: Maybe(int)) -> strin
 	if l := first_reason_line(output); l != "" { return l }
 	code, ran := exit_code.?
 	if !ran { return i18n.tr("The uninstall did not finish: the program gave no reason.") }
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr("The uninstall did not finish: the program gave no reason. Its exit code: %s"), fmt.value(exit_code_words(code)))
+	return fmt.temp(i18n.tr("The uninstall did not finish: the program gave no reason. Its exit code: {}"), exit_code_words(code))
 }
 
 // A phase's name, as its stepper's node says it.
@@ -316,7 +328,7 @@ phase_words :: proc(phase: Install_Phase, own: bool = false) -> string {
 // An exit code as a person can look it up: a Windows NTSTATUS (above 255, or negative once read as a signed 32-bit code)
 // in hex, with its meaning when it is a common one; a small code in decimal. In the temporary memory.
 exit_code_words :: proc(code: int) -> string {
-	if code >= 0 && code <= 255 { return fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(code)) }
+	if code >= 0 && code <= 255 { return fmt.temp("{}", code) }
 	status := u32(i64(code) & 0xffff_ffff)
 	meaning: string
 	switch status {
@@ -325,8 +337,8 @@ exit_code_words :: proc(code: int) -> string {
 	case 0xC0000005: meaning = i18n.tr("it crashed")
 	case 0xC0000409: meaning = i18n.tr("it crashed")
 	}
-	if meaning == "" { return fmt.printf_alloc(context.temp_allocator, "0x%08X", fmt.value(status)) }
-	return fmt.printf_alloc(context.temp_allocator, "0x%08X (%s)", fmt.value(status), fmt.value(meaning))
+	if meaning == "" { return fmt.temp("0x{:08X}", status) }
+	return fmt.temp("0x{:08X} ({})", status, meaning)
 }
 
 // Whether this system is NixOS, where a carried file does not run (its interpreter is not at /lib64).
@@ -338,14 +350,15 @@ nixos :: proc() -> bool { return desktop.is_nixos() }
 @(private = "file")
 run_captured :: proc(command: []string, out_path: string = "") -> (code: int, out: string, ok: bool) {
 	path := out_path
-	if path == "" { path, _ = strings.concatenate(context.temp_allocator, []string{command[0], ".out"}) }
+	if path == "" { path, _ = strings.concatenate([]string{command[0], ".out"}, context.temp_allocator) }
 	f, ferr := os.open(path, {.Write, .Create, .Trunc}, os.Permissions_Default_File)
 	if ferr != .None { return 0, "", false }
 	p, err := process.start({command = command, working_dir = filepath.parent(command[0]), env = child_env(), stdout = f, stderr = f})
-	os.close(f)
+	_ = os.close(f)
 	defer _ = os.remove(path)
 	if err != .None { return 0, "", false }
-	state, werr := os.process_wait(p)
+	defer _ = os.process_close(&p)
+	state, werr := os.process_wait(&p)
 	if werr != .None { return 0, "", false }
 	text, _ := fsx.read_all(path, context.temp_allocator)
 	return state.exit_code, string(text), state.exited
@@ -356,7 +369,7 @@ run_captured :: proc(command: []string, out_path: string = "") -> (code: int, ou
 check_scratch :: proc(path: string, p: Program) -> (why: string) {
 	data, rok := fsx.read_all(path, context.allocator, max_size = 1 << 30)
 	if !rok { return i18n.tr("the file taken out cannot be read") }
-	defer memory.allocator_free_slice(context.allocator, data)
+	defer memory.free(data)
 	if i64(len(data)) != p.size || update.sha256_hex(data, context.temp_allocator) != p.sha256 {
 		return i18n.tr("the file taken out changed: its size or its SHA-256 differs")
 	}

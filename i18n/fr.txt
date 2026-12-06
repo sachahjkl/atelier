@@ -55,8 +55,8 @@ fr Quitter Atelier
 en Atelier's keys
 fr Les touches d'Atelier
 
-en Open %s
-fr Ouvrir %s
+en Open {}
+fr Ouvrir {}
 
 en The preferences cannot be written
 fr Les réglages ne peuvent pas être enregistrés
@@ -64,10 +64,10 @@ fr Les réglages ne peuvent pas être enregistrés
 en This licence cannot be read from the bundle.
 fr Cette licence ne peut pas être lue dans le paquet.
 
-en This program is open: %s.
-en+ These programs are open: %s.
-fr Ce programme est ouvert : %s.
-fr+ Ces programmes sont ouverts : %s.
+en This program is open: {}.
+en+ These programs are open: {}.
+fr Ce programme est ouvert : {}.
+fr+ Ces programmes sont ouverts : {}.
 
 en Atelier closes it before it installs it. It keeps your data.
 en+ Atelier closes them before it installs them. They keep your data.
@@ -82,38 +82,38 @@ fr+ Les fermer et installer
 en Back
 fr Retour
 
-en %s (Enter)
-fr %s (Entrée)
+en {} (Enter)
+fr {} (Entrée)
 
-en After its install, the program says: %s
-fr Après son installation, le programme indique : %s
+en After its install, the program says: {}
+fr Après son installation, le programme indique : {}
 
 en Atelier removes itself from your computer. Your settings and data stay.
 fr Atelier se supprime de votre ordinateur. Vos réglages et vos données restent.
 
-en Atelier removes %s from your computer. Your settings and data stay.
-fr Atelier supprime %s de votre ordinateur. Vos réglages et vos données restent.
+en Atelier removes {} from your computer. Your settings and data stay.
+fr Atelier supprime {} de votre ordinateur. Vos réglages et vos données restent.
 
 en Uninstall
 fr Désinstaller
 
-en %s is open. Atelier closes it and removes it from your computer. Your settings and data stay.
-fr %s est ouvert. Atelier le ferme et le supprime de votre ordinateur. Vos réglages et vos données restent.
+en {} is open. Atelier closes it and removes it from your computer. Your settings and data stay.
+fr {} est ouvert. Atelier le ferme et le supprime de votre ordinateur. Vos réglages et vos données restent.
 
 en Close and uninstall
 fr Fermer et désinstaller
 
-en Uninstall %s?
-fr Désinstaller %s ?
+en Uninstall {}?
+fr Désinstaller {} ?
 
 en Cancel
 fr Annuler
 
-en %s uninstalled.
-fr %s désinstallé.
+en {} uninstalled.
+fr {} désinstallé.
 
-en %s could not be uninstalled: %s
-fr Impossible de désinstaller %s : %s
+en {} could not be uninstalled: {}
+fr Impossible de désinstaller {} : {}
 
 en a file that goes beside the program cannot be read from the bundle
 fr un fichier qui accompagne le programme ne peut pas être lu dans le paquet
@@ -157,17 +157,17 @@ fr le fichier du programme reste utilisé
 en The program does not start on this system.
 fr Le programme ne démarre pas sur ce système.
 
-en The %s phase failed: Atelier has no reason for it.
-fr L'étape %s a échoué : Atelier n'en connaît pas la raison.
+en The {} phase failed: Atelier has no reason for it.
+fr L'étape {} a échoué : Atelier n'en connaît pas la raison.
 
-en The install did not finish: the program gave no reason. Its exit code: %s
-fr L'installation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : %s
+en The install did not finish: the program gave no reason. Its exit code: {}
+fr L'installation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : {}
 
 en The uninstall did not finish: the program gave no reason.
 fr La désinstallation n'a pas abouti : le programme n'a donné aucune raison.
 
-en The uninstall did not finish: the program gave no reason. Its exit code: %s
-fr La désinstallation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : %s
+en The uninstall did not finish: the program gave no reason. Its exit code: {}
+fr La désinstallation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : {}
 
 en Close
 fr Fermer
@@ -244,16 +244,16 @@ fr Ce bureau ne dessine pas de barre de titre pour la fenêtre d'Atelier (GNOME)
 en Atelier in the terminal (on the PATH)
 fr Atelier dans le terminal (sur le PATH)
 
-en A newer suite is available (Atelier %s).
-fr Une suite plus récente est disponible (Atelier %s).
+en A newer suite is available (Atelier {}).
+fr Une suite plus récente est disponible (Atelier {}).
 
-en A newer suite is available (Atelier %s): %s is newer than what this copy carries.
-en+ A newer suite is available (Atelier %s): %s are newer than what this copy carries.
-fr Une suite plus récente est disponible (Atelier %s) : %s est plus récent que ce que cette copie contient.
-fr+ Une suite plus récente est disponible (Atelier %s) : %s sont plus récents que ce que cette copie contient.
+en A newer suite is available (Atelier {}): {} is newer than what this copy carries.
+en+ A newer suite is available (Atelier {}): {} are newer than what this copy carries.
+fr Une suite plus récente est disponible (Atelier {}) : {} est plus récent que ce que cette copie contient.
+fr+ Une suite plus récente est disponible (Atelier {}) : {} sont plus récents que ce que cette copie contient.
 
-en The updates cannot be checked: %s.
-fr Les mises à jour ne peuvent pas être recherchées : %s.
+en The updates cannot be checked: {}.
+fr Les mises à jour ne peuvent pas être recherchées : {}.
 
 en Everything is up to date.
 fr Tout est à jour.
@@ -273,15 +273,15 @@ fr Cette copie d'Atelier ne contient aucun programme : construisez-la avec ateli
 en By
 fr Par
 
-en This copy carries %d program, made %s.
-en+ This copy carries %d programs, made %s.
-fr Cette copie contient %d programme, assemblée %s.
-fr+ Cette copie contient %d programmes, assemblée %s.
+en This copy carries {} program, made {}.
+en+ This copy carries {} programs, made {}.
+fr Cette copie contient {} programme, assemblée {}.
+fr+ Cette copie contient {} programmes, assemblée {}.
 
-en This copy carries %d program.
-en+ This copy carries %d programs.
-fr Cette copie contient %d programme.
-fr+ Cette copie contient %d programmes.
+en This copy carries {} program.
+en+ This copy carries {} programs.
+fr Cette copie contient {} programme.
+fr+ Cette copie contient {} programmes.
 
 en Atelier is up to date: choose what to update.
 fr Atelier est à jour : choisissez ce qu'il faut mettre à jour.
@@ -298,14 +298,14 @@ fr Ce système est NixOS : Nix est la meilleure installation, il met les program
 en Copied
 fr Copié
 
-en %s available
-fr %s disponible
+en {} available
+fr {} disponible
 
 en Uninstalling…
 fr Désinstallation…
 
-en Uninstall %s
-fr Désinstaller %s
+en Uninstall {}
+fr Désinstaller {}
 
 en Cannot be read here
 fr Illisible ici
@@ -316,25 +316,25 @@ fr Lecture des licences…
 en This program carries no licence file.
 fr Ce programme n'a aucun fichier de licence.
 
-en Installing: %d of %d done
-fr Installation : %d sur %d terminés
+en Installing: {} of {} done
+fr Installation : {} sur {} terminés
 
 en If you close the window, the installs under way finish first.
 fr Si vous fermez la fenêtre, les installations en cours se terminent d'abord.
 
-en %d installed, %d installing again.
-fr %d installés, %d en cours de réinstallation.
+en {} installed, {} installing again.
+fr {} installés, {} en cours de réinstallation.
 
 en Each one is in the applications menu, and updates itself.
 fr Chacun est dans le menu des applications, et se met à jour de lui-même.
 
-en Done: %d program is installed.
-en+ Done: %d programs are installed.
-fr Terminé : %d programme est installé.
-fr+ Terminé : %d programmes sont installés.
+en Done: {} program is installed.
+en+ Done: {} programs are installed.
+fr Terminé : {} programme est installé.
+fr+ Terminé : {} programmes sont installés.
 
-en %d installed, %d failed.
-fr %d installés, %d en échec.
+en {} installed, {} failed.
+fr {} installés, {} en échec.
 
 en Retry the failed ones
 fr Réessayer celles qui ont échoué
@@ -348,8 +348,8 @@ fr Ouvrir
 en Details
 fr Détails
 
-en Exit code: %s
-fr Code de sortie : %s
+en Exit code: {}
+fr Code de sortie : {}
 
 en Choose the programs
 fr Choisir les programmes
@@ -366,17 +366,17 @@ fr Lecture…
 en Not installed
 fr Non installé
 
-en Update from %s
-fr Mise à jour depuis %s
+en Update from {}
+fr Mise à jour depuis {}
 
 en Installed
 fr Installé
 
-en %s installed
-fr %s installé
+en {} installed
+fr {} installé
 
 en Repair
 fr À réparer
 
-en Cannot be read here: %s
-fr Illisible ici : %s
+en Cannot be read here: {}
+fr Illisible ici : {}

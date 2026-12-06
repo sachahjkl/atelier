@@ -123,7 +123,7 @@ title_bar :: proc(app: ^App, em: f32) {
 			if app.settings_open {
 				if ui.tags("weak") {
 					ui.next({width = ui.text_size(), height = ui.pct(1), text_pad = 0})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###settings_title", fmt.value(i18n.tr("Settings"))))
+					ui.label(fmt.temp("{}###settings_title", i18n.tr("Settings")))
 				}
 			} else if app.bundle != nil {
 				steps(app, em)
@@ -171,7 +171,7 @@ steps :: proc(app: ^App, em: f32) {
 			if i > 0 {
 				if ui.tags("weak") {
 					ui.next({width = ui.text_size(), height = ui.pct(1), text_pad = math.round(em * ui.SPACE_3)})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "·###dot%d", fmt.value(i)))
+					ui.label(fmt.temp("·###dot{}", i))
 				}
 			}
 			lit := app.step in s.steps
@@ -180,7 +180,7 @@ steps :: proc(app: ^App, em: f32) {
 				small_icon(em, s.glyph, tone)
 				ui.space(ui.SPACE_1)
 				ui.next({width = ui.text_size(), height = ui.pct(1), text_pad = 0, fg = tone})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###step%d", fmt.value(s.words), fmt.value(i)))
+				ui.label(fmt.temp("{}###step{}", s.words, i))
 			}
 		}
 	}
@@ -190,7 +190,7 @@ steps :: proc(app: ^App, em: f32) {
 // as a line of text: beside a paragraph it sits on its first line.
 small_icon :: proc(em: f32, glyph: string, fg: ui.Color) {
 	ui.next({width = ui.px(math.round(em * ICON_EM)), height = ui.px(math.round(em * ICON_LINE_EM)), font = ui.lucide_icons(), text_align = .Center, fg = fg, text_pad = 0})
-	ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###ico%d", fmt.value(glyph), fmt.value(ui.parent_box().child_count)))
+	ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###ico{}", glyph, ui.parent_box().child_count))
 }
 
 // The width of an icon's cell, and the height of a line of text, in font sizes: the icons beside the words have it.
@@ -201,12 +201,12 @@ ICON_LINE_EM :: 1.45
 @(private = "file")
 icon_paragraph :: proc(em: f32, id, glyph, text, tone: string) {
 	line_next()
-	if ui.row(id = fmt.printf_alloc(context.temp_allocator, "%s_row", fmt.value(id))) {
+	if ui.row(id = fmt.temp("{}_row", id)) {
 		if ui.tags(tone) {
 			small_icon(em, glyph, ui.color("text"))
 			ui.space(ui.ICON_GAP)
 			ui.next({width = ui.fill(), text_pad = 0})
-			ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(text), fmt.value(id)))
+			ui.paragraph(fmt.temp("{}{}", text, id))
 		}
 	}
 }
@@ -232,7 +232,7 @@ by_line :: proc(app: ^App, em: f32) {
 	if ui.row(id = "###by") {
 		if ui.tags("weak") {
 			ui.next({width = ui.text_size(), height = ui.px(line), font_size = size, text_pad = 0})
-			ui.label(fmt.printf_alloc(context.temp_allocator, "%s###by_word", fmt.value(i18n.tr("By"))))
+			ui.label(fmt.temp("{}###by_word", i18n.tr("By")))
 		}
 		ui.space(ui.SPACE_1)
 		if mark, has := app.install.vendor_mark.?; has {
@@ -268,24 +268,24 @@ welcome_view :: proc(app: ^App, em: f32) {
 	count: string
 	if app.bundle.made_ms > 0 {
 		made := timefmt.moment(f64(app.bundle.made_ms), f64(app.started_ms), timefmt.local_offset_minutes(), {})
-		count = fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "This copy carries %d program, made %s.", "This copy carries %d programs, made %s."), fmt.value(n), fmt.value(made))
+		count = fmt.temp(i18n.tr(n, "This copy carries {} program, made {}.", "This copy carries {} programs, made {}."), n, made)
 	} else {
-		count = fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "This copy carries %d program.", "This copy carries %d programs."), fmt.value(n))
+		count = fmt.temp(i18n.tr(n, "This copy carries {} program.", "This copy carries {} programs."), n)
 	}
 	icon_paragraph(em, "###count", lucide.PACKAGE, count, "weak")
 	ui.space(ui.LINE_GAP)
 	if ui.list_card("###welcome_list") {
 		for p, i in app.programs {
 			if p.own { continue }
-			if ui.card_row(fmt.printf_alloc(context.temp_allocator, "###welcome_%s", fmt.value(p.slug))) {
+			if ui.card_row(fmt.temp("###welcome_{}", p.slug)) {
 				program_mark(&app.rows[i], em * MARK_EM, "###mark")
 				ui.space(ui.SPACE_3)
 				ui.next({width = ui.text_size(), height = ui.px(math.round(em * MARK_EM)), text_pad = 0})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###name", fmt.value(p.name)))
+				ui.label(fmt.temp("{}###name", p.name))
 				ui.space(ui.SPACE_3)
 				if ui.tags("weak") {
 					ui.next({width = ui.fill(), height = ui.px(math.round(em * MARK_EM)), text_pad = 0})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###tagline", fmt.value(p.tagline)))
+					ui.label(fmt.temp("{}###tagline", p.tagline))
 				}
 			}
 		}
@@ -358,10 +358,10 @@ nixos_notice :: proc(app: ^App, em: f32) {
 			line := nix_line(p)
 			if line == "" { continue }
 			line_next()
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###nix_%s", fmt.value(p.slug))) {
+			if ui.row(.Center, id = fmt.temp("###nix_{}", p.slug)) {
 				ui.spacer(ui.px(math.round(em * ICON_EM) + math.round(em * ui.ICON_GAP)))
 				ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.8)), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.9)})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###line", fmt.value(line)))
+				ui.label(fmt.temp("{}###line", line))
 				ui.space(ui.CONTROL_GAP)
 				copied := app.copied == i
 				sig := ui.button("###copy", icon = copied ? lucide.CHECK : lucide.COPY, o = {icon_font = ui.lucide_icons(), tip = copied ? i18n.tr("Copied") : i18n.tr("Copy")})
@@ -380,7 +380,7 @@ nixos_notice :: proc(app: ^App, em: f32) {
 // A program's row of the list: its box, its mark, its name and version, its line, its state at the end.
 @(private = "file")
 program_row :: proc(app: ^App, p: Program, r: ^Row, index: int, em: f32) {
-	if ui.card_row(fmt.printf_alloc(context.temp_allocator, "###program_%s", fmt.value(p.slug))) {
+	if ui.card_row(fmt.temp("###program_{}", p.slug)) {
 		ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 2))})
 		if ui.disabled(!row_choosable(app, r^)) { ui.checkbox("###box", "", &r.ticked) }
 		ui.space(ui.ICON_GAP)
@@ -393,11 +393,11 @@ program_row :: proc(app: ^App, p: Program, r: ^Row, index: int, em: f32) {
 			line_next()
 			if ui.row(.Center, id = "###title") {
 				ui.next({width = ui.text_size(), height = ui.px(math.round(em * 1.5)), font_size = math.round(em * 1.1), text_pad = 0})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###name", fmt.value(p.name)))
+				ui.label(fmt.temp("{}###name", p.name))
 				ui.space(ui.SPACE_2)
 				if ui.tags("weak") {
 					ui.next({width = ui.text_size(), height = ui.px(math.round(em * 1.5)), text_pad = 0})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###version", fmt.value(p.version)))
+					ui.label(fmt.temp("{}###version", p.version))
 				}
 				// (the newer suite carries it at a newer version: after atelier's update)
 				if available := suite_available(app.suite_newer, p.slug); available != "" {
@@ -406,19 +406,19 @@ program_row :: proc(app: ^App, p: Program, r: ^Row, index: int, em: f32) {
 						small_icon(em, lucide.ARROW_UP_CIRCLE, ui.color("text"))
 						ui.space(ui.SPACE_1)
 						ui.next({width = ui.text_size(), height = ui.px(math.round(em * 1.5)), text_pad = 0, font_size = math.round(em * 0.86)})
-						avail_text := fmt.printf_alloc(context.temp_allocator, i18n.tr("%s available"), fmt.value(available))
-						ui.label(fmt.printf_alloc(context.temp_allocator, "%s###available", fmt.value(avail_text)))
+						avail_text := fmt.temp(i18n.tr("{} available"), available)
+						ui.label(fmt.temp("{}###available", avail_text))
 					}
 				}
 			}
 			if ui.tags("weak") {
 				ui.next({width = ui.fill(), text_pad = 0})
-				ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###tagline", fmt.value(program_tagline(p))), selectable = false)
+				ui.paragraph(fmt.temp("{}###tagline", program_tagline(p)), selectable = false)
 			}
 			if r.status.state == .Unknown && r.status.reason != "" {
 				if ui.tags("bad") {
 					ui.next({width = ui.fill(), text_pad = 0, font_size = math.round(em * 0.86)})
-					ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###reason", fmt.value(r.status.reason)))
+					ui.paragraph(fmt.temp("{}###reason", r.status.reason))
 				}
 			}
 		}
@@ -428,16 +428,16 @@ program_row :: proc(app: ^App, p: Program, r: ^Row, index: int, em: f32) {
 			ui.space(ui.ICON_GAP)
 			if ui.tags("weak") {
 				ui.next({width = ui.text_size(), height = ui.px(math.round(em * 2)), text_pad = 0})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###uninstalling_words", fmt.value(i18n.tr("Uninstalling…"))))
+				ui.label(fmt.temp("{}###uninstalling_words", i18n.tr("Uninstalling…")))
 			}
 		} else {
 			state_badge(app, r^, em)
 			if row_uninstallable(app, r^) {
 				ui.space(ui.CONTROL_GAP)
-				if ui.button(fmt.printf_alloc(context.temp_allocator, "###uninstall_%s", fmt.value(p.slug)), icon = lucide.TRASH_2, o = {
+				if ui.button(fmt.temp("###uninstall_{}", p.slug), icon = lucide.TRASH_2, o = {
 					icon_font = ui.lucide_icons(), quiet = true,
 					disabled = app.uninstall_ask != .Idle,
-					tip = fmt.printf_alloc(context.temp_allocator, i18n.tr("Uninstall %s"), fmt.value(p.name)),
+					tip = fmt.temp(i18n.tr("Uninstall {}"), p.name),
 				}).clicked {
 					uninstall_ask(app, index)
 				}
@@ -462,7 +462,7 @@ state_badge :: proc(app: ^App, r: Row, em: f32) {
 		ui.next({width = ui.text_size(), height = ui.px(math.round(em * 2)), text_pad = 0})
 		// (the reason of Unknown is under the tagline, where it has room)
 		words := r.status.state == .Unknown ? i18n.tr("Cannot be read here") : state_words(r.status)
-		ui.label(fmt.printf_alloc(context.temp_allocator, "%s###state", fmt.value(words)))
+		ui.label(fmt.temp("{}###state", words))
 	}
 }
 
@@ -477,39 +477,39 @@ licences_view :: proc(app: ^App, em: f32) {
 		if !r.ticked { continue }
 		if !first { ui.space(ui.GROUP_GAP) }
 		first = false
-		section_head(em, fmt.printf_alloc(context.temp_allocator, "###licences_%s", fmt.value(p.slug)), fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(p.name), fmt.value(p.version)))
+		section_head(em, fmt.temp("###licences_{}", p.slug), fmt.temp("{} {}", p.name, p.version))
 		ui.space(ui.LINE_GAP)
 		if r.licences == nil {
 			line_next()
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###licences_reading_%s", fmt.value(p.slug))) {
+			if ui.row(.Center, id = fmt.temp("###licences_reading_{}", p.slug)) {
 				ui.spinner("###spin")
 				ui.space(ui.ICON_GAP)
 				if ui.tags("weak") {
 					ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), text_pad = 0})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###text", fmt.value(i18n.tr("Reading the licences…"))))
+					ui.label(fmt.temp("{}###text", i18n.tr("Reading the licences…")))
 				}
 			}
 			continue
 		}
 		if len(p.licences) == 0 {
-			icon_paragraph(em, fmt.printf_alloc(context.temp_allocator, "###licences_none_%s", fmt.value(p.slug)), lucide.ALERT_TRIANGLE, i18n.tr("This program carries no licence file."), "warn")
+			icon_paragraph(em, fmt.temp("###licences_none_{}", p.slug), lucide.ALERT_TRIANGLE, i18n.tr("This program carries no licence file."), "warn")
 			continue
 		}
 		for l, k in p.licences {
 			if k >= len(r.licences) { break }
 			if k > 0 { ui.space(ui.ITEM_GAP) }
 			line_next()
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###licence_title_%s_%d", fmt.value(p.slug), fmt.value(k))) {
+			if ui.row(.Center, id = fmt.temp("###licence_title_{}_{}", p.slug, k)) {
 				if ui.tags("weak") {
 					small_icon(em, lucide.FILE_TEXT, ui.color("text"))
 					ui.space(ui.ICON_GAP)
 					ui.next({width = ui.fill(), height = ui.px(math.round(em * ICON_LINE_EM)), text_pad = 0})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###title", fmt.value(l.title)))
+					ui.label(fmt.temp("{}###title", l.title))
 				}
 			}
 			ui.space(ui.SPACE_1)
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * TEXT_VIEW_EM)), radius = math.round(em * ui.shape_of(.Card))})   // (a well's corners are the theme's cards')
-			if ui.well(fmt.printf_alloc(context.temp_allocator, "###licence_%s_%d_well", fmt.value(p.slug), fmt.value(k)), .X) { text_scroll(em, fmt.printf_alloc(context.temp_allocator, "###licence_%s_%d", fmt.value(p.slug), fmt.value(k)), r.licences[k]) }
+			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) { text_scroll(em, fmt.temp("###licence_{}_{}", p.slug, k), r.licences[k]) }
 		}
 	}
 }
@@ -555,17 +555,17 @@ install_panel :: proc(app: ^App, em: f32) {
 	switch app.stage {
 	case .Running:
 		done, of := installed_count(app)
-		text, glyph, tone = fmt.printf_alloc(context.temp_allocator, i18n.tr("Installing: %d of %d done"), fmt.value(done), fmt.value(of)), lucide.DOWNLOAD, ""
+		text, glyph, tone = fmt.temp(i18n.tr("Installing: {} of {} done"), done, of), lucide.DOWNLOAD, ""
 		// (that they install side by side, the steppers show: the note says only what a close does)
 		note = i18n.tr("If you close the window, the installs under way finish first.")
 	case .Retrying:
-		text, glyph, tone = fmt.printf_alloc(context.temp_allocator, i18n.tr("%d installed, %d installing again."), fmt.value(installed), fmt.value(busy)), lucide.ROTATE_CCW, ""
+		text, glyph, tone = fmt.temp(i18n.tr("{} installed, {} installing again."), installed, busy), lucide.ROTATE_CCW, ""
 		note = i18n.tr("Each one is in the applications menu, and updates itself.")
 	case .Finished:
 		if failed == 0 {
-			text, glyph, tone = fmt.printf_alloc(context.temp_allocator, i18n.tr(installed, "Done: %d program is installed.", "Done: %d programs are installed."), fmt.value(installed)), lucide.CHECK_CIRCLE, "good"
+			text, glyph, tone = fmt.temp(i18n.tr(installed, "Done: {} program is installed.", "Done: {} programs are installed."), installed), lucide.CHECK_CIRCLE, "good"
 		} else {
-			text, glyph, tone = fmt.printf_alloc(context.temp_allocator, i18n.tr("%d installed, %d failed."), fmt.value(installed), fmt.value(failed)), lucide.ALERT_TRIANGLE, "bad"
+			text, glyph, tone = fmt.temp(i18n.tr("{} installed, {} failed."), installed, failed), lucide.ALERT_TRIANGLE, "bad"
 		}
 		note = i18n.tr("Each one is in the applications menu, and updates itself.")
 	}
@@ -576,7 +576,7 @@ install_panel :: proc(app: ^App, em: f32) {
 				small_icon(em, glyph, ui.color("text"))
 				ui.space(ui.ICON_GAP)
 				ui.next({width = ui.fill(), height = ui.px(ui.dense(em * CONTROL_EM)), text_pad = 0, font_size = math.round(em * 1.1)})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###count", fmt.value(text)))
+				ui.label(fmt.temp("{}###count", text))
 			}
 			retrying := app.stage == .Retrying
 			if app.stage != .Running && (failed > 0 || retrying) {
@@ -602,7 +602,7 @@ CONTROL_EM :: f32(2.3)
 @(private = "file")
 install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 	indent := math.round(em * MARK_EM) + math.round(em * ui.SPACE_3)
-	if ui.card_row(fmt.printf_alloc(context.temp_allocator, "###installing_%s", fmt.value(p.slug)), .Y) {
+	if ui.card_row(fmt.temp("###installing_{}", p.slug), .Y) {
 		line_next()
 		if ui.row(.Center, id = "###head") {
 			program_mark(r, em * MARK_EM, "###mark")
@@ -610,10 +610,10 @@ install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 			ui.next({width = ui.px(math.round(em * NAME_EM)), height = ui.children_sum(), axis = .Y})
 			if ui.column(id = "###words") {
 				ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), text_pad = 0})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###name", fmt.value(p.name)))
+				ui.label(fmt.temp("{}###name", p.name))
 				if ui.tags("weak") {
 					ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.3)), text_pad = 0, font_size = math.round(em * 0.86)})
-					ui.label(fmt.printf_alloc(context.temp_allocator, "%s###version", fmt.value(p.version)))
+					ui.label(fmt.temp("{}###version", p.version))
 				}
 			}
 			ui.space(ui.SPACE_3)
@@ -657,10 +657,10 @@ installed_lines :: proc(p: Program, r: Row, indent, em: f32) {
 			ui.spacer(ui.px(indent))
 			if ui.tags("weak") {
 				ui.next({width = ui.px(math.round(em * ICON_EM)), height = ui.px(math.round(em * ICON_LINE_EM)), font = ui.lucide_icons(), text_align = .Center, font_size = math.round(em * 0.86), text_pad = 0})
-				ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###where_icon", fmt.value(lucide.FOLDER)))
+				ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###where_icon", lucide.FOLDER))
 				ui.space(ui.ICON_GAP)
 				ui.next({width = ui.fill(), height = ui.px(math.round(em * ICON_LINE_EM)), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.86)})
-				ui.label(fmt.printf_alloc(context.temp_allocator, "%s###where", fmt.value(r.status.program)))
+				ui.label(fmt.temp("{}###where", r.status.program))
 			}
 		}
 	}
@@ -679,7 +679,7 @@ failure_lines :: proc(app: ^App, index: int, r: ^Row, indent, em: f32) {
 			small_icon(em, lucide.ALERT_CIRCLE, ui.color("text"))
 			ui.space(ui.ICON_GAP)
 			ui.next({width = ui.fill(), text_pad = 0})
-			ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###reason", fmt.value(failure_reason(r.output, r.phase, r.exit_code))))
+			ui.paragraph(fmt.temp("{}###reason", failure_reason(r.output, r.phase, r.exit_code)))
 		}
 		if details != "" {
 			ui.space(ui.SPACE_4)
@@ -725,9 +725,9 @@ failure_lines :: proc(app: ^App, index: int, r: ^Row, indent, em: f32) {
 failure_details :: proc(r: Row) -> string {
 	code, ran := r.exit_code.?
 	if !ran { return strings.contains(r.output, "\n") ? r.output : "" }
-	exit := fmt.printf_alloc(context.temp_allocator, i18n.tr("Exit code: %s"), fmt.value(exit_code_words(code)))
+	exit := fmt.temp(i18n.tr("Exit code: {}"), exit_code_words(code))
 	if r.output == "" { return exit }
-	return fmt.printf_alloc(context.temp_allocator, "%s\n\n%s", fmt.value(r.output), fmt.value(exit))
+	return fmt.temp("{}\n\n{}", r.output, exit)
 }
 
 // The phases of a program's install as its stepper shows them: those before the phase under way done, that one turning
@@ -843,7 +843,7 @@ section_head :: proc(em: f32, id, title: string) {
 		ui.build_box({.Draw_Background}, "###bar")
 		ui.space(ui.ICON_GAP)
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.7)), text_pad = 0, font_size = math.round(em * 1.1)})
-		ui.label(fmt.printf_alloc(context.temp_allocator, "%s###title", fmt.value(title)))
+		ui.label(fmt.temp("{}###title", title))
 	}
 }
 
@@ -854,10 +854,10 @@ section_head :: proc(em: f32, id, title: string) {
 text_scroll :: proc(em: f32, id, text: string) {
 	ui.space(ui.INNER_PAD)
 	ui.next({width = ui.fill(), height = ui.pct(1)})
-	if ui.scroll_y(fmt.printf_alloc(context.temp_allocator, "%s_scroll", fmt.value(id))) {
+	if ui.scroll_y(fmt.temp("{}_scroll", id)) {
 		ui.space(ui.SPACE_2)
 		ui.next({width = ui.fill(), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.86)})
-		ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###text", fmt.value(text)))
+		ui.paragraph(fmt.temp("{}###text", text))
 		ui.space(ui.SPACE_2)
 	}
 }
@@ -908,11 +908,11 @@ state_words :: proc(s: Status) -> string {
 	switch s.state {
 	case .Reading: return i18n.tr("Reading…")
 	case .Absent:  return i18n.tr("Not installed")
-	case .Older:   return fmt.printf_alloc(context.temp_allocator, i18n.tr("Update from %s"), fmt.value(s.installed))
+	case .Older:   return fmt.temp(i18n.tr("Update from {}"), s.installed)
 	case .Current: return i18n.tr("Installed")
-	case .Newer:   return fmt.printf_alloc(context.temp_allocator, i18n.tr("%s installed"), fmt.value(s.installed))
+	case .Newer:   return fmt.temp(i18n.tr("{} installed"), s.installed)
 	case .Repair:  return i18n.tr("Repair")
-	case .Unknown: return s.reason != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Cannot be read here: %s"), fmt.value(s.reason)) : i18n.tr("Cannot be read here")
+	case .Unknown: return s.reason != "" ? fmt.temp(i18n.tr("Cannot be read here: {}"), s.reason) : i18n.tr("Cannot be read here")
 	}
 	return ""
 }

@@ -4,5 +4,5 @@ fmt :: #import "std:format"
 
 // Where the demo says a program was installed: where trame:setup puts it for a user on Windows, in its vendor's folder.
 demo_place :: proc(p: Program) -> string {
-	return fmt.printf_alloc(context.allocator, `%%LOCALAPPDATA%%\Programs\FromentSoftware\%s\%s.exe`, fmt.value(p.name), fmt.value(p.slug))
+	return fmt.to_string(`%LOCALAPPDATA%\Programs\FromentSoftware\{}\{}.exe`, p.name, p.slug, allocator = context.allocator)
 }

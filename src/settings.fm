@@ -42,25 +42,25 @@ Settings :: struct {
 }
 
 prefs_file :: proc(allocator: Allocator = context.temp_allocator) -> string {
-	s, _ := strings.concatenate(allocator, []string{platform.user_dir(.Config, APP_FOLDER, context.temp_allocator), "/prefs"})
+	s, _ := strings.concatenate([]string{platform.user_dir(.Config, APP_FOLDER, context.temp_allocator), "/prefs"}, allocator)
 	return s
 }
 
 // The user's own themes, beside the preferences (prefs_page.Themes_File).
 themes_file :: proc(allocator: Allocator = context.temp_allocator) -> string {
-	s, _ := strings.concatenate(allocator, []string{platform.user_dir(.Config, APP_FOLDER, context.temp_allocator), "/themes.txt"})
+	s, _ := strings.concatenate([]string{platform.user_dir(.Config, APP_FOLDER, context.temp_allocator), "/themes.txt"}, allocator)
 	return s
 }
 
 // Where the palette remembers what the user chose: the user's state folder, "palette_choices.txt".
 palette_choices_path :: proc(allocator: Allocator = context.temp_allocator) -> string {
-	s, _ := strings.concatenate(allocator, []string{platform.user_dir(.State, APP_FOLDER, context.temp_allocator), "/palette_choices.txt"})
+	s, _ := strings.concatenate([]string{platform.user_dir(.State, APP_FOLDER, context.temp_allocator), "/palette_choices.txt"}, allocator)
 	return s
 }
 
 // Where the views remember how the user shows each dialog: the user's state folder, "views.txt".
 views_path :: proc(allocator: Allocator = context.temp_allocator) -> string {
-	s, _ := strings.concatenate(allocator, []string{platform.user_dir(.State, APP_FOLDER, context.temp_allocator), "/views.txt"})
+	s, _ := strings.concatenate([]string{platform.user_dir(.State, APP_FOLDER, context.temp_allocator), "/views.txt"}, allocator)
 	return s
 }
 
@@ -73,7 +73,7 @@ prefs_open :: proc(p: ^config.Prefs, args: []string, descriptions: Allocator = c
 	config.register(p, PREF_DEFS[:])
 	_, file_problems := config.load_file(p, prefs_file(), .User)
 	rest, problems = config.apply_args(p, args, context.temp_allocator)
-	collections.array_alloc_append_slice(&problems, collections.array_alloc_slice(&file_problems))
+	_ = collections.append_slice(&problems, collections.to_slice(&file_problems))
 	return
 }
 

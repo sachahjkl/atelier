@@ -64,7 +64,7 @@ Bundle :: struct {
 	made_ms:  i64,      // the same, in milliseconds since 1970 (0: it does not read as a time)
 	programs: []Program,
 	index:    archive.Index,
-	arena:    os.Growing_Arena,
+	arena:    memory.Growing_Arena,
 }
 
 Bundle_Error :: enum u8 {
@@ -76,11 +76,12 @@ Bundle_Error :: enum u8 {
 // Opens the bundle at `path` (atelier's own executable, or --bundle's file): its index and its manifest. Reads a few
 // kilobytes at the end of the file, then the manifest.
 bundle_open :: proc(path: string) -> (b: ^Bundle, err: Bundle_Error) {
-	b = memory.allocator_new(context.allocator, Bundle)
+	b, _ = memory.new(Bundle)
+	b.arena = memory.growing_arena_make(context.allocator)
 	ierr: archive.Error
 	b.index, ierr = archive.open_as(path, .Zip)
 	if ierr != .None {
-		memory.allocator_free_ptr(context.allocator, b)
+		memory.free(b)
 		return nil, .No_Bundle
 	}
 	data, rerr := archive.read(&b.index, MANIFEST, SMALL_FILE_LIMIT, context.temp_allocator)
@@ -98,15 +99,16 @@ bundle_open :: proc(path: string) -> (b: ^Bundle, err: Bundle_Error) {
 bundle_destroy :: proc(b: ^Bundle) {
 	if b == nil { return }
 	archive.index_destroy(&b.index)
-	os.growing_arena_destroy(&b.arena)
-	memory.allocator_free_ptr(context.allocator, b)
+	memory.destroy(&b.arena)
+	memory.free(b)
 }
 
 // Reads a manifest into `b` (its arena). False when it is not JSON, has another schema, or a program lacks what atelier
 // needs to install it.
 bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
-	arena_alloc := os.growing_arena_allocator(&b.arena)
-	v, err := json.parse_value(arena_alloc, data)
+	if b.arena.backing.procedure == nil { b.arena = memory.growing_arena_make(context.allocator) }
+	arena_alloc := memory.allocator(&b.arena)
+	v, err := json.parse(data, allocator = arena_alloc)
 	if err.kind != .None { return false }
 	if _, is_obj := v.(json.Object); !is_obj { return false }
 	schema := int(tk_json.integer(v, "schema", default = -1))
@@ -114,19 +116,19 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	platform := tk_json.text(v, "platform")
 	made := tk_json.text(v, "made")
 	progs_arr := tk_json.array(v, "programs")
-	progs := collections.array_alloc_make(arena_alloc, Program, progs_arr.count)
+	progs := collections.array_make(Program, json.array_len(&progs_arr), arena_alloc)
 	for elem in json.array_slice(&progs_arr) {
 		if _, elem_obj := elem.(json.Object); !elem_obj { return false }
 		lic_arr := tk_json.array(elem, "licences")
-		lics := collections.array_alloc_make(arena_alloc, Licence, lic_arr.count)
+		lics := collections.array_make(Licence, json.array_len(&lic_arr), arena_alloc)
 		for l in json.array_slice(&lic_arr) {
-			collections.array_alloc_append(&lics, Licence{
+			_ = collections.append(&lics, Licence{
 				title = tk_json.text(l, "title"),
 				file  = tk_json.text(l, "file"),
 			})
 		}
 		bes_arr := tk_json.array(elem, "beside")
-		bes := collections.array_alloc_make(arena_alloc, Beside, bes_arr.count)
+		bes := collections.array_make(Beside, json.array_len(&bes_arr), arena_alloc)
 		for x in json.array_slice(&bes_arr) {
 			item := Beside{
 				file   = tk_json.text(x, "file"),
@@ -135,7 +137,7 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 			}
 			name := item.file[strings.last_index_byte(item.file, '/') + 1:]
 			if item.size < 0 || !sha256_ok(item.sha256) || !slug_ok(strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(name, ".dll"), ".com"), ".exe")) { return false }
-			collections.array_alloc_append(&bes, item)
+			_ = collections.append(&bes, item)
 		}
 		p := Program{
 			slug       = tk_json.text(elem, "slug"),
@@ -148,16 +150,16 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 			size       = tk_json.integer(elem, "size"),
 			sha256     = tk_json.text(elem, "sha256"),
 			logo       = tk_json.text(elem, "logo"),
-			licences   = collections.array_alloc_slice(&lics),
-			beside     = collections.array_alloc_slice(&bes),
+			licences   = collections.to_slice(&lics),
+			beside     = collections.to_slice(&bes),
 			own        = false,
 		}
 		// (a file without its size and SHA-256 cannot be checked once taken out: such a manifest is refused whole. The
 		// slug atelier is atelier's own row, on the command line too)
 		if p.slug == "" || p.name == "" || p.version == "" || p.file == "" || p.size <= 0 || !slug_ok(p.slug) || !sha256_ok(p.sha256) || p.slug == APP_NAME { return false }
-		collections.array_alloc_append(&progs, p)
+		_ = collections.append(&progs, p)
 	}
-	b.schema, b.platform, b.made, b.programs = schema, platform, made, collections.array_alloc_slice(&progs)
+	b.schema, b.platform, b.made, b.programs = schema, platform, made, collections.to_slice(&progs)
 	if inst, ok := time.parse_instant(made); ok {
 		sec, nsec := time.instant_to_unix_seconds(inst)
 		b.made_ms = sec * 1000 + i64(nsec / 1_000_000)
@@ -183,12 +185,12 @@ take_out_beside :: proc(b: ^Bundle, p: Program, folder: string) -> (why: string)
 	for x in p.beside {
 		data, err := archive.read(&b.index, x.file, allocator = context.allocator)
 		if err != .None { return i18n.tr("a file that goes beside the program cannot be read from the bundle") }
-		defer memory.allocator_free_slice(context.allocator, data)
+		defer memory.free(data)
 		if i64(len(data)) != x.size || update.sha256_hex(data, context.temp_allocator) != x.sha256 {
 			return i18n.tr("a file that goes beside the program is damaged in the bundle")
 		}
 		out := join(folder, x.file[strings.last_index_byte(x.file, '/') + 1:], context.temp_allocator)
-		if !os.write_entire_file(out, data) { return i18n.tr("a file that goes beside the program cannot be written to the scratch folder") }
+		if os.write_entire_file(out, data) != .None { return i18n.tr("a file that goes beside the program cannot be written to the scratch folder") }
 	}
 	return ""
 }
@@ -226,7 +228,7 @@ flake_of :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> s
 	rest := strings.trim_right(p.repository[len(PREFIX):], "/")
 	rest = strings.trim_suffix(rest, ".git")
 	if rest == "" { return "" }
-	s, _ := strings.concatenate(allocator, []string{"github:", rest})
+	s, _ := strings.concatenate([]string{"github:", rest}, allocator)
 	return s
 }
 
@@ -234,6 +236,6 @@ flake_of :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> s
 nix_line :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> string {
 	flake := flake_of(p, context.temp_allocator)
 	if flake == "" { return "" }
-	s, _ := strings.concatenate(allocator, []string{"nix profile add ", flake})
+	s, _ := strings.concatenate([]string{"nix profile add ", flake}, allocator)
 	return s
 }

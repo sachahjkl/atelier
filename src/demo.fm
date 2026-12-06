@@ -44,7 +44,7 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 		#partial switch s.state {
 		case .Older:   s.installed = demo_version(p.version, -1)
 		case .Newer:   s.installed = demo_version(p.version, +1)
-		case .Current: s.installed = strings.clone_or_empty(context.allocator, p.version)
+		case .Current: s.installed, _ = strings.clone(p.version)
 		}
 		row_status(&r, s)
 	}
@@ -73,10 +73,10 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 			r.details = true
 			continue
 		}
-		memory.allocator_free_string(context.allocator, r.output)
+		memory.free(r.output)
 		r.output, r.exit_code = "", nil
 		r.result = .Installed
-		memory.allocator_free_string(context.allocator, r.status.program)
+		memory.free(r.status.program)
 		r.status.program = demo_place(app.programs[i])
 	}
 	install_finished(app)
@@ -85,33 +85,35 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 // A failed install of the demo: what a program's --install says when its folder cannot be written, and its exit code.
 @(private = "file")
 demo_fail :: proc(r: ^Row, p: Program) {
-	memory.allocator_free_string(context.allocator, r.output)
+	memory.free(r.output)
 	r.result, r.phase, r.exit_code = .Failed, .Install, 1
 	place := demo_place(p)
-	defer memory.allocator_free_string(context.allocator, place)
-	r.output = fmt.printf_alloc(context.allocator, "%s: the install failed: the install folder cannot be written: permission denied\n  folder: %s\n  the program, its menu entry and its record are left as they were", fmt.value(p.name), fmt.value(place))
+	defer memory.free(place)
+	r.output = fmt.to_string("{}: the install failed: the install folder cannot be written: permission denied\n  folder: {}\n  the program, its menu entry and its record are left as they were", p.name, place, allocator = context.allocator)
 }
 
 // A newer suite on offer in the demo: the next atelier, which carries the first two programs at their next version.
 @(private = "file")
 demo_suite :: proc(app: ^App) {
 	app.suite_version = demo_version(APP_VERSION, +1)
-	newer := collections.array_alloc_make(context.allocator, Newer_Program, 2)
+	newer := collections.array_make(Newer_Program, 2, context.allocator)
 	for p in app.programs {
 		if p.own { continue }
 		if newer.count == 2 { break }
-		collections.array_alloc_append(&newer, Newer_Program{strings.clone_or_empty(context.allocator, p.slug), strings.clone_or_empty(context.allocator, p.name), demo_version(p.version, +1)})
+		slug_c, _ := strings.clone(p.slug)
+		name_c, _ := strings.clone(p.name)
+		_ = collections.append(&newer, Newer_Program{slug_c, name_c, demo_version(p.version, +1)})
 	}
-	app.suite_newer = collections.array_alloc_slice(&newer)
+	app.suite_newer = collections.to_slice(&newer)
 }
 
 // The question of the demo: the first two carried programs chosen run.
 @(private = "file")
 demo_ask :: proc(app: ^App) {
-	for i in collections.array_alloc_slice(&app.batch) {
+	for i in collections.to_slice(&app.batch) {
 		if app.programs[i].own { continue }
 		if app.asking.count == 2 { break }
-		collections.array_alloc_append(&app.asking, i)
+		_ = collections.append(&app.asking, i)
 	}
 	app.look = look_next(look_next(app.look, .Start), .Some_Run)
 }
@@ -119,9 +121,9 @@ demo_ask :: proc(app: ^App) {
 // The Installing step of the demo, as it looks halfway through installs side by side: each program at another phase,
 // the first one done. The programs the question named close first. With the case Failure, one has failed.
 demo_install :: proc(app: ^App) {
-	for i in collections.array_alloc_slice(&app.asking) { app.rows[i].close = true }
-	collections.array_alloc_clear(&app.batch)
-	collections.array_alloc_clear(&app.asking)
+	for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
+	collections.clear(&app.batch)
+	collections.clear(&app.asking)
 	n := 0
 	for &r, i in app.rows {
 		if r.result != .Waiting { continue }
@@ -133,7 +135,7 @@ demo_install :: proc(app: ^App) {
 		switch n {
 		case 0:
 			r.result = .Installed
-			memory.allocator_free_string(context.allocator, r.status.program)
+			memory.free(r.status.program)
 			r.status.program = demo_place(app.programs[i])
 		case 1:  r.result, r.phase = .Installing, .Check
 		case 2:
@@ -152,27 +154,27 @@ demo_go :: proc(app: ^App) {
 		app_step(app, .Next)
 		return
 	}
-	for i in collections.array_alloc_slice(&app.batch) {
+	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
 		if r.result != .Retrying { continue }
 		r.result = result_next(result_next(r.result, .Start), .Succeed)
-		memory.allocator_free_string(context.allocator, r.status.program)
+		memory.free(r.status.program)
 		r.status.program = demo_place(app.programs[i])
 	}
-	collections.array_alloc_clear(&app.batch)
-	collections.array_alloc_clear(&app.asking)
+	collections.clear(&app.batch)
+	collections.clear(&app.asking)
 	install_finished(app)
 }
 
 // A version next to `v`: its last number one lower (`delta` -1) or one higher (+1); "0.9.0" when `v` reads as none.
 @(private = "file")
 demo_version :: proc(v: string, delta: int) -> string {
-	parts := strings.split_alloc(context.temp_allocator, v, ".")
-	if len(parts) != 3 { return strings.clone_or_empty(context.allocator, "0.9.0") }
+	parts, _ := strings.split(v, ".", context.temp_allocator)
+	if len(parts) != 3 { s, _ := strings.clone("0.9.0"); return s }
 	n := [3]int{}
 	for p, i in parts {
 		x, ok := strconv.parse_int(p)
-		if !ok { return strings.clone_or_empty(context.allocator, "0.9.0") }
+		if !ok { s, _ := strings.clone("0.9.0"); return s }
 		n[i] = x
 	}
 	switch {
@@ -181,5 +183,5 @@ demo_version :: proc(v: string, delta: int) -> string {
 	case n[1] > 0:   n[1] -= 1
 	case n[0] > 0:   n[0] -= 1
 	}
-	return fmt.printf_alloc(context.allocator, "%d.%d.%d", fmt.value(n[0]), fmt.value(n[1]), fmt.value(n[2]))
+	return fmt.to_string("{}.{}.{}", n[0], n[1], n[2], allocator = context.allocator)
 }

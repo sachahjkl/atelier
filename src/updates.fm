@@ -69,7 +69,7 @@ update_check_asked :: proc(app: ^App) {
 // (offline); the rest is update.notice's.
 suite_notice :: proc(st: update.Status) -> (words: string, bad: bool) {
 	if st.asked && !st.install && st.phase == .Idle {
-		if st.failed { return fmt.printf_alloc(context.temp_allocator, i18n.tr("The updates cannot be checked: %s."), fmt.value(st.result)), true }
+		if st.failed { return fmt.temp(i18n.tr("The updates cannot be checked: {}."), st.result), true }
 		return i18n.tr("Everything is up to date."), false
 	}
 	return update.notice(st)
@@ -96,39 +96,39 @@ suite_update_possible :: proc(app: ^App) -> bool {
 // Reads, on a worker, the manifest published beside the newer atelier's release: what its bundle carries. It is not
 // signed: it decides only what the window shows. When it cannot be read, the banner names atelier's version alone.
 suite_read :: proc(app: ^App, version: string) {
-	memory.allocator_free_string(context.allocator, app.suite_version)
-	app.suite_version = strings.clone_or_empty(context.allocator, version)
+	memory.free(app.suite_version)
+	app.suite_version, _ = strings.clone(version)
 	newer_destroy(app.suite_newer)
 	app.suite_newer = nil
 	Suite_Job :: struct { url, version, agent: string, carried: []Program, newer: []Newer_Program }
-	j := memory.allocator_new(context.allocator, Suite_Job)
+	j, _ := memory.new(Suite_Job)
 	folder := app.updates.folder
 	if !strings.has_suffix(folder, "/") {
-		folder, _ = strings.concatenate(context.temp_allocator, []string{folder, "/"})
+		folder, _ = strings.concatenate([]string{folder, "/"}, context.temp_allocator)
 	}
-	j.url, _ = strings.concatenate(context.allocator, []string{folder, suite_manifest_name(version, update.PLATFORM)})
-	j.version = strings.clone_or_empty(context.allocator, version)
-	j.agent = fmt.printf_alloc(context.allocator, "atelier/%s", fmt.value(APP_VERSION))
+	j.url, _ = strings.concatenate([]string{folder, suite_manifest_name(version, update.PLATFORM)}, context.allocator)
+	j.version, _ = strings.clone(version)
+	j.agent = fmt.to_string("atelier/{}", APP_VERSION, allocator = context.allocator)
 	// (the App's, read only: the bundle's strings live as long as the App, which waits for its tasks)
 	j.carried = app.programs
 	lost :: proc(data: rawptr) {
 		j := (^Suite_Job)(data)
-		memory.allocator_free_string(context.allocator, j.url)
-		memory.allocator_free_string(context.allocator, j.version)
-		memory.allocator_free_string(context.allocator, j.agent)
+		memory.free(j.url)
+		memory.free(j.version)
+		memory.free(j.agent)
 		newer_destroy(j.newer)
-		memory.allocator_free_ptr(context.allocator, j)
+		memory.free(j)
 	}
 	ui.task(&app.main.state, proc(data: rawptr) {
 		j := (^Suite_Job)(data)
 		status, body, err := http.get(j.url, {max_bytes = SMALL_FILE_LIMIT, user_agent = j.agent, timeout = SUITE_READ_TIMEOUT}, context.temp_allocator)
 		if err != .None || status != 200 {
-			log.warn(fmt.printf_alloc(context.temp_allocator, "%s cannot be read (%d, %d): the banner names atelier alone", fmt.value(j.url), fmt.value(int(err)), fmt.value(status)))
+			log.warnf("{} cannot be read ({}, {}): the banner names atelier alone", j.url, int(err), status)
 			return
 		}
 		ok: bool
 		j.newer, ok = suite_newer_of(j.carried, body)
-		if !ok { log.warn(fmt.printf_alloc(context.temp_allocator, "%s does not read as a manifest", fmt.value(j.url))) }
+		if !ok { log.warnf("{} does not read as a manifest", j.url) }
 	}, proc(data: rawptr, _: u64) {
 		j := (^Suite_Job)(data)
 		defer lost(j)

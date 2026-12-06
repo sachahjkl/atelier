@@ -6,5 +6,5 @@ fmt :: #import "std:format"
 // Where the demo says a program was installed: where trame:setup puts it for a user on Linux, in its vendor's folder (the
 // demo's pictures are made on Linux).
 demo_place :: proc(p: Program) -> string {
-	return fmt.printf_alloc(context.allocator, "~/.local/opt/FromentSoftware/%s/%s", fmt.value(p.name), fmt.value(p.slug))
+	return fmt.to_string("~/.local/opt/FromentSoftware/{}/{}", p.name, p.slug, allocator = context.allocator)
 }

@@ -14,12 +14,12 @@ make_runnable :: proc(path: string) -> bool {
 // a library path set for atelier (a development shell, a launcher's wrapper) would load another C library's pieces into
 // it, and it would not start.
 child_env :: proc(allocator: Allocator = context.temp_allocator) -> []string {
-	all, ok := os.environ_list(allocator)
-	if !ok { return nil }
-	out := collections.array_alloc_make(allocator, string, len(all))
+	all, err := os.environ_list(allocator)
+	if err != .None { return nil }
+	out := collections.array_make(string, len(all), allocator)
 	for e in all {
 		if strings.has_prefix(e, "LD_LIBRARY_PATH=") || strings.has_prefix(e, "LD_PRELOAD=") { continue }
-		collections.array_alloc_append(&out, e)
+		_ = collections.append(&out, e)
 	}
-	return collections.array_alloc_slice(&out)
+	return collections.to_slice(&out)
 }
