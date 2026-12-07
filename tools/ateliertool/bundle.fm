@@ -17,7 +17,6 @@ time :: #import "std:temporal"
 archive :: #import "trame:archive"
 cli :: #import "trame:cli"
 fsx :: #import "trame:fsx"
-tk_json :: #import "trame:json"
 toolbox :: #import "trame:toolbox"
 
 DOWNLOADS :: "build/downloads"
@@ -143,48 +142,48 @@ make_bundle :: proc(platform, out, host: string) -> bool {
 @(private = "file")
 marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
 	b := strings.builder_make(0, allocator)
-	w := tk_json.writer_make(&b, "  ")
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "schema"); tk_json.write_integer(&w, i64(m.schema))
-	tk_json.key(&w, "platform"); tk_json.write_text(&w, m.platform)
-	tk_json.key(&w, "made"); tk_json.write_text(&w, m.made)
-	tk_json.key(&w, "programs")
-	tk_json.begin_array(&w)
+	w := json.writer_make(&b, 2)
+	json.write_object_begin(&w)
+	json.write_key(&w, "schema"); json.write_int(&w, i64(m.schema))
+	json.write_key(&w, "platform"); json.write_string(&w, m.platform)
+	json.write_key(&w, "made"); json.write_string(&w, m.made)
+	json.write_key(&w, "programs")
+	json.write_array_begin(&w)
 	for p in m.programs {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "slug"); tk_json.write_text(&w, p.slug)
-		tk_json.key(&w, "name"); tk_json.write_text(&w, p.name)
-		tk_json.key(&w, "tagline"); tk_json.write_text(&w, p.tagline)
-		tk_json.key(&w, "version"); tk_json.write_text(&w, p.version)
-		tk_json.key(&w, "repository"); tk_json.write_text(&w, p.repository)
-		tk_json.key(&w, "site"); tk_json.write_text(&w, p.site)
-		tk_json.key(&w, "file"); tk_json.write_text(&w, p.file)
-		tk_json.key(&w, "size"); tk_json.write_integer(&w, p.size)
-		tk_json.key(&w, "sha256"); tk_json.write_text(&w, p.sha256)
-		tk_json.key(&w, "logo"); tk_json.write_text(&w, p.logo)
-		tk_json.key(&w, "licences")
-		tk_json.begin_array(&w)
+		json.write_object_begin(&w)
+		json.write_key(&w, "slug"); json.write_string(&w, p.slug)
+		json.write_key(&w, "name"); json.write_string(&w, p.name)
+		json.write_key(&w, "tagline"); json.write_string(&w, p.tagline)
+		json.write_key(&w, "version"); json.write_string(&w, p.version)
+		json.write_key(&w, "repository"); json.write_string(&w, p.repository)
+		json.write_key(&w, "site"); json.write_string(&w, p.site)
+		json.write_key(&w, "file"); json.write_string(&w, p.file)
+		json.write_key(&w, "size"); json.write_int(&w, p.size)
+		json.write_key(&w, "sha256"); json.write_string(&w, p.sha256)
+		json.write_key(&w, "logo"); json.write_string(&w, p.logo)
+		json.write_key(&w, "licences")
+		json.write_array_begin(&w)
 		for l in p.licences {
-			tk_json.begin_object(&w)
-			tk_json.key(&w, "title"); tk_json.write_text(&w, l.title)
-			tk_json.key(&w, "file"); tk_json.write_text(&w, l.file)
-			tk_json.end_object(&w)
+			json.write_object_begin(&w)
+			json.write_key(&w, "title"); json.write_string(&w, l.title)
+			json.write_key(&w, "file"); json.write_string(&w, l.file)
+			json.write_object_end(&w)
 		}
-		tk_json.end_array(&w)
-		tk_json.key(&w, "beside")
-		tk_json.begin_array(&w)
+		json.write_array_end(&w)
+		json.write_key(&w, "beside")
+		json.write_array_begin(&w)
 		for bes in p.beside {
-			tk_json.begin_object(&w)
-			tk_json.key(&w, "file"); tk_json.write_text(&w, bes.file)
-			tk_json.key(&w, "size"); tk_json.write_integer(&w, bes.size)
-			tk_json.key(&w, "sha256"); tk_json.write_text(&w, bes.sha256)
-			tk_json.end_object(&w)
+			json.write_object_begin(&w)
+			json.write_key(&w, "file"); json.write_string(&w, bes.file)
+			json.write_key(&w, "size"); json.write_int(&w, bes.size)
+			json.write_key(&w, "sha256"); json.write_string(&w, bes.sha256)
+			json.write_object_end(&w)
 		}
-		tk_json.end_array(&w)
-		tk_json.end_object(&w)
+		json.write_array_end(&w)
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -192,12 +191,12 @@ marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
 parse_manifest_programs :: proc(text: string, allocator: Allocator) -> (programs: []Bundle_Program, ok: bool) {
 	v, err := json.parse(text, allocator = allocator)
 	if err.kind != .None { return nil, false }
-	arr := tk_json.array(v, "programs")
+	arr := json.array(v, "programs")
 	out := collections.array_make(Bundle_Program, json.array_len(&arr), allocator)
 	for elem in json.array_slice(&arr) {
 		_ = collections.append(&out, Bundle_Program{
-			slug    = tk_json.text(elem, "slug"),
-			version = tk_json.text(elem, "version"),
+			slug    = json.text(elem, "slug"),
+			version = json.text(elem, "version"),
 		})
 	}
 	return collections.to_slice(&out), true
@@ -380,10 +379,10 @@ release_file :: proc(repo, tag, platform: string) -> (r: Release_File, ok: bool)
 		v, err := json.parse(text, allocator = context.temp_allocator)
 		if err.kind != .None { return }
 		r = {
-			version = tk_json.text(v, "version"),
-			file    = tk_json.text(v, "file"),
-			size    = tk_json.integer(v, "size"),
-			sha256  = tk_json.text(v, "sha256"),
+			version = json.text(v, "version"),
+			file    = json.text(v, "file"),
+			size    = json.integer(v, "size"),
+			sha256  = json.text(v, "sha256"),
 		}
 		return r, r.file != "" && len(r.sha256) == 64
 	}

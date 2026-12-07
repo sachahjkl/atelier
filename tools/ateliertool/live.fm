@@ -17,7 +17,7 @@ time :: #import "std:temporal"
 cdp :: #import "trame:cdp"
 cli :: #import "trame:cli"
 fsx :: #import "trame:fsx"
-tk_json :: #import "trame:json"
+#import "std:encoding/json"
 toolbox :: #import "trame:toolbox"
 
 LIVE_DIR :: "build/live"
@@ -208,7 +208,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 			if len(found) == 0 {
 				return toolbox.check(checks, false, "window has button {:q}", click)
 			}
-			if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, tk_json.quote(click), len(found) - 1)); !ok {
+			if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, (json.quote(click, context.temp_allocator) or_else `""`), len(found) - 1)); !ok {
 				return toolbox.check(checks, false, "window clicks {:q}", click)
 			}
 		}
@@ -271,7 +271,7 @@ live_click_exact :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, text: string) 
 		cdp.shot(c, shot)
 		return toolbox.check(checks, false, "window has exact button {:q} (the window: {})", text, shot)
 	}
-	if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, tk_json.quote(text), i)); !ok {
+	if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, (json.quote(text, context.temp_allocator) or_else `""`), i)); !ok {
 		return toolbox.check(checks, false, "window clicks {:q}", text)
 	}
 	return toolbox.check(checks, true, "clicked {}", text)

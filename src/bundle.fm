@@ -11,7 +11,6 @@
 time :: #import "std:temporal"
 archive :: #import "trame:archive"
 i18n :: #import "trame:i18n"
-tk_json :: #import "trame:json"
 update :: #import "trame:update"
 
 // Where the manifest is in the zip.
@@ -111,45 +110,45 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	v, err := json.parse(data, allocator = arena_alloc)
 	if err.kind != .None { return false }
 	if _, is_obj := v.(json.Object); !is_obj { return false }
-	schema := int(tk_json.integer(v, "schema", default = -1))
+	schema := int(json.integer(v, "schema", default = -1))
 	if schema != SCHEMA { return false }
-	platform := tk_json.text(v, "platform")
-	made := tk_json.text(v, "made")
-	progs_arr := tk_json.array(v, "programs")
+	platform := json.text(v, "platform")
+	made := json.text(v, "made")
+	progs_arr := json.array(v, "programs")
 	progs := collections.array_make(Program, json.array_len(&progs_arr), arena_alloc)
 	for elem in json.array_slice(&progs_arr) {
 		if _, elem_obj := elem.(json.Object); !elem_obj { return false }
-		lic_arr := tk_json.array(elem, "licences")
+		lic_arr := json.array(elem, "licences")
 		lics := collections.array_make(Licence, json.array_len(&lic_arr), arena_alloc)
 		for l in json.array_slice(&lic_arr) {
 			_ = collections.append(&lics, Licence{
-				title = tk_json.text(l, "title"),
-				file  = tk_json.text(l, "file"),
+				title = json.text(l, "title"),
+				file  = json.text(l, "file"),
 			})
 		}
-		bes_arr := tk_json.array(elem, "beside")
+		bes_arr := json.array(elem, "beside")
 		bes := collections.array_make(Beside, json.array_len(&bes_arr), arena_alloc)
 		for x in json.array_slice(&bes_arr) {
 			item := Beside{
-				file   = tk_json.text(x, "file"),
-				size   = tk_json.integer(x, "size", default = -1),
-				sha256 = tk_json.text(x, "sha256"),
+				file   = json.text(x, "file"),
+				size   = json.integer(x, "size", default = -1),
+				sha256 = json.text(x, "sha256"),
 			}
 			name := item.file[strings.last_index_byte(item.file, '/') + 1:]
 			if item.size < 0 || !sha256_ok(item.sha256) || !slug_ok(strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(name, ".dll"), ".com"), ".exe")) { return false }
 			_ = collections.append(&bes, item)
 		}
 		p := Program{
-			slug       = tk_json.text(elem, "slug"),
-			name       = tk_json.text(elem, "name"),
-			tagline    = tk_json.text(elem, "tagline"),
-			version    = tk_json.text(elem, "version"),
-			repository = tk_json.text(elem, "repository"),
-			site       = tk_json.text(elem, "site"),
-			file       = tk_json.text(elem, "file"),
-			size       = tk_json.integer(elem, "size"),
-			sha256     = tk_json.text(elem, "sha256"),
-			logo       = tk_json.text(elem, "logo"),
+			slug       = json.text(elem, "slug"),
+			name       = json.text(elem, "name"),
+			tagline    = json.text(elem, "tagline"),
+			version    = json.text(elem, "version"),
+			repository = json.text(elem, "repository"),
+			site       = json.text(elem, "site"),
+			file       = json.text(elem, "file"),
+			size       = json.integer(elem, "size"),
+			sha256     = json.text(elem, "sha256"),
+			logo       = json.text(elem, "logo"),
 			licences   = collections.to_slice(&lics),
 			beside     = collections.to_slice(&bes),
 			own        = false,
