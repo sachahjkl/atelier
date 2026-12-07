@@ -3,7 +3,7 @@
 // The preferences: one registry (trame:config). The user's file is <config>/FromentSoftware/Atelier/prefs (`atelier set <name> <value>`
 // writes it); `--pref name=value` overrides it for one run. The look, the text, the window, the scrolling, the input, the
 // delays, the rendering, the updates and the language are the toolkit's standard settings (prefs_page.standard_register,
-// gui_toolkit docs/settings.md), as in every program of the suite; atelier adds its own after them.
+// trame docs/settings.md), as in every program of the suite; atelier adds its own after them.
 
 config :: #import "trame:config"
 i18n :: #import "trame:i18n"

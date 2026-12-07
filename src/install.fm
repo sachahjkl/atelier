@@ -138,7 +138,7 @@ status_parse :: proc(code: int, text: string, carried: string, allocator: Alloca
 	installed := status_field(text, "version")
 	program := status_field(text, "program")
 	s.running = status_field(text, "running") == "true"
-	// (the words of the first line say the state; a program built on gui_toolkit 0.278.0 or later exits 1 for "to
+	// (the words of the first line say the state; a program built on trame 0.278.0 or later exits 1 for "to
 	// repair" as for "not installed", so the code alone no longer tells them apart. The code stays the answer of a
 	// program whose first line says neither)
 	first_line := strings.trim_space(text)

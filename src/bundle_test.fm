@@ -29,7 +29,7 @@ bundle_write :: proc(t: ^testing.T, dir: string, manifest: string, program: []u8
 	archive.zip_begin(&w, out, after = host)
 	if manifest != "" { archive.zip_add(&w, MANIFEST, transmute([]u8)manifest) }
 	archive.zip_add(&w, "papier/papier", program, mode = 0o755)
-	if beside != nil { archive.zip_add(&w, "papier/gt_webp.dll", beside) }
+	if beside != nil { archive.zip_add(&w, "papier/trame_webp.dll", beside) }
 	archive.zip_add(&w, "papier/LICENSE", transmute([]u8)string("MIT License\n\nCopyright (c) 2026\n"))
 	testing.expect_value(t, archive.zip_end(&w), archive.Error.None)
 	return out
@@ -93,7 +93,7 @@ manifest_beside :: proc(program: []u8, beside_size: int, beside_sha: string) -> 
  "programs": [{{"slug": "papier", "name": "Papier", "tagline": "A fast clipboard history.",
    "version": "0.23.2", "repository": "https://github.com/sachahjkl/papier", "site": "https://papier.froment.software/",
    "file": "papier/papier", "size": {}, "sha256": "{}",
-   "beside": [{{"file": "papier/gt_webp.dll", "size": {}, "sha256": "{}"}}],
+   "beside": [{{"file": "papier/trame_webp.dll", "size": {}, "sha256": "{}"}}],
    "licences": [{{"title": "MIT License", "file": "papier/LICENSE"}}]}}]}}`, len(program), update.sha256_hex(program, context.temp_allocator), beside_size, beside_sha)
 }
 
@@ -110,12 +110,12 @@ what_goes_beside_a_program_is_taken_out_checked :: proc(t: ^testing.T) {
 	p := b.programs[0]
 	testing.expect_value(t, len(p.beside), 1)
 	if len(p.beside) != 1 { return }
-	testing.expect_value(t, p.beside[0].file, "papier/gt_webp.dll")
+	testing.expect_value(t, p.beside[0].file, "papier/trame_webp.dll")
 	// (written beside the program, under its last name)
 	good := join(dir, "good", context.temp_allocator)
 	testing.expect(t, os.make_directory(good) == .None)
 	testing.expect_value(t, take_out_beside(b, p, good), "")
-	written, rok := fsx.read_all(join(good, "gt_webp.dll", context.temp_allocator), context.temp_allocator)
+	written, rok := fsx.read_all(join(good, "trame_webp.dll", context.temp_allocator), context.temp_allocator)
 	testing.expect(t, rok && string(written) == string(dll), "the file beside is the bundle's")
 
 	// (a SHA-256 that is not the file's: refused, and nothing written)
@@ -130,7 +130,7 @@ what_goes_beside_a_program_is_taken_out_checked :: proc(t: ^testing.T) {
 	if bad == nil { return }
 	defer bundle_destroy(bad)
 	testing.expect(t, take_out_beside(bad, bad.programs[0], wrong) != "", "a file beside whose SHA-256 differs is refused")
-	testing.expect(t, !os.exists(join(wrong, "gt_webp.dll", context.temp_allocator)), "a refused file is not written")
+	testing.expect(t, !os.exists(join(wrong, "trame_webp.dll", context.temp_allocator)), "a refused file is not written")
 }
 
 @(test)

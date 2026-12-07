@@ -50,7 +50,7 @@ Program :: struct {
 	logo:       string,   // its path in the zip ("": none)
 	licences:   []Licence,
 	beside:     []Beside,   // what goes beside it in its folder (none on Linux)
-	// atelier itself, the first row of the list (own.fm): its file is the running program, not the bundle's. Never
+	// atelier itself, the first row of the list: its file is the running program, not the bundle's. Never
 	// read from a manifest
 	own:        bool,
 }

@@ -4,7 +4,7 @@
 // the vendor's folder, as the others (%LOCALAPPDATA%\Programs\FromentSoftware\Atelier, ~/.local/opt/FromentSoftware/Atelier
 // on Linux), its menu entry, its record (Settings > Apps, whose
 // Uninstall runs `atelier --setup`), and on the PATH when the person ticks it. The person opens it again from the menu to
-// add a program later. No start offers it in a dialog: atelier's own row of the Programs step installs it (own.fm).
+// add a program later. No start offers it in a dialog: atelier's own row of the Programs step installs it.
 // The settings' Installation page shows the install and acts on it.
 //
 // The install copies the running file: the program and its bundle after it. The installed copy carries the programs.

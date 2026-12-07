@@ -60,8 +60,8 @@ App :: struct {
 	programs:          []Program,             // atelier's own first (own_program), then the bundle's in its order; empty without a bundle
 	rows:              []Row,                 // one per program of `programs`, in its order
 	step:              Step,
-	stage:             Install_Stage,         // Installing: whether the installs are under way (wizard.fm)
-	look:              Look,                  // the look for the programs that run, one at a time (wizard.fm)
+	stage:             Install_Stage,         // Installing: whether the installs are under way
+	look:              Look,                  // the look for the programs that run, one at a time
 	batch:             collections.Array(int),// the rows of the look under way: they start once it ends
 	asking:            collections.Array(int),// the rows of the batch whose copy runs: the question names them
 	uninstall_ask:     Uninstall_Ask,         // Programs: the confirmation for one row's uninstall, one at a time
@@ -79,7 +79,7 @@ App :: struct {
 	theme_shown:       ui.Theme_Shown,
 	crash_bar:         crash_bar.Bar,         // the last run's crash, said in a bar at the top of the window
 
-	// the preferences and the settings (settings.fm, settings_view.fm)
+	// the preferences and the settings
 	files:            prefs_page.Program_Files,     // the program's config and state files (owned by run)
 	prefs:            config.Prefs,
 	prefs_writer:     config.User_Writer,           // the preferences file, written off the window's thread when they change
@@ -94,26 +94,26 @@ App :: struct {
 	announcer:     ui.Announcer,                 // where the update's notices are said (general.messages)
 	placement:     prefs_page.Placement_Keeper,  // the window's place, the toolkit's window.placement
 
-	// the palette and the dialogs (actions.fm)
+	// the palette and the dialogs
 	views:         ui.Views,
 	palette:       ui.Command_Palette,
 	palette_state: Palette_State,
 	sheet:         ui.Shortcuts_Sheet,           // F1: the sheet of the keys
 	keymap:        ui.Keymap,                    // the person's keys and aliases (keys.custom, keys.aliases), set from the palette
 
-	// atelier's own install and updates (setup_view.fm, updates.fm)
+	// atelier's own install and updates
 	install:        prefs_page.Install,
 	updates:        prefs_page.Updates,          // its updater nil in the demo
 	update_phase:   update.Phase,                // the updater's phase last said, for the builds (they never ask the updater)
 	start:          ^host.Program_Start,         // its restart_after_exit starts this program again once it has ended
 
-	// the suite's updates (updates.fm, suite.fm)
+	// the suite's updates
 	suite_version: string,                       // the newer atelier on offer whose programs were asked ("": none; owned)
 	suite_newer:   []Newer_Program,              // what it carries that is newer than this copy (owned)
 	suite_asked:   bool,                         // "Update atelier and the programs": the new copy starts once it is in place
 	after_update:  bool,                         // this run is the new copy (--after-update): its line on the Programs step
 
-	// the debug panels (debug_panels.fm)
+	// the debug panels
 	fail_next:     bool,                         // the next install job fails before its Unpack, through its real answer
 	debug_suite:   string,                       // the version "Read this suite" reads (the debug surface's copy: never freed here)
 }
@@ -171,7 +171,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	ui.views_init(&app.views, {path = app.files.views})
 	ui.set_views(&h.state, &app.views)
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
-	// the programs' "Open" lines are known when their table is made, actions.fm)
+	// the programs' "Open" lines are known when their table is made, action handling)
 	ui.keymap_known(&app.keymap, slice.enumerated_array(&ACTIONS))
 	ui.keymap_use(&h.state, &app.keymap)
 	app.announcer = {mode = app.settings.messages, window = h.win, state = &h.state}
@@ -296,7 +296,7 @@ THEME_ATELIER :: ui.Theme_Def{"atelier",
 @(private = "file")
 themes_list: []ui.Theme_Def
 
-// The themes the window can show: atelier's, then the toolkit's (gui_toolkit docs/themes.md).
+// The themes the window can show: atelier's, then the toolkit's (trame docs/themes.md).
 themes :: proc() -> []ui.Theme_Def {
 	if len(themes_list) == 0 {
 		themes_list, _ = memory.make_slice(ui.Theme_Def, len(ui.THEMES) + 1, os.heap_allocator())

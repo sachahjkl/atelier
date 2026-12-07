@@ -1,8 +1,8 @@
 // atelier: the suite of Froment Software's desktop programs as one download (src/md/README.md).
 //
 // The release is this program with a zip written after its own bytes: the programs it carries, their logos and
-// licences (bundle.fm). The window (app.fm, view.fm) lets the person choose the programs, shows their licences,
-// then has each one install itself (`<program> --install`, install.fm), all at once, each on a worker.
+// licences. The window lets the person choose the programs, shows their licences,
+// then has each one install itself (`<program> --install`), all at once, each on a worker.
 #module atelier
 
 #import "std:collections"

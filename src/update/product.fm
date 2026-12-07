@@ -1,6 +1,6 @@
 // What atelier is to the toolkit's update package (trame:update, docs/update.md): its name in the manifests and the release's
 // file names, what its signatures cover, and the public half of its update key (ateliertool update keygen; the private
-// half is in secrets/production.yaml and the release workflow's secret UPDATE_SIGNING_KEY). The program checks with it (updates.fm), ateliertool signs
+// half is in secrets/production.yaml and the release workflow's secret UPDATE_SIGNING_KEY). The program checks with it, ateliertool signs
 // with it (ateliertool package).
 #module atelier_update
 

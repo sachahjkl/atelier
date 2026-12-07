@@ -11,14 +11,14 @@ The user's documentation is the [README](../../README.md); the developer's how-t
 3. The person sees the licence of each program chosen, and of what each one includes, before anything is written.
 4. Each program already knows how to install itself (Trame's `trame:setup`: `<program> --install`). atelier never
    installs a program in its own way: the install of the suite is the install of each program, made by that program.
-5. atelier looks and behaves like the programs it installs: gui_toolkit's window, theme and widgets. It is a program of
+5. atelier looks and behaves like the programs it installs: trame's window, theme and widgets. It is a program of
    the suite itself: its title bar, its settings, its command palette, its install and its updates are the toolkit's,
    made the way papier makes them (below, "A program like the others").
 
 ## The bundle: a zip after the program
 
 The release of atelier is the atelier program with a zip written after its own bytes
-([trame:archive](https://github.com/sachahjkl/gui_toolkit/blob/master/docs/archive.md), `zip_begin(after = ...)`). The zip's
+([trame:archive](https://github.com/sachahjkl/trame/blob/master/docs/archive.md), `zip_begin(after = ...)`). The zip's
 offsets are the whole file's, so the program opens its own executable as a zip (`archive.open_as(exe, .Zip)`).
 
 Refused alternatives:
@@ -49,7 +49,7 @@ bundle.
 
 ### What goes beside a program
 
-A Windows release puts files beside the program: the toolkit's `gt_webp.dll` (gui_toolkit's `desktop.TOOLKIT_FILES`,
+A Windows release puts files beside the program: the toolkit's `trame_webp.dll` (trame's `desktop.TOOLKIT_FILES`,
 which the program loads from its folder) and the console launcher `<slug>.com`. Its install copies them from beside the
 running file when they are there, and does not fail when they are not. So a bundle that carried the `.exe` alone
 installed programs without them: no WebP images, no `<slug>` command in a terminal. The bundle now carries them in
@@ -75,7 +75,7 @@ repository, and two programs released the same day would race for the same versi
 
 Every program the person chose installs at the same time, each on a worker of its own. One program's install shares
 nothing with another's: its own file, its own folder, its own process. Each install has four phases, which its
-stepper shows (gui_toolkit's `ui.stepper`):
+stepper shows (trame's `ui.stepper`):
 
 0. **Close**: the copy of the program that runs is closed (below, "A program that runs"). The phase is `Skipped` when
    no copy ran, so every stepper has the same nodes;
@@ -94,7 +94,7 @@ it. A global bar counts the programs done.
 On Windows, a program's file cannot be replaced while the program runs: its `--install` fails. On Linux the file is
 replaced, but the copy that runs keeps the old version until it ends. So on both systems atelier closes a running
 program before it installs it, once the person agrees. (Intent of the toolkit's part:
-[gui_toolkit's src/md/features/quit.md](https://github.com/sachahjkl/gui_toolkit/blob/master/src/md/features/quit.md).)
+[trame's src/md/features/quit.md](https://github.com/sachahjkl/trame/blob/master/src/md/features/quit.md).)
 
 1. **The look.** Right before the installs start ("Accept and install", or a retry), a worker reads `--status` of each
    program again: the state may have changed while the person read the licences. `running: true` says that a copy runs;
@@ -356,7 +356,7 @@ A part that atelier made in its own way would drift from the programs it install
   Refused: a move of the old install, or its removal by atelier. The project keeps no compatibility layer, and the
   row already says what to do.
 
-  The carried programs install into the folder of their own release's toolkit: a release built before gui_toolkit
+  The carried programs install into the folder of their own release's toolkit: a release built before trame
   0.282.0 goes to `$XDG_DATA_HOME/<slug>`, a newer one to the vendor's folder. atelier reads `--status`, never a path, so
   both work; `ateliertool live` looks for both.
 
@@ -379,7 +379,7 @@ versions (the daily `refresh.yml` makes sure of it), and its file is signed and 
    the manifest cannot be read, the banner names atelier's version alone.
 3. **Update.** "Update atelier and the programs" asks the updater to download, check and put the new file in place
    (`update.install_now`; the updater's rules decide where: the running file, installed or not). Once it is in place,
-   atelier starts its new copy with `--after-update` and ends (`host.restart_after_exit`: gui_toolkit's `program_end` starts it after the single instance is let go,
+   atelier starts its new copy with `--after-update` and ends (`host.restart_after_exit`: trame's `program_end` starts it after the single instance is let go,
    as for a Restart). When the updater already put it in place by itself, the button restarts at once.
 4. **After the update.** `--after-update` opens on the Programs step with the line "atelier is up to date: choose what to
    update.". The rows whose installed version is older than the new bundle's are ticked by the usual rule (`Older`).
@@ -448,7 +448,7 @@ thread: each act that does is a task, as the buttons' are.
 Every gap and inset of atelier's views is a step of the toolkit's spacing scale (`ui.SPACE_1` 0.25 to `ui.SPACE_6` 1.5
 font sizes), through the toolkit's role for it (`ui.space(ui.CARD_PAD)`): the page's margin, a card's inset (the same on
 its four sides), a list row's inset, the gap between groups, between lines, between an icon and its words, between
-buttons. The scale is the suite's ([gui_toolkit's src/md/features/spacing.md](https://github.com/sachahjkl/gui_toolkit/blob/master/src/md/features/spacing.md)):
+buttons. The scale is the suite's ([trame's src/md/features/spacing.md](https://github.com/sachahjkl/trame/blob/master/src/md/features/spacing.md)):
 atelier keeps no scale of its own, so its pages and the programs' line up. The scale was atelier's until 0.6.1; the
 toolkit took it, with the card, the list card and the well. Until 0.5.0 each place had its own value (0.3, 0.45, 0.6,
 0.9): no two places lined up, and a button touched its panel's edge.
@@ -472,7 +472,7 @@ The cards end on the page's margin, where the bottom buttons end. The body's scr
 margin of the body's lines is the page's margin less the bar's room, so nothing moves when the body starts to scroll.
 
 Refused until 0.6.1: the toolkit's `ui.card`, whose inset differed above (0.9) and at the sides (1.1) and which added
-a gap after it. Since gui_toolkit 0.282.0 its card has one inset on four sides and no gap after it, so atelier uses it.
+a gap after it. Since trame 0.282.0 its card has one inset on four sides and no gap after it, so atelier uses it.
 
 The well's text keeps its inset above and below inside its scroll view, not as the well's `pad`: the text then scrolls
 to the well's edge instead of being cut at the inset. In the machined finish a well without its edge still shows its

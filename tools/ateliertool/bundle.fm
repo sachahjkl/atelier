@@ -1,7 +1,7 @@
 #module ateliertool
 
 // bundle: the zip of the suite's programs for a platform (src/md/README.md, "The bundle"). For each program of
-// programs.fm: the latest release's update manifest names its single file and the file's SHA-256; the file is
+// the update manifest: the latest release's update manifest names its single file and the file's SHA-256; the file is
 // downloaded and checked. The licence files come from the release's Linux archive (the same code on every platform):
 // every file of it but the program, the README and the changelog. The logo is the repository's at the release's tag.
 

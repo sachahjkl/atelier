@@ -3,17 +3,17 @@
 ## The tools
 
 - Linux: `nix develop` gives Formula (pinned), prebuilt `trame_native`, sway (the pictures), `gh`, `curl`, `jq`, `patchelf`, and `libwebp`.
-- Windows: Formula (pinned in `ext/gui_toolkit/.github/actions/setup-formula`), Visual Studio's C++ tools (`lld-link`), `gh` and `curl` on the PATH (`trame build_native` fetches the prebuilt native library; Rust is needed only to rebuild it locally with `TRAME_NATIVE_BUILD_LOCAL=1`).
+- Windows: Formula (pinned in `ext/trame/.github/actions/setup-formula`), Visual Studio's C++ tools (`lld-link`), `gh` and `curl` on the PATH (`trame build_native` fetches the prebuilt native library; Rust is needed only to rebuild it locally with `TRAME_NATIVE_BUILD_LOCAL=1`).
 
 Every step is a command of `tools/ateliertool`:
 
     mkdir -p build
-    formula build --emit-obj --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor tools/ateliertool -o build/ateliertool.o
+    formula build --emit-obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
     cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
     rm -f build/ateliertool.o
     ./build/ateliertool <command>
 
-`TRAME=<folder>` builds against another checkout of Trame (`gui_toolkit`, its root).
+`TRAME=<folder>` builds against another checkout of Trame (`trame`, its root).
 
 ## The program and the bundle
 

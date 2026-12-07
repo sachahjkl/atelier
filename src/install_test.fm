@@ -3,7 +3,7 @@
 #import "std:strings"
 #import "std:testing"
 
-// What trame:setup's --status prints (command.fm's status_text), with the installed copy's version and place.
+// What trame:setup's --status prints (the command status text), with the installed copy's version and place.
 @(private = "file")
 status_text :: proc(state_words, program, version: string) -> string {
 	s, _ := strings.concatenate([]string{"Papier: ", state_words, "\n  program: ", program, "\n  version: ", version,
@@ -17,7 +17,7 @@ each_exit_code_of_status_is_a_state :: proc(t: ^testing.T) {
 	cases := []Case{
 		{1, status_text("not installed", "-", "-"), "0.23.2", .Absent, ""},
 		{2, status_text("installed, to repair", "-", "0.23.2"), "0.23.2", .Repair, "0.23.2"},
-		// (gui_toolkit 0.278.0 and later: "to repair" exits 1, as "not installed" does; the words tell them apart)
+		// (trame 0.278.0 and later: "to repair" exits 1, as "not installed" does; the words tell them apart)
 		{1, status_text("installed, to repair", "-", "0.23.2"), "0.23.2", .Repair, "0.23.2"},
 		{0, status_text("installed (another copy)", "/home/me/.local/share/papier/papier", "0.23.1"), "0.23.2", .Older, "0.23.1"},
 		{0, status_text("installed (another copy)", "/home/me/.local/share/papier/papier", "0.23.2"), "0.23.2", .Current, "0.23.2"},

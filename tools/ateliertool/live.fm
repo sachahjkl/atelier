@@ -277,7 +277,7 @@ live_click_exact :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, text: string) 
 	return toolbox.check(checks, true, "clicked {}", text)
 }
 
-// Where a carried program installs itself in a home: its release's toolkit decides. Since gui_toolkit 0.282.0 it is
+// Where a carried program installs itself in a home: its release's toolkit decides. Since trame 0.282.0 it is
 // the vendor's folder (~/.local/opt/FromentSoftware/<Name>); a release built before goes to $XDG_DATA_HOME/<slug>. The
 // bundle carries both kinds until every program has a newer release, so live looks at both.
 @(private = "file")
@@ -340,7 +340,7 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 	// (a runner whose Vulkan the released file cannot reach: papier gets no surface and ends. That is the machine's,
 	// not atelier's: the question of a program that runs is not tried here, the rest is)
 	log_text, _ := fsx.read_all(fmt.temp("{}/window/papier.log", LIVE_DIR), context.temp_allocator)
-	// (a program on gui_toolkit before 0.278.0 aborts in wgpu; a later one says so in a sentence and ends)
+	// (a program on trame before 0.278.0 aborts in wgpu; a later one says so in a sentence and ends)
 	if strings.contains(string(log_text), "wgpuInstanceCreateSurface") || strings.contains(string(log_text), "no graphics device this program can draw with") {
 		fmt.println("live: papier cannot open a window on this machine (no Vulkan surface for it): the question of a program that runs is not tried here")
 		return p, true, true

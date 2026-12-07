@@ -1,6 +1,6 @@
 # atelier
 
-The suite of Froment Software's desktop programs as one download, in Formula, on the `ext/gui_toolkit` submodule
+The suite of Froment Software's desktop programs as one download, in Formula, on the `ext/trame` submodule
 (Trame, collections `trame` and `vendor`). The release is the atelier program with a zip of the programs written after it.
 
 Read first: [README.md](README.md), [src/md/README.md](src/md/README.md), [docs/development.md](docs/development.md).
@@ -10,7 +10,7 @@ Read first: [README.md](README.md), [src/md/README.md](src/md/README.md), [docs/
 Every step is a command of `tools/ateliertool` (`help` lists them). Build it once:
 
     mkdir -p build
-    formula build --emit-obj --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor tools/ateliertool -o build/ateliertool.o
+    formula build --emit-obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
     cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
     rm -f build/ateliertool.o
     ./build/ateliertool <command>
@@ -30,7 +30,7 @@ Every step is a command of `tools/ateliertool` (`help` lists them). Build it onc
 
 - A program of the suite is a line of `tools/ateliertool/programs.fm`. It must install itself with `--install` and
   answer `--status` (Trame's `trame:setup`). atelier never installs a program in its own way.
-- What more than one program needs goes in gui_toolkit, generic, with its docs, test and changelog fragment; atelier then
+- What more than one program needs goes in trame, generic, with its docs, test and changelog fragment; atelier then
   points to the toolkit's new tag.
 - What changed is one fragment in `changelog.d/` (its README), never an edit of `CHANGELOG.md`.
 - Tests never install anything for the person: they write to scratch folders only.
@@ -55,7 +55,7 @@ Every step is a command of `tools/ateliertool` (`help` lists them). Build it onc
   `## Later`, each a list. Each entry starts with a bold summary, then one or two sentences on what it gives the user.
   No dates, no front matter.
 - When a work is done, remove its entry in the same commit as its changelog fragment.
-- Work that touches several programs goes in the roadmap of gui_toolkit.
+- Work that touches several programs goes in the roadmap of trame.
 - `ateliertool check` checks its format with the changelog's.
 
 ## Intent

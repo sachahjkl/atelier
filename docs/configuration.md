@@ -29,11 +29,11 @@ the scrolling (`scrolling.*`), the input (`input.*`), the delays and menus (`tim
 the updates (`update.auto`, `update.base_url`), the messages (`general.messages`, `general.language`) and the keys and
 aliases you set from the command palette (`keys.custom`, `keys.aliases`: Ctrl+Enter on a command records a key, Alt+Enter
 makes the letters typed its alias) are the settings
-that every program of gui_toolkit has. Its
-[docs/settings.md](https://github.com/sachahjkl/gui_toolkit/blob/main/docs/settings.md) lists each with its default.
+that every program of trame has. Its
+[docs/settings.md](https://github.com/sachahjkl/trame/blob/main/docs/settings.md) lists each with its default.
 Atelier's defaults: the theme `atelier`, the text size 14 px, its own title bar (`window.system_title` off).
 
-`appearance.theme` is `atelier`, a theme of gui_toolkit by its name (Midnight, Graphite, Nord, Dracula, Gruvbox, Tokyo
+`appearance.theme` is `atelier`, a theme of trame by its name (Midnight, Graphite, Nord, Dracula, Gruvbox, Tokyo
 Night, Catppuccin, Rosé Pine, Kanagawa, One Dark, Solarized…), or one of your own: Settings > Appearance links to
 `$XDG_CONFIG_HOME/FromentSoftware/Atelier/themes.txt`, made with a commented guide at the first click and read again each time it is
 saved.

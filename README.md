@@ -97,7 +97,7 @@ installs it. A failed install has a Retry button.
 
 ## Build
 
-Formula, on [Trame](https://github.com/sachahjkl/gui_toolkit) (the submodule `ext/gui_toolkit`).
+Formula, on [Trame](https://github.com/sachahjkl/trame) (the submodule `ext/trame`).
 [docs/development.md](docs/development.md) says the steps; in short:
 
 ```sh
