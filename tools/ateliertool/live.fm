@@ -58,64 +58,62 @@ run_live :: proc(args: []string) -> cli.Exit {
 		fmt.print("> atelier {} (exit {})\n{}", joined, code, out)
 		return
 	}
-	failed := false
-	if _, code := atelier(env, "install", "all"); code != 0 { fmt.eprintln("live: install all failed"); failed = true }
+	c: toolbox.Checks
+	_, code := atelier(env, "install", "all")
+	toolbox.check(&c, code == 0, "install all")
 	list, lcode := atelier(env, "list")
-	if lcode != 0 { fmt.eprintln("live: list failed"); failed = true }
+	toolbox.check(&c, lcode == 0, "list")
 	for p in PROGRAMS {
 		line := ""
 		rest := list
 		for l in strings.lines_iterator(&rest) { if strings.has_prefix(strings.trim_space(l), p.slug) { line = l } }
 		if line == "" { continue }   // (not carried on this platform)
 		// (the state as list says it: "Installed" alone is the carried version, installed)
-		if !strings.has_suffix(strings.trim_space(line), "Installed") {
-			fmt.eprintln("live: {} is not installed: {:q}", p.slug, line)
-			failed = true
-		}
-		if !os.exists(fmt.temp("{}/.local/share/applications/{}.desktop", home, p.slug)) {
-			fmt.eprintln("live: {} has no menu entry", p.slug)
-			failed = true
-		}
+		toolbox.check(&c, strings.has_suffix(strings.trim_space(line), "Installed"), "{} is installed ({:q})", p.slug, strings.trim_space(line))
+		toolbox.check(&c, os.exists(fmt.temp("{}/.local/share/applications/{}.desktop", home, p.slug)), "{} has a menu entry", p.slug)
 	}
 	// (install all includes atelier itself: its line, under the heading, says it is installed)
-	if !live_own_installed(list, fmt.temp("{}/.local/share", home)) { failed = true }
+	_ = live_own_installed(&c, list, fmt.temp("{}/.local/share", home))
 	// (again: each program is current, nothing to do, still a success)
-	if _, code := atelier(env, "install", "all"); code != 0 { fmt.eprintln("live: a second install all failed"); failed = true }
+	_, code = atelier(env, "install", "all")
+	toolbox.check(&c, code == 0, "second install all")
 	// atelier itself, as every program: installed with its menu entry, said installed, then taken away
-	if _, code := atelier(env, "--install"); code != 0 { fmt.eprintln("live: atelier --install failed"); failed = true }
-	if _, code := atelier(env, "--status"); code != 0 { fmt.eprintln("live: atelier --status does not say installed"); failed = true }
-	if !os.exists(fmt.temp("{}/.local/share/applications/atelier.desktop", home)) { fmt.eprintln("live: atelier has no menu entry"); failed = true }
-	if _, code := atelier(env, "--uninstall"); code != 0 { fmt.eprintln("live: atelier --uninstall failed"); failed = true }
-	if _, code := atelier(env, "--status"); code != 1 { fmt.eprintln("live: atelier --status does not say uninstalled"); failed = true }
+	_, code = atelier(env, "--install")
+	toolbox.check(&c, code == 0, "atelier --install")
+	_, code = atelier(env, "--status")
+	toolbox.check(&c, code == 0, "atelier --status says installed")
+	toolbox.check(&c, os.exists(fmt.temp("{}/.local/share/applications/atelier.desktop", home)), "atelier has a menu entry")
+	_, code = atelier(env, "--uninstall")
+	toolbox.check(&c, code == 0, "atelier --uninstall")
+	_, code = atelier(env, "--status")
+	toolbox.check(&c, code == 1, "atelier --status says uninstalled")
 	// uninstall one carried program from the command line, verify list says Not installed, and a second uninstall stays 0
-	if _, code := atelier(env, "uninstall", "papier"); code != 0 { fmt.eprintln("live: atelier uninstall papier failed"); failed = true }
-	if os.exists(fmt.temp("{}/.local/share/applications/papier.desktop", home)) { fmt.eprintln("live: papier menu entry stayed after uninstall"); failed = true }
-	if ulist, ucode := atelier(env, "list"); ucode != 0 || !strings.contains(ulist, "papier") || !strings.contains(ulist, "Not installed") {
-		fmt.eprintln("live: list does not say papier is Not installed after uninstall")
-		failed = true
-	}
-	if _, code := atelier(env, "uninstall", "papier"); code != 0 { fmt.eprintln("live: second uninstall papier failed"); failed = true }
-	if failed { return .Failed }
-	fmt.println("live: every program installed, in its own home")
-	if !live_window() { return .Failed }
-	return toolbox.ended(live_after_update())
+	_, code = atelier(env, "uninstall", "papier")
+	toolbox.check(&c, code == 0, "atelier uninstall papier")
+	toolbox.check(&c, !os.exists(fmt.temp("{}/.local/share/applications/papier.desktop", home)), "papier menu entry removed")
+	ulist, ucode := atelier(env, "list")
+	toolbox.check(&c, ucode == 0 && strings.contains(ulist, "papier") && strings.contains(ulist, "Not installed"), "list says papier is Not installed after uninstall")
+	_, code = atelier(env, "uninstall", "papier")
+	toolbox.check(&c, code == 0, "second uninstall papier")
+	if c.failures > 0 { return toolbox.checks_report(&c, "live") }
+	if !live_window(&c) { return toolbox.checks_report(&c, "live") }
+	_ = live_after_update(&c)
+	return toolbox.checks_report(&c, "live")
 }
 
 // The new copy after the suite's update (`--after-update`, what atelier starts once its update is in place): it opens on
 // the Programs step with its line. The update itself needs a newer release on GitHub: its pure parts are suite_test's.
 @(private = "file")
-live_after_update :: proc() -> bool {
+live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
 	if why := toolbox.program_session_start(&session, fmt.temp("{}/after", LIVE_DIR), {command = {PROGRAM, "--bundle", bundle, "--after-update"}, desktop = {config = SHOTS_SWAY, homes = true, cache = true}, wait = SHOTS_WAIT}); why != "" {
-		fmt.eprintln("live: {}", why)
-		return false
+		return toolbox.check(checks, false, "--after-update starts ({})", why)
 	}
 	c, why := toolbox.program_session_connect(&session)
 	if why != "" {
-		fmt.eprintln("live: the window after the update: {}", why)
-		return false
+		return toolbox.check(checks, false, "the window after the update opens ({})", why)
 	}
 	defer cdp.close(&c)
 	// (the up-to-date line, then the Programs step's own button)
@@ -123,30 +121,22 @@ live_after_update :: proc() -> bool {
 		if !cdp.wait_for(&c, words, SHOTS_WAIT) {
 			shot := fmt.temp("{}/after/failed.png", LIVE_DIR)
 			cdp.shot(&c, shot)
-			fmt.eprintln("live: {:q} never showed after --after-update (the window: {})", words, shot)
-			return false
+			return toolbox.check(checks, false, "--after-update shows {:q} (the window: {})", words, shot)
 		}
+		toolbox.check(checks, true, "--after-update shows {:q}", words)
 	}
-	fmt.println("live: --after-update opens on the programs, with its line")
 	return true
 }
 
 // Whether `list` says atelier is installed (its own line: two spaces, then its slug; the heading starts with it too) and
 // its menu entry is in `data` (XDG_DATA_HOME).
 @(private = "file")
-live_own_installed :: proc(list, data: string) -> bool {
+live_own_installed :: proc(checks: ^toolbox.Checks, list, data: string) -> bool {
 	line := ""
 	rest := list
 	for l in strings.lines_iterator(&rest) { if strings.has_prefix(l, "  atelier ") { line = l } }
-	ok := true
-	if !strings.has_suffix(strings.trim_space(line), "Installed") {
-		fmt.eprintln("live: atelier is not installed: {:q}", line)
-		ok = false
-	}
-	if !os.exists(fmt.temp("{}/applications/atelier.desktop", data)) {
-		fmt.eprintln("live: atelier has no menu entry")
-		ok = false
-	}
+	ok := toolbox.check(checks, strings.has_suffix(strings.trim_space(line), "Installed"), "atelier is installed ({:q})", strings.trim_space(line))
+	ok = toolbox.check(checks, os.exists(fmt.temp("{}/applications/atelier.desktop", data)), "atelier has a menu entry") && ok
 	return ok
 }
 
@@ -158,12 +148,11 @@ LIVE_WAIT :: 120 * time.Second   // (five programs installed side by side, on a 
 // Not a toolbox.Program_Session: papier is installed and started in the desktop before atelier, which the session
 // (desktop and program started at once) cannot do. Its parts are the toolkit's: a free port, a bounded connection.
 @(private = "file")
-live_window :: proc() -> bool {
+live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	toolbox.guard_groups()
 	sway: toolbox.Sway
 	if why := toolbox.sway_start(&sway, fmt.temp("{}/window", LIVE_DIR), {config = SHOTS_SWAY, homes = true, cache = true}); why != "" {
-		fmt.eprintln("live: {}", why)
-		return false
+		return toolbox.check(checks, false, "window sway starts ({})", why)
 	}
 	defer toolbox.sway_stop(&sway)
 	// (sway_start's homes give HOME, XDG_DATA_HOME... of the session's own: an install in ~/.local/opt and the PATH's
@@ -178,7 +167,7 @@ live_window :: proc() -> bool {
 	// A program that runs: papier installed, its manifest taken away (to repair: its box is ticked), its installed copy
 	// started. The window must ask, close it and install it.
 	open, ok_open, windowless := live_open_papier(&sway, env, bundle, data, home)
-	if !ok_open { return false }
+	if !ok_open { return toolbox.check(checks, false, "papier opens for repair") }
 	// A program whose install fails once: a file where its install folder goes. The window must show Retry; once the
 	// file is gone, the retry installs it.
 	failing := PROGRAMS[1]
@@ -186,95 +175,82 @@ live_window :: proc() -> bool {
 	for obstacle in obstacles {
 		_ = os.make_directory_all(filepath.parent(obstacle))
 		if os.write_entire_file(obstacle, transmute([]u8)string("not a folder\n")) != .None {
-			fmt.eprintln("live: {} cannot be written", obstacle)
-			return false
+			return toolbox.check(checks, false, "obstacle {} written", obstacle)
 		}
 	}
 	port, free := toolbox.free_port()
-	if !free { fmt.eprintln("live: no free port on 127.0.0.1 for the DevTools server"); return false }
+	if !free { return toolbox.check(checks, false, "free port on 127.0.0.1 for the DevTools server") }
 	log := fmt.temp("{}/window/atelier.log", LIVE_DIR)
 	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark"}, {fmt.temp("TRAME_DEVTOOLS={}", port)}, log)
 	if why != "" {
-		fmt.eprintln("live: {}", why)
-		return false
+		return toolbox.check(checks, false, "atelier window starts ({})", why)
 	}
 	c, ok, ended := cdp.connect_wait(port, SHOTS_WAIT, p)
 	if ended.exited {
-		fmt.eprintln("live: atelier ended ({}) before its window answered ({})", ended.exit_code, log)
-		return false
+		return toolbox.check(checks, false, "atelier window answers before exit ({}, {})", ended.exit_code, log)
 	}
 	// (one that ended was collected by connect_wait: only one that runs is stopped and waited for)
 	defer { _ = os.process_kill(&p); _, _ = toolbox.sway_wait(&sway, p, SHOTS_WAIT) }
 	if !ok {
-		fmt.eprintln("live: the window does not answer ({})", log)
-		return false
+		return toolbox.check(checks, false, "atelier window answers ({})", log)
 	}
 	defer cdp.close(&c)
-	step :: proc(c: ^cdp.Client, wait, click: string, limit: time.Duration) -> bool {
+	step :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, wait, click: string, limit: time.Duration) -> bool {
 		if !cdp.wait_for(c, wait, limit) {
 			shot := fmt.temp("{}/window/failed.png", LIVE_DIR)
 			cdp.shot(c, shot)
-			fmt.eprintln("live: {:q} never showed (the window: {})", wait, shot)
-			return false
+			return toolbox.check(checks, false, "window shows {:q} (the window: {})", wait, shot)
 		}
 		if click != "" {
 			cdp.wait_idle(c, SHOTS_WAIT)   // (a click on a frame still settling misses its button)
 			// (the last box with the words: the button, under a paragraph that may hold the same words)
 			found := cdp.find(c, click)
 			if len(found) == 0 {
-				fmt.eprintln("live: no button {:q}", click)
-				return false
+				return toolbox.check(checks, false, "window has button {:q}", click)
 			}
 			if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, tk_json.quote(click), len(found) - 1)); !ok {
-				fmt.eprintln("live: {:q} cannot be clicked", click)
-				return false
+				return toolbox.check(checks, false, "window clicks {:q}", click)
 			}
 		}
-		fmt.println("live: {}", wait)
-		return true
+		return toolbox.check(checks, true, "window: {}", wait)
 	}
-	step(&c, "Choose the programs", "Choose the programs", SHOTS_WAIT) or_return
+	step(checks, &c, "Choose the programs", "Choose the programs", SHOTS_WAIT) or_return
 	// (no installer of the installer: atelier's own row offers its install, no dialog over the first step)
-	if len(cdp.find(&c, "Atelier Setup")) > 0 { fmt.eprintln("live: the setup dialog opened at the start"); return false }
-	step(&c, "Not installed", "", SHOTS_WAIT) or_return   // (the states read: the boxes ticked)
-	step(&c, "App manager", "", SHOTS_WAIT) or_return   // (atelier's own row)
-	step(&c, "Next", "Next", SHOTS_WAIT) or_return
-	step(&c, "MIT License", "Accept and install", SHOTS_WAIT) or_return
+	toolbox.check(checks, len(cdp.find(&c, "Atelier Setup")) == 0, "no setup dialog at start") or_return
+	step(checks, &c, "Not installed", "", SHOTS_WAIT) or_return   // (the states read: the boxes ticked)
+	step(checks, &c, "App manager", "", SHOTS_WAIT) or_return   // (atelier's own row)
+	step(checks, &c, "Next", "Next", SHOTS_WAIT) or_return
+	step(checks, &c, "MIT License", "Accept and install", SHOTS_WAIT) or_return
 	// (papier runs: the question names it, and its button closes it)
 	if !windowless {
-		step(&c, "This program is open: Papier.", "Close it and install", LIVE_WAIT) or_return
-		if _, ended := toolbox.sway_wait(&sway, open, CLOSE_LIVE_WAIT); !ended { fmt.eprintln("live: the papier that ran was not closed"); return false }
-		fmt.println("live: the papier that ran is closed")
+		step(checks, &c, "This program is open: Papier.", "Close it and install", LIVE_WAIT) or_return
+		_, closed := toolbox.sway_wait(&sway, open, CLOSE_LIVE_WAIT)
+		toolbox.check(checks, closed, "the papier that ran is closed") or_return
 	}
-	step(&c, "1 failed", "", LIVE_WAIT) or_return
+	step(checks, &c, "1 failed", "", LIVE_WAIT) or_return
 	// (the reason on the failed row itself, under its stepper: the first line of its --install's output)
-	step(&c, "the install failed", "", SHOTS_WAIT) or_return
+	step(checks, &c, "the install failed", "", SHOTS_WAIT) or_return
 	for obstacle in obstacles {
 		if os.remove(obstacle) != .None {
-			fmt.eprintln("live: {} cannot be removed", obstacle)
-			return false
+			return toolbox.check(checks, false, "obstacle {} removed", obstacle)
 		}
 	}
 	// (the row's own Retry, not the panel's "Retry the failed ones": the row starts again in place)
 	cdp.wait_idle(&c, SHOTS_WAIT)
-	if !live_click_exact(&c, "Retry") { return false }
-	step(&c, "programs are installed", "", LIVE_WAIT) or_return
+	live_click_exact(checks, &c, "Retry") or_return
+	step(checks, &c, "programs are installed", "", LIVE_WAIT) or_return
 	// (the same step all along: the rows keep their steppers, and nothing is left to retry)
-	if len(cdp.find(&c, "Unpack")) == 0 { fmt.eprintln("live: the rows' steppers are gone after the retry"); return false }
-	if live_exact(&c, "Retry") >= 0 || len(cdp.find(&c, "Retry the failed ones")) > 0 { fmt.eprintln("live: a Retry is left after the retry succeeded"); return false }
-	fmt.println("live: the failed row retried from its own line, on the same step")
+	toolbox.check(checks, len(cdp.find(&c, "Unpack")) > 0, "rows keep their steppers after retry") or_return
+	toolbox.check(checks, live_exact(&c, "Retry") < 0 && len(cdp.find(&c, "Retry the failed ones")) == 0, "no Retry left after retry succeeded") or_return
 	cdp.close(&c)
 
 	list, code := toolbox.capture({PROGRAM, "--bundle", bundle, "list"}, {env = env[:]})
 	fmt.print("{}", list)
-	if code != 0 || strings.contains(list, "Not installed") || strings.contains(list, "Repair") { fmt.eprintln("live: the window's install left a program out"); return false }
+	toolbox.check(checks, code == 0 && !strings.contains(list, "Not installed") && !strings.contains(list, "Repair"), "window install left no program out") or_return
 	// (atelier installed itself from its own row: its menu entry in the window's home, and --status says installed)
-	if !live_own_installed(list, data) { return false }
-	if _, scode := toolbox.capture({PROGRAM, "--bundle", bundle, "--status"}, {env = env[:]}); scode != 0 {
-		fmt.eprintln("live: atelier --status says {} after the window's install", scode)
-		return false
-	}
-	fmt.println("live: every program installed from the window, side by side, atelier with them; {}a failure retried", windowless ? "" : "papier closed first, ")
+	live_own_installed(checks, list, data) or_return
+	_, scode := toolbox.capture({PROGRAM, "--bundle", bundle, "--status"}, {env = env[:]})
+	toolbox.check(checks, scode == 0, "atelier --status says installed after window install (exit {})", scode) or_return
 	return true
 }
 
@@ -288,20 +264,17 @@ live_exact :: proc(c: ^cdp.Client, text: string) -> int {
 
 // Clicks the box whose text is `text` exactly.
 @(private = "file")
-live_click_exact :: proc(c: ^cdp.Client, text: string) -> bool {
+live_click_exact :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, text: string) -> bool {
 	i := live_exact(c, text)
 	if i < 0 {
 		shot := fmt.temp("{}/window/failed.png", LIVE_DIR)
 		cdp.shot(c, shot)
-		fmt.eprintln("live: no button {:q} (the window: {})", text, shot)
-		return false
+		return toolbox.check(checks, false, "window has exact button {:q} (the window: {})", text, shot)
 	}
 	if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, tk_json.quote(text), i)); !ok {
-		fmt.eprintln("live: {:q} cannot be clicked", text)
-		return false
+		return toolbox.check(checks, false, "window clicks {:q}", text)
 	}
-	fmt.println("live: clicked {}", text)
-	return true
+	return toolbox.check(checks, true, "clicked {}", text)
 }
 
 // Where a carried program installs itself in a home: its release's toolkit decides. Since gui_toolkit 0.282.0 it is

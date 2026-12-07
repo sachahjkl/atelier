@@ -11,7 +11,6 @@
 
 #import "base:target"
 #import "std:collections"
-#import "std:os"
 changelog :: #import "trame:changelog"
 release :: #import "trame:release"
 cli :: #import "trame:cli"
@@ -70,10 +69,5 @@ commands :: proc() -> []toolbox.Command {
 }
 
 main :: proc() {
-	ctx := context
-	if ctx.allocator.procedure == nil { ctx.allocator = os.heap_allocator() }
-	if ctx.temp_allocator.procedure == nil { ctx.temp_allocator = os.heap_allocator() }
-	push_context ctx {
-		toolbox.tool_main("ateliertool", commands(), "flake.nix")
-	}
+	toolbox.tool_main("ateliertool", commands(), "flake.nix")
 }
