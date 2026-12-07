@@ -190,9 +190,7 @@ status_field :: proc(text: string, key: string) -> string {
 open_read :: proc(path: string, carried: string, allocator: Allocator = context.allocator) -> Status {
 	s := status_read(path, carried, allocator)
 	if s.running && s.program != "" {
-		// (its output beside the carried file: nothing is written in the program's own folder)
-		out_path, _ := strings.concatenate([]string{path, ".installed.out"}, context.temp_allocator)
-		_, out, ok := run_captured({s.program, "--status"}, out_path)
+		_, out, ok := run_captured({s.program, "--status"})
 		s.quits = ok && status_field(out, "quit") == "yes"
 	}
 	return s
@@ -204,15 +202,14 @@ CLOSE_WAIT :: 10 * time.Second
 CLOSE_POLL :: 50 * time.Millisecond
 
 // Closes the copy of a program that runs before its file `exe` (the installed copy) is replaced: its --quit when it has
-// one (`quits`), then the processes that still run that file are ended, then the file must be free. `scratch`: the
-// carried file, beside which the output of --quit is written. why: "" when the file is free (in the language in use).
-close_program :: proc(exe: string, quits: bool, scratch: string) -> (why: string) {
+// one (`quits`), then the processes that still run that file are ended, then the file must be free. why: "" when the
+// file is free (in the language in use).
+close_program :: proc(exe: string, quits: bool) -> (why: string) {
 	// (no installed copy: nothing holds the file that the install writes; a copy run from elsewhere ends with its --quit)
 	if exe == "" { return "" }
 	if quits {
 		// (its exit code is not the last word: the processes are looked at anyway)
-		quit_out, _ := strings.concatenate([]string{scratch, ".quit.out"}, context.temp_allocator)
-		_, _, _ = run_captured({exe, "--quit"}, quit_out)
+		_, _, _ = run_captured({exe, "--quit"})
 	}
 	if !processes_end(exe, .Terminate) && !processes_end(exe, .Kill) { return i18n.tr("the program that runs does not end") }
 	if !wait_until(CLOSE_WAIT, exe, file_free) { return i18n.tr("the program's file stays in use") }
@@ -344,24 +341,23 @@ exit_code_words :: proc(code: int) -> string {
 // Whether this system is NixOS, where a carried file does not run (its interpreter is not at /lib64).
 nixos :: proc() -> bool { return desktop.is_nixos() }
 
-// Runs a program to its end; `out` is its standard output and its error output (temp memory), written to `out_path`
-// (default: `<program>.out` beside it), then read and deleted. One file for both keeps their lines in the order the
-// program wrote them. process.start holds the toolkit's lock around the spawn: the programs run side by side.
+// Runs a program to its end through trame:process (`process.run`): its standard output and error combined (temp
+// memory), its exit code, and whether it started and exited. `process.run` holds the toolkit's lock around the spawn
+// with non-inheritable pipes, so programs run side by side without temporary output files.
 @(private = "file")
-run_captured :: proc(command: []string, out_path: string = "") -> (code: int, out: string, ok: bool) {
-	path := out_path
-	if path == "" { path, _ = strings.concatenate([]string{command[0], ".out"}, context.temp_allocator) }
-	f, ferr := os.open(path, {.Write, .Create, .Trunc}, os.Permissions_Default_File)
-	if ferr != .None { return 0, "", false }
-	p, err := process.start({command = command, working_dir = filepath.parent(command[0]), env = child_env(), stdout = f, stderr = f})
-	_ = os.close(f)
-	defer _ = os.remove(path)
-	if err != .None { return 0, "", false }
-	defer _ = os.process_close(&p)
-	state, werr := os.process_wait(&p)
-	if werr != .None { return 0, "", false }
-	text, _ := fsx.read_all(path, context.temp_allocator)
-	return state.exit_code, string(text), state.exited
+run_captured :: proc(command: []string) -> (code: int, out: string, ok: bool) {
+	r := process.run(command, {dir = filepath.parent(command[0]), env = child_env()}, context.temp_allocator)
+	if !r.started { return 0, "", false }
+	out = r.stdout
+	if r.stderr != "" {
+		if out == "" {
+			out = r.stderr
+		} else {
+			sep := strings.has_suffix(out, "\n") ? "" : "\n"
+			out, _ = strings.concatenate([]string{out, sep, r.stderr}, context.temp_allocator)
+		}
+	}
+	return r.code, out, r.code != -1
 }
 
 // Checks again the file taken out at the start (it waited on the disk meanwhile): its size and its SHA-256. `why` ""

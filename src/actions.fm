@@ -185,7 +185,7 @@ program_openable :: proc(app: ^App, row: int) -> bool {
 palette_init :: proc(app: ^App) {
 	app.palette_state.table = collections.array_make(ui.Command, len(Action) + len(app.programs), context.allocator)
 	app.palette_state.disabled = collections.array_make(bool, len(Action) + len(app.programs), context.allocator)
-	ui.palette_memory_open(&app.palette, &app.main.state, palette_choices_path())
+	ui.palette_memory_open(&app.palette, &app.main.state, app.files.palette_choices)
 	open :: proc(user: rawptr) { (^App)(user).settings_open = true }
 	options :: proc(user: rawptr) -> prefs_page.Page_Options { return settings_options((^App)(user)) }
 	prefs_page.palette_settings_add(&app.palette, &app.palette_state.settings, &app.prefs, &app.settings_page, options, open, app)

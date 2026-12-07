@@ -80,11 +80,12 @@ App :: struct {
 	crash_bar:         crash_bar.Bar,         // the last run's crash, said in a bar at the top of the window
 
 	// the preferences and the settings (settings.fm, settings_view.fm)
-	prefs:         config.Prefs,
-	prefs_writer:  config.User_Writer,           // the preferences file, written off the window's thread when they change
-	prefs_path:    string,                       // the preferences file, at the settings' foot (owned)
-	standard:      prefs_page.Standard_Watch,
-	themes_file:   prefs_page.Themes_File,       // atelier's theme, the toolkit's, then the user's own (themes.txt)
+	files:            prefs_page.Program_Files,     // the program's config and state files (owned by run)
+	prefs:            config.Prefs,
+	prefs_writer:     config.User_Writer,           // the preferences file, written off the window's thread when they change
+	standard:         prefs_page.Standard_Watch,
+	themes_file:      prefs_page.Themes_File,       // atelier's theme, the toolkit's, then the user's own (themes.txt)
+	instance_service: host.Instance_Service,        // second-start hand-over and --quit (host.instance_serve)
 	settings:      Settings,
 	settings_open: bool,                         // the settings in place of the steps
 	settings_page: prefs_page.Page,
@@ -129,6 +130,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	app.batch = collections.array_make(int, 8, context.allocator)
 	app.asking = collections.array_make(int, 8, context.allocator)
 	app.demo, app.demo_case, app.after_update, app.copied, app.uninstall_row = opts.demo, opts.demo_case, opts.after_update, -1, -1
+	app.files = opts.files
 	// (read once, before the window: no frame reads the clock)
 	sec, nsec := time.instant_to_unix_seconds(time.instant_now())
 	app.started_ms = sec * 1000 + i64(nsec / 1_000_000)
@@ -144,11 +146,9 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	// (general.language is in the registry, and nothing is shown yet: every text from here on is in its language)
 	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES[:])
 	// (the demo writes nothing: its pictures come from a run that leaves no trace)
-	if !app.demo { config.user_writer_start(&app.prefs_writer, &app.prefs, prefs_file()) }
-	// (the demo names no file at the settings' foot: it writes none, and its pictures show no folder of this computer)
-	if !app.demo { app.prefs_path = prefs_file(context.allocator) }
+	if !app.demo { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
 	// (no file read here: the user's themes come at the first builds, read by a task)
-	prefs_page.themes_file_init(&app.themes_file, themes_file(), themes())
+	prefs_page.themes_file_init(&app.themes_file, app.files.themes, themes())
 	// (a start-up read, before the window: the end of the file, then the manifest; no frame waits for it)
 	app.bundle, app.bundle_error = bundle_open(opts.bundle)
 	if app.bundle != nil {
@@ -168,7 +168,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	}
 	h := &app.main
 	// (the views' memory read here, before the loop; written on its own thread from now on)
-	ui.views_init(&app.views, {path = app.demo ? "" : views_path()})
+	ui.views_init(&app.views, {path = app.files.views})
 	ui.set_views(&h.state, &app.views)
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
 	// the programs' "Open" lines are known when their table is made, actions.fm)
@@ -211,10 +211,9 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	}
 	palette_init(app)
 	debug_panels(&h.state, app)
-	// (a second start hands its launcher's token: this window comes to the front)
-	server: ^instance.Server
+	// (a second start hands its launcher's token: this window comes to the front; --quit closes it)
 	if opts.owner.state == .Claimed {
-		server = instance.serve_start(opts.owner, app_message, app)
+		_ = host.instance_serve(&app.instance_service, h, opts.owner, nil)
 	}
 
 	platform.show_window(h.win)
@@ -239,8 +238,16 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	updates_stop(app)
 	devtools.stop(app.devtools)
 	ui.chores_stop(0)
-	ui.drain_posts(&h.state)
 	prefs_page.install_end(&app.install)   // (its thread waited for, before the window's State goes)
+	// (the files taken out stay until atelier ends: a second look at a state needs no second copy of 30 MB)
+	if app.bundle != nil && !app.demo {
+		for p in app.bundle.programs { scratch_remove(p) }
+		scratch_end()
+	}
+	// (before host_close: the service posts to the window's State; the instance is let go before the installed or
+	// updated copy starts)
+	host.instance_serve_stop(&app.instance_service)
+	ui.drain_posts(&h.state)
 	for &r, i in app.rows {
 		if r.logo_size != {} && !app.programs[i].own { render.destroy_texture(&app.shared.r, r.logo) }
 		row_destroy(&r)
@@ -250,13 +257,6 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	// (after the last build, while the window's State is there: which views were open is written)
 	ui.views_destroy(&app.views)
 	host.host_close(h)
-	// (the files taken out stay until atelier ends: a second look at a state needs no second copy of 30 MB)
-	if app.bundle != nil && !app.demo {
-		for p in app.bundle.programs { scratch_remove(p) }
-		scratch_end()
-	}
-	// (the instance let go: the installed copy the install's dialog opened, or the updated one, is the running atelier now)
-	instance.serve_stop(server)
 	prefs_page.install_launch(&app.install)
 	app_free(app)
 	return 0
@@ -271,7 +271,6 @@ app_free :: proc(app: ^App) {
 	newer_destroy(app.suite_newer)
 	memory.free(app.programs)
 	bundle_destroy(app.bundle)
-	memory.free(app.prefs_path)
 	crash_bar.destroy(&app.crash_bar)
 	prefs_page.themes_file_destroy(&app.themes_file)
 	palette_destroy(app)
@@ -340,35 +339,6 @@ app_running :: proc() -> bool { return instance.running({name = app_instance_nam
 
 // Asks the running atelier to end, as its Quit does (--quit: setup.Setup_Options.quit).
 app_quit_ask :: proc() -> bool { return instance.quit({name = app_instance_name()}) }
-
-// A message of another process (on the instance's thread): a ping, a request to end, or a second start's launcher's
-// activation token, handed to the window's thread.
-@(private = "file")
-app_message :: proc(user: rawptr, message: []byte) {
-	app := (^App)(user)
-	switch string(message) {
-	case instance.MESSAGE_PING: return
-	case instance.MESSAGE_QUIT:
-		// (the window closes on its own thread, as Ctrl+Q does: an install under way ends first)
-		ui.post(&app.main.state, proc(_: rawptr, _: u64) {
-			if a := the_app; a != nil && !a.closing { platform.request_close(a.main.win) }
-		}, nil, 0)
-		return
-	}
-	token, _ := strings.clone(string(message))
-	if !ui.post(&app.main.state, app_message_raise, rawptr(raw_data(token)), u64(len(token))) { memory.free(token) }
-}
-
-// The window comes to the front, with the second start's token (Wayland gives it the keyboard with it).
-@(private = "file")
-app_message_raise :: proc(data: rawptr, word: u64) {
-	token := string(([^]u8)(data)[:word])
-	defer memory.free(token)
-	app := the_app
-	if app == nil || app.closing { return }
-	platform.raise_window_token(app.main.win, token)
-	host.host_settle(&app.main)
-}
 
 ////////////////////////////////
 // The steps
@@ -843,8 +813,7 @@ install_work :: proc(data: rawptr) {
 	if j.fail { j.output, _ = strings.clone("a failure that the debug panel asked for"); return }
 	// Close: the copy that runs ends, and the installed file is free
 	if j.close {
-		// (no file taken out: its --quit has nowhere to write its output, and the process is ended instead)
-		why := close_program(j.exe, j.quits && j.scratch != "", j.scratch)
+		why := close_program(j.exe, j.quits)
 		memory.free_all(context.temp_allocator)
 		if why != "" { j.output, _ = strings.clone(why); return }
 		phase_post(j, .Unpack)
@@ -1112,7 +1081,7 @@ uninstall_work :: proc(data: rawptr) {
 		return
 	}
 	if j.close {
-		why := close_program(j.exe, j.quits && j.scratch != "", j.scratch)
+		why := close_program(j.exe, j.quits)
 		memory.free_all(context.temp_allocator)
 		if why != "" { j.output, _ = strings.clone(why); return }
 	}

@@ -142,9 +142,9 @@ prints the exit code beside "failed".
 
 Refused: the reason in the Retry button's tooltip only (0.4.0). A person on Windows saw the failure and no cause.
 
-Two processes started at the same moment can inherit each other's handles. Only the start is serialised (a lock), and
-each program writes its output to a file of its own, not to a pipe: a pipe's reader waits for every process that holds
-its write end, so a pipe inherited by a second install would hold up the first one's end.
+Every child process (`--status`, `--quit`, `--install`, `--uninstall`) runs through `trame:process` (`process.run`),
+which holds the toolkit's spawn lock with non-inheritable pipes and reads standard output and error concurrently. Programs
+install side by side without handle-inheritance deadlocks or temporary output files.
 
 The state of a program before the choice is `<file> --status` of the carried file: its exit code (0 installed, 2 to
 repair, 1 not installed) and its line `version: …` (the installed copy's version). The status is read for every program
@@ -310,15 +310,18 @@ A part that atelier made in its own way would drift from the programs it install
 - **The window**: its own title bar (`integrated_title`), with atelier's mark and name, the steps, the update's badge,
   the palette's and the settings' buttons and the window's buttons. The standard setting `window.system_title` gives the
   system's title bar instead, at once. The window's place is kept (`prefs_page.Placement_Keeper`).
-- **One atelier at a time** (`trame:instance`): a second start hands its launcher's activation token to the first, whose
-  window comes to the front, and ends. Two ateliers would race to install the same programs. `--demo` owns nothing: it
-  is for the pictures. Its handler takes the toolkit's `instance.MESSAGE_PING` and `instance.MESSAGE_QUIT`:
-  `atelier --quit` closes the atelier that runs, as it closes every program of the suite.
+- **One atelier at a time** (`trame:instance`, `host.instance_serve`): a second start encodes its launcher's activation
+  token (`instance.launch_encode`) and hands it to the first, whose window comes to the front, and ends. Two ateliers
+  would race to install the same programs. `--demo` owns nothing: it is for the pictures. `host.instance_serve` handles
+  `instance.MESSAGE_PING`, `instance.MESSAGE_QUIT` (`atelier --quit` closes the atelier that runs, as it closes every
+  program of the suite) and raising the window on a second start.
 - **The settings** (Ctrl+, or the gear): `prefs_page.Page` in place of the steps, with the standard settings (theme,
   atelier's own `atelier` first, language, text, window, updates, installation, diagnostics) and atelier's own
-  (`programs.ticked`). The file is `<config>/FromentSoftware/Atelier/prefs`: atelier's folders are its vendor's, then
-  its title (`APP_FOLDER`). An older atelier's folders (`<config>/atelier`...) are not moved: they hold only
-  preferences, and on Linux `~/.local/share/atelier` is the install of atelier 0.6.1 and before (below).
+  (`programs.ticked`). Program files and preferences start through `prefs_page.program_files` and
+  `prefs_page.prefs_open` (`memory = true` in `--demo`, so demo runs read and write no user files). The file is
+  `<config>/FromentSoftware/Atelier/prefs`: atelier's folders are its vendor's, then its title (`APP_FOLDER`). An older
+  atelier's folders (`<config>/atelier`...) are not moved: they hold only preferences, and on Linux
+  `~/.local/share/atelier` is the install of atelier 0.6.1 and before (below).
   The runtime folder keeps `atelier`: an old and a new copy still meet on the instance's socket. `docs/configuration.md` lists every preference, and a test checks it.
 - **The command palette** (Ctrl+K): `ui.Command_Palette` over atelier's actions (the steps, the boxes, the settings, the
   updates, the install of atelier, "Open <program>" once a program is installed) and the settings (`:`). Each command

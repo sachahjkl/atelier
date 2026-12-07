@@ -14,6 +14,7 @@ config :: #import "trame:config"
 host :: #import "trame:host"
 instance :: #import "trame:instance"
 #import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
 setup :: #import "trame:setup"
 
@@ -82,6 +83,7 @@ Run_Options :: struct {
 	// the log, the last crash and the restart after the end (host.program_start): what is owned until main ends
 	start:        ^host.Program_Start,
 	owner:        instance.Owner,    // the single instance, held by this process (state None: not held)
+	files:        prefs_page.Program_Files,
 }
 
 run :: proc(all_args: []string) -> int {
@@ -119,8 +121,12 @@ run :: proc(all_args: []string) -> int {
 	if step_asked && !opts.demo && opts.step > .Programs { process.console_error("atelier: --step licences, checking, installing and done need --demo\n"); return 2 }
 	// (the new copy after the suite's update: the person chooses what to update)
 	if opts.after_update && !step_asked { opts.step = .Programs }
+	files := prefs_page.program_files(APP_FOLDER, memory = opts.demo)
+	defer prefs_page.program_files_destroy(&files)
+	opts.files = files
+	defs := [1][]config.Def{PREF_DEFS[:]}
 	prefs: config.Prefs
-	rest, problems := prefs_open(&prefs, collections.to_slice(&args))
+	rest, problems := prefs_page.prefs_open(&prefs, files, prefs_page.STANDARD_ALL, standard_defaults(), defs[:], collections.to_slice(&args))
 	defer config.prefs_destroy(&prefs)
 	for p in collections.to_slice(&problems) { process.console_error(fmt.temp("atelier: {}\n", p)) }
 	// (--install, --uninstall and --status: atelier's own install, no window; --setup is the window's)
@@ -148,7 +154,7 @@ run :: proc(all_args: []string) -> int {
 		return prefs_list(&prefs)
 	case "set":
 		if len(words) != 3 { break }
-		return prefs_set(&prefs, words[1], words[2])
+		return prefs_set(&prefs, files.prefs, words[1], words[2])
 	case "version", "--version":
 		process.console_write(fmt.temp("atelier {}\n", APP_VERSION))
 		return 0
@@ -257,7 +263,7 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 			}
 			not_closed := ""
 			if s.running {
-				not_closed = close_program(s.program, s.quits, file)
+				not_closed = close_program(s.program, s.quits)
 				if not_closed == "" { process.console_write(fmt.temp("{} {}: closed\n", p.slug, p.version)) }
 			}
 			if not_closed != "" {
@@ -355,7 +361,7 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 			}
 			not_closed := ""
 			if s.running {
-				not_closed = close_program(s.program, s.quits, file)
+				not_closed = close_program(s.program, s.quits)
 				if not_closed == "" { process.console_write(fmt.temp("{}: closed\n", p.slug)) }
 			}
 			if not_closed != "" {
@@ -416,9 +422,9 @@ indent :: proc(text: string) -> string {
 app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> int {
 	o := opts
 	if !o.demo {
-		message := platform.activation_token_from_env(context.temp_allocator)
+		message := instance.launch_encode({token = platform.activation_token_from_env(context.temp_allocator)})
 		outcome: instance.Outcome
-		outcome, o.owner = instance.acquire({name = app_instance_name()}, transmute([]u8)message)
+		outcome, o.owner = instance.acquire({name = app_instance_name()}, message)
 		if outcome == .Forwarded { return 0 }
 	}
 	// (the files keep the technical name; their folders are the vendor's)
@@ -445,12 +451,11 @@ prefs_list :: proc(prefs: ^config.Prefs) -> int {
 
 // `atelier set <name> <value>`: saved in the user's file (a running atelier reads it at its next start).
 @(private = "file")
-prefs_set :: proc(prefs: ^config.Prefs, name, value: string) -> int {
+prefs_set :: proc(prefs: ^config.Prefs, path, name, value: string) -> int {
 	if err := config.set_from_string(prefs, name, value, .User); err != .None {
 		process.console_error(fmt.temp("atelier: {}: {}\n", name, config.set_error_text(err)))
 		return 1
 	}
-	path := prefs_file()
 	if !config.save_user(prefs, path) { process.console_error(fmt.temp("atelier: {} cannot be written\n", path)); return 1 }
 	return 0
 }
