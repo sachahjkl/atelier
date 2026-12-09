@@ -2,7 +2,7 @@
 
 <h1 align="center">Atelier</h1>
 
-<p align="center"><b>Installer and updater for Froment Software apps.</b></p>
+<p align="center"><b>High power tools for your desktop.</b></p>
 
 <p align="center">
 <a href="https://github.com/sachahjkl/atelier/actions/workflows/ci.yml"><img src="https://github.com/sachahjkl/atelier/actions/workflows/ci.yml/badge.svg" alt="CI"></a>

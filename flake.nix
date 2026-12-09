@@ -1,5 +1,5 @@
 {
-  description = "Atelier: installer and updater for Froment Software apps";
+  description = "Atelier: high power tools for your desktop";
 
   # The binary cache that the CI fills: nix run and nix develop download what it already built.
   nixConfig = {

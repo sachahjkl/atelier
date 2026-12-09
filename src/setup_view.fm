@@ -39,7 +39,7 @@ atelier_identity: desktop.Identity
 atelier_identity_init :: proc "contextless" () {
 	context = Context{allocator = os.heap_allocator(), temp_allocator = os.heap_allocator()}
 	id := desktop.identity_of(VENDOR, APP_TITLE, APP_NAME)
-	id.description = "Installer and updater for Froment Software apps"
+	id.description = "High power tools for your desktop"
 	id.generic_name = "Software Installer"
 	id.categories = "System;PackageManager;Utility;"
 	id.keywords = "install;programs;suite;froment;"

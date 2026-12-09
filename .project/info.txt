@@ -1,2 +1,2 @@
 name=atelier
-description=Installer and updater for Froment Software apps.
+description=High power tools for your desktop.
