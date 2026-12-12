@@ -10,13 +10,14 @@
 #import "std:strings"
 desktop :: #import "trame:desktop"
 i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
 setup :: #import "trame:setup"
 update :: #import "trame:update"
 
 // atelier's licences: the bundle does not carry atelier, so its texts are in the program.
 OWN_LICENCE_TEXTS := [2]string{
 	#load("../LICENSE", string),
-	#load("../ext/trame/src/lucide/LICENSE.txt", string),
+	lucide.LICENCE,
 }
 
 // Their titles, as ateliertool's licence_title names the same files of a carried program.

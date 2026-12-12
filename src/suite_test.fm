@@ -3,6 +3,13 @@
 #import "std:strings"
 #import "std:testing"
 
+@(test)
+own_row_includes_the_icon_licence :: proc(t: ^testing.T) {
+	texts := own_licence_texts(context.temp_allocator)
+	if !testing.expect_value(t, len(texts), len(OWN_LICENCES)) { return }
+	testing.expect(t, strings.contains(texts[1], "ISC License") && strings.contains(texts[1], "Lucide Icons and Contributors"))
+}
+
 // What a newer atelier carries against this copy: a newer version, a program this copy lacks; never the same version,
 // an older one, or one that does not read as a version. atelier's own row is no carried program.
 @(test)

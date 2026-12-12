@@ -220,8 +220,8 @@ Its row differs from a carried program's in what runs, not in what it shows:
   | `Repair` | `Repair` |
   | `Nix_Package` | `Current`, without a box: the Nix configuration installs it |
 
-- **Its licences** are in atelier itself (`#load`): its `LICENSE` (MIT) and the toolkit's Lucide licence. The bundle
-  does not carry atelier.
+- **Its licences** are in atelier itself. The bundle does not carry atelier.
+  Read the MIT text locally. Import the icon licence from Lucide so it always matches the selected toolkit.
 - **Its install** has the same three phases. Unpack is `Skipped`: the source is the running file, which holds nothing to
   take out, and a stepper that marks it done would claim work that never ran. Install is "Copy":
   `setup.install(setup_options(), desktop_shortcut = false)` copies the running file (the program and its bundle) into
