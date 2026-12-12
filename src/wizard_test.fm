@@ -1,24 +1,47 @@
 #module atelier
 
+#import "std:collections"
 #import "std:testing"
+#import "trame:ui"
 
 @(test)
-the_steps_follow_the_intent :: proc(t: ^testing.T) {
-	// (src/md/README.md, "The steps of the window"): every step and event, the step after it
-	after := [Step][Step_Event]Step{
-		.Welcome    = {.Next = .Programs, .Back = .Welcome},
-		.Programs   = {.Next = .Licences, .Back = .Welcome},
-		.Licences   = {.Next = .Checking, .Back = .Programs},
-		// (the look for the programs that run: Next installs, Back is the person's answer to the question)
-		.Checking   = {.Next = .Installing, .Back = .Licences},
-		// (the last step: an install that started ends, and its result shows on the same rows)
-		.Installing = {.Next = .Installing, .Back = .Installing},
-	}
-	for step in Step {
-		for event in Step_Event {
-			testing.expectf(t, step_next(step, event) == after[step][event], "{} + {}: {}, not {}", int(step), int(event), int(step_next(step, event)), int(after[step][event]))
-		}
-	}
+selection_survives_back :: proc(t: ^testing.T) {
+	bundle := Bundle{}
+	programs := [2]Program{{own = true}, {}}
+	rows := [2]Row{{licences = []string{"MIT"}}, {ticked = true, licences = []string{"MIT"}}}
+	app := App{bundle = &bundle, programs = programs[:], rows = rows[:], demo = true}
+	app.batch = collections.array_make(int, 2, context.temp_allocator)
+	app.asking = collections.array_make(int, 2, context.temp_allocator)
+	action_run(&app, .Next)
+	action_run(&app, .Next)
+	action_run(&app, .Accept_Install)
+	testing.expect(t, current_step(&app) == .Checking && app.asking.count == 1, "check the selected program")
+	app.look = look_next(app.look, .Shown)
+	ask_answer(&app, false)
+	testing.expect(t, current_step(&app) == .Licences && rows[1].result == .None, "cancel only the check")
+	action_run(&app, .Back)
+	action_run(&app, .Back)
+	testing.expect(t, current_step(&app) == .Welcome && rows[1].ticked && !rows[0].ticked, "keep the draft")
+	action_run(&app, .Next)
+	rows[0].ticked, rows[1].ticked = true, false
+	action_run(&app, .Next)
+	action_run(&app, .Accept_Install)
+	testing.expect(t, current_step(&app) == .Installing && rows[0].result == .Installing && rows[1].result == .None, "install the new selection")
+	app_back(&app)
+	app_next(&app)
+	testing.expect(t, current_step(&app) == .Installing, "installation is irreversible")
+}
+
+@(test)
+stale_check_cannot_start_install :: proc(t: ^testing.T) {
+	app := App{demo = true, wizard = {page = int(Step.Licences)}, look = .Reading}
+	old := ui.wizard_next(&app.wizard)
+	ui.wizard_changed(&app.wizard)
+	request := ui.wizard_next(&app.wizard)
+	look_apply(&app, old, nil)
+	testing.expect(t, app.look == .Reading && current_step(&app) == .Checking, "ignore the old worker")
+	look_apply(&app, request, nil)
+	testing.expect(t, app.look == .Idle && current_step(&app) == .Installing, "accept the current worker")
 }
 
 @(test)

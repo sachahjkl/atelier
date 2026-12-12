@@ -232,12 +232,14 @@ Its row differs from a carried program's in what runs, not in what it shows:
 
 ## The steps of the window
 
-One window, one step at a time. The steps are an explicit state machine (`Step` in `src/wizard.fm`):
+Trame's `ui.Wizard` owns navigation. Welcome, Programs and Licences are its three pages.
+The rows hold the selection across Back and Next. Checking is the pending validation of Licences.
+The worker and the confirmation carry the original request. A late reply cannot change the current batch.
+Back in the confirmation rejects that request and leaves Licences open. Only Finish starts the first install.
+Retries belong to Installing and never reopen the wizard.
 
 ```
-Welcome -> Programs -> Licences -> Checking -> Installing
-             ^  |         |  ^         |
-             +--+---------+  +---------+ (Back)
+Welcome <-> Programs <-> Licences <-> Checking -> Installing
 ```
 
 Installing is the last step: the install's progress and its result are one screen. Its own stage (`Install_Stage`,

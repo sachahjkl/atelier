@@ -75,14 +75,14 @@ action_enabled :: proc(app: ^App, a: Action) -> bool {
 	has := app.bundle != nil
 	switch a {
 	case .Next:
-		#partial switch app.step {
+		#partial switch current_step(app) {
 		case .Welcome:  return has && len(app.rows) > 0
 		case .Programs: return has && chosen_count(app) > 0 && !uninstall_busy(app)
 		}
 		return false
-	case .Back:                     return has && (app.step == .Programs || app.step == .Licences)
-	case .Select_All, .Select_None: return has && app.step == .Programs && app.known
-	case .Accept_Install:           return has && app.step == .Licences && licences_ready(app) && chosen_count(app) > 0
+	case .Back:                     return has && (current_step(app) == .Programs || current_step(app) == .Licences)
+	case .Select_All, .Select_None: return has && current_step(app) == .Programs && app.known
+	case .Accept_Install:           return has && current_step(app) == .Licences && licences_ready(app) && chosen_count(app) > 0
 	case .Retry_Failed:             return has && retry_possible(app)
 	case .Check_Updates:            return app.updates.updater != nil
 	case .Update_Suite:             return suite_update_possible(app)
@@ -95,8 +95,8 @@ action_enabled :: proc(app: ^App, a: Action) -> bool {
 action_run :: proc(app: ^App, a: Action) {
 	if !action_enabled(app, a) { return }
 	switch a {
-	case .Next, .Accept_Install: app_step(app, .Next)
-	case .Back:                  app_step(app, .Back)
+	case .Next, .Accept_Install: app_next(app)
+	case .Back:                  app_back(app)
 	case .Retry_Failed:          retry_failed(app)
 	case .Select_All:            select_all(app, true)
 	case .Select_None:           select_all(app, false)
@@ -163,7 +163,7 @@ Can_Act_Key :: struct {
 
 @(private = "file")
 can_act_key :: proc(app: ^App) -> (k: Can_Act_Key) {
-	k = {made = true, step = app.step, known = app.known, chosen = chosen_count(app), ready = licences_ready(app), updater = app.updates.updater != nil,
+	k = {made = true, step = current_step(app), known = app.known, chosen = chosen_count(app), ready = licences_ready(app), updater = app.updates.updater != nil,
 		look = app.look, phase = app.update_phase, suite = app.suite_version != ""}
 	for r, i in app.rows {
 		if i >= 64 { break }

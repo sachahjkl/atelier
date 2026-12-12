@@ -72,18 +72,18 @@ the_actions_follow_the_step :: proc(t: ^testing.T) {
 	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
 	b := Bundle{programs = progs}
 	app := App{bundle = &b, rows = rows, known = true}
-	app.step = .Welcome
 	testing.expect(t, action_enabled(&app, .Next), "Welcome: Next")
 	testing.expect(t, !action_enabled(&app, .Back), "Welcome: no Back")
 	testing.expect(t, !action_enabled(&app, .Select_All), "Welcome: no boxes")
-	app.step = .Programs
+	action_run(&app, .Next)
 	testing.expect(t, !action_enabled(&app, .Next), "Programs: Next waits for a box")
 	app.rows[0].ticked = true
 	testing.expect(t, action_enabled(&app, .Next), "Programs: a box ticked, Next")
 	testing.expect(t, action_enabled(&app, .Back), "Programs: Back")
-	app.step = .Checking
+	action_run(&app, .Next)
+	request := ui.wizard_next(&app.wizard)
 	testing.expect(t, !action_enabled(&app, .Back) && !action_enabled(&app, .Accept_Install), "Checking: the look decides")
-	app.step = .Installing
+	ui.wizard_reply(&app.wizard, request, true, WIZARD_PAGES)
 	testing.expect(t, !action_enabled(&app, .Back), "Installing: no Back")
 	testing.expect(t, !action_enabled(&app, .Retry_Failed), "Installing: nothing failed, no Retry")
 	app.stage = .Finished

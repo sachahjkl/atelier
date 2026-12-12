@@ -23,7 +23,7 @@ watch_val :: proc(label: string, v: any) {
 
 @(private = "file")
 steps_debug :: proc(app: ^App) {
-	watch_val("step", app.step)
+	watch_val("step", current_step(app))
 	watch_val("stage", app.stage)
 	watch_val("look", app.look)
 	watch_val("uninstall ask", app.uninstall_ask)

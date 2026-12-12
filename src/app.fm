@@ -59,7 +59,8 @@ App :: struct {
 	started_ms:        i64,                   // the wall clock at atelier's start, in ms since 1970: the "now" of the bundle's age
 	programs:          []Program,             // atelier's own first (own_program), then the bundle's in its order; empty without a bundle
 	rows:              []Row,                 // one per program of `programs`, in its order
-	step:              Step,
+	wizard:            ui.Wizard,
+	confirmation:      ui.Wizard_Event,       // The dialog must answer the request that opened it.
 	stage:             Install_Stage,         // Installing: whether the installs are under way
 	look:              Look,                  // the look for the programs that run, one at a time
 	batch:             collections.Array(int),// the rows of the look under way: they start once it ends
@@ -199,8 +200,8 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	// (the vendor's mark in the "By" line of the install's dialog and of the Installation page: made before either opens)
 	prefs_page.install_vendor_mark(&app.install, &app.shared.r, VENDOR_MARK_PNG)
 	if app.bundle != nil { start_ask(app) }
-	app.step = opts.step
 	if app.demo { demo_step(app, opts.step, opts.finished) }
+	else if opts.step == .Programs { app_next(app) }
 	// (the demo reaches no network and reads no install: the pictures show the steps alone)
 	if !app.demo {
 		updates_start(app)
@@ -343,29 +344,31 @@ app_quit_ask :: proc() -> bool { return instance.quit({name = app_instance_name(
 ////////////////////////////////
 // The steps
 
-// Moves the window to the step after `event`, and starts what that step needs.
-app_step :: proc(app: ^App, event: Step_Event) {
-	next := step_next(app.step, event)
-	if next == app.step { return }
-	from := app.step
-	app.step = next
+app_back :: proc(app: ^App) {
+	if app.wizard.pending { return }
+	if ui.wizard_back(&app.wizard).kind == .Back { app.copied = -1 }
+}
+
+app_next :: proc(app: ^App) {
+	request := ui.wizard_next(&app.wizard)
+	if request.kind != .Validate { return }
 	app.copied = -1
-	// "Accept and install": the rows ticked are chosen, then the look for the copies that run
-	if from == .Licences && next == .Checking {
-		collections.clear(&app.batch)
-		for &r, i in app.rows {
-			r.result, r.close = .None, false
-			if !r.ticked { continue }
-			r.result = result_next(r.result, .Choose)
-			_ = collections.append(&app.batch, i)
-		}
-		// (the demo's look is made up: demo_step says what it shows)
-		if !app.demo { look_start(app) }
+	if request.page != int(Step.Licences) {
+		ui.wizard_reply(&app.wizard, request, true, WIZARD_PAGES)
+		return
 	}
-	if next == .Installing {
-		app.stage = .Running
-		if app.demo { demo_install(app) }
+	collections.clear(&app.batch)
+	for &r, i in app.rows {
+		r.result, r.close = .None, false
+		if !r.ticked { continue }
+		r.result = result_next(r.result, .Choose)
+		_ = collections.append(&app.batch, i)
 	}
+	if app.demo {
+		demo_ask(app, request)
+		return
+	}
+	look_start(app, request)
 }
 
 // The rows chosen.
@@ -544,7 +547,7 @@ status_done :: proc(data: rawptr, _: u64) {
 	}
 	r := &app.rows[j.index]
 	// (programs.ticked off: every box starts empty, the person ticks what they want)
-	row_status(r, j.status, tick = app.step <= .Programs, ticked = app.settings.ticked)
+	row_status(r, j.status, tick = current_step(app) <= .Programs, ticked = app.settings.ticked)
 	memory.free(r.scratch)
 	r.scratch = j.scratch
 }
@@ -566,6 +569,7 @@ status_lost :: proc(data: rawptr) {
 
 @(private = "file")
 Look_Job :: struct {
+	request: ui.Wizard_Event,
 	bundle: ^Bundle,
 	rows:   []Look_Row,
 }
@@ -581,10 +585,11 @@ Look_Row :: struct {
 
 // Starts the look for the rows of the batch.
 @(private = "file")
-look_start :: proc(app: ^App) {
+look_start :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 	app.look = look_next(app.look, .Start)
 	collections.clear(&app.asking)
 	j, _ := memory.new(Look_Job)
+	j.request = request
 	j.bundle = app.bundle
 	batch := collections.to_slice(&app.batch)
 	j.rows, _ = memory.make_slice(Look_Row, len(batch))
@@ -618,7 +623,16 @@ look_done :: proc(data: rawptr, _: u64) {
 	defer look_lost(j)
 	app := the_app
 	if app == nil || app.closing { return }
-	for &lr in j.rows {
+	look_apply(app, j.request, j.rows)
+}
+
+look_apply :: proc(app: ^App, request: ui.Wizard_Event, rows: []Look_Row) {
+	if app.look != .Reading { return }
+	// Reject an old worker before it can replace row status or populate the dialog.
+	if request.kind == .Validate {
+		if !app.wizard.pending || request.serial != app.wizard.serial || request.page != app.wizard.page { return }
+	} else if !app.wizard.finished { return }
+	for &lr in rows {
 		r := &app.rows[lr.index]
 		if r.scratch == "" { r.scratch, lr.scratch = lr.scratch, "" }
 		// (a status that could not be read says nothing of a copy that runs: the row keeps the one it had)
@@ -629,10 +643,11 @@ look_done :: proc(data: rawptr, _: u64) {
 	}
 	if app.asking.count == 0 {
 		app.look = look_next(app.look, .None_Run)
-		install_go(app)
+		install_go(app, request)
 		return
 	}
 	// (the next build opens the question: ask_build)
+	app.confirmation = request
 	app.look = look_next(app.look, .Some_Run)
 }
 
@@ -676,19 +691,21 @@ ask_build :: proc(app: ^App) {
 }
 
 // The person's answer: the programs that run are closed and the batch installs, or nothing of the batch starts (Back).
-@(private = "file")
 ask_answer :: proc(app: ^App, close: bool) {
+	if app.look != .Asking { return }
+	request := app.confirmation
+	app.confirmation = {}
 	app.look = look_next(app.look, .Answer)
 	if close {
-		for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
-		install_go(app)
+		install_go(app, request)
 		return
 	}
+	if request.kind == .Validate && ui.wizard_reply(&app.wizard, request, false, WIZARD_PAGES).kind != .Rejected { return }
 	for i in collections.to_slice(&app.batch) { app.rows[i].result = result_next(app.rows[i].result, .Give_Up) }
 	collections.clear(&app.batch)
 	collections.clear(&app.asking)
 	// (the first install goes back to the licences; a retry leaves its rows failed)
-	if app.step == .Checking { app_step(app, .Back) } else { install_finished(app) }
+	install_finished(app)
 }
 
 ////////////////////////////////
@@ -717,12 +734,16 @@ Install_Job :: struct {
 
 // Starts the install of every row of the batch (the look found no copy that runs, or the person agreed to close them).
 @(private = "file")
-install_go :: proc(app: ^App) {
+install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
+	if request.kind == .Validate {
+		if ui.wizard_reply(&app.wizard, request, true, WIZARD_PAGES).kind != .Finish { return }
+		app.stage = .Running
+	} else if !app.wizard.finished { return }
+	for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
 	if app.demo {
-		demo_go(app)
+		if request.kind == .Validate { demo_install(app) } else { demo_go(app) }
 		return
 	}
-	if app.step == .Checking { app_step(app, .Next) }
 	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
 		if r.result != .Waiting && r.result != .Retrying { continue }
@@ -748,7 +769,7 @@ install_go :: proc(app: ^App) {
 
 // The Installing step's stage Finished once no row installs any more.
 install_finished :: proc(app: ^App) {
-	if app.step != .Installing { return }
+	if current_step(app) != .Installing { return }
 	for r in app.rows { if result_busy(r.result) { return } }
 	app.stage = stage_next(app.stage, .All_Ended)
 }
@@ -783,7 +804,7 @@ retry_failed :: proc(app: ^App) {
 
 // Whether a retry can start now: a row failed, and no look is under way.
 retry_possible :: proc(app: ^App) -> bool {
-	if app.look != .Idle || app.step != .Installing { return false }
+	if app.look != .Idle || current_step(app) != .Installing { return false }
 	for r in app.rows { if r.result == .Failed { return true } }
 	return false
 }
@@ -961,7 +982,7 @@ uninstall_check_done :: proc(data: rawptr, _: u64) {
 		memory.free(j.scratch)
 		return
 	}
-	if j.index >= len(app.rows) || app.step != .Programs || app.uninstall_ask != .Checking || app.uninstall_row != j.index {
+	if j.index >= len(app.rows) || current_step(app) != .Programs || app.uninstall_ask != .Checking || app.uninstall_row != j.index {
 		status_destroy(&j.status)
 		memory.free(j.scratch)
 		if app.uninstall_ask == .Checking { app.uninstall_ask, app.uninstall_row = .Idle, -1 }

@@ -9,6 +9,7 @@ fmt :: #import "std:format"
 #import "std:memory"
 #import "std:strings"
 #import "std:text/strconv"
+#import "trame:ui"
 
 // What more the demo shows (--demo-case), for the pictures.
 Demo_Case :: enum u8 {
@@ -49,19 +50,15 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 		row_status(&r, s)
 	}
 	if app.demo_case == .Update { demo_suite(app) }
-	app.step = .Welcome
 	if step == .Welcome { return }
-	app_step(app, .Next)
+	app_next(app)
 	if step == .Programs { return }
-	app_step(app, .Next)
+	app_next(app)
 	if step == .Licences { return }
-	app_step(app, .Next)
-	// (the same two programs run in every picture after it: their Close phase shows done)
-	demo_ask(app)
+	app_next(app)
 	if step == .Checking { return }
 	app.look = look_next(app.look, .Shown)
-	app.look = look_next(app.look, .Answer)
-	app_step(app, .Next)
+	ask_answer(app, true)
 	if !finished { return }
 	failed := false
 	for &r, i in app.rows {
@@ -108,20 +105,19 @@ demo_suite :: proc(app: ^App) {
 }
 
 // The question of the demo: the first two carried programs chosen run.
-@(private = "file")
-demo_ask :: proc(app: ^App) {
+demo_ask :: proc(app: ^App, request: ui.Wizard_Event) {
 	for i in collections.to_slice(&app.batch) {
 		if app.programs[i].own { continue }
 		if app.asking.count == 2 { break }
 		_ = collections.append(&app.asking, i)
 	}
-	app.look = look_next(look_next(app.look, .Start), .Some_Run)
+	app.look = look_next(app.look, .Start)
+	look_apply(app, request, nil)
 }
 
 // The Installing step of the demo, as it looks halfway through installs side by side: each program at another phase,
 // the first one done. The programs the question named close first. With the case Failure, one has failed.
 demo_install :: proc(app: ^App) {
-	for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
 	collections.clear(&app.batch)
 	collections.clear(&app.asking)
 	n := 0
@@ -148,12 +144,8 @@ demo_install :: proc(app: ^App) {
 	}
 }
 
-// The demo's installs start after the question, or again after a retry: the rows retried install at once.
+// A demo retry completes at once.
 demo_go :: proc(app: ^App) {
-	if app.step == .Checking {
-		app_step(app, .Next)
-		return
-	}
 	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
 		if r.result != .Retrying { continue }

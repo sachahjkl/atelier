@@ -81,7 +81,7 @@ build_page :: proc(app: ^App, em: f32) {
 				if app.bundle == nil {
 					no_bundle_view(app, em)
 				} else {
-					switch app.step {
+					switch current_step(app) {
 					case .Welcome:             welcome_view(app, em)
 					case .Programs:            programs_view(app, em)
 					case .Licences, .Checking: licences_view(app, em)
@@ -174,7 +174,7 @@ steps :: proc(app: ^App, em: f32) {
 					ui.label(fmt.temp("·###dot{}", i))
 				}
 			}
-			lit := app.step in s.steps
+			lit := current_step(app) in s.steps
 			if ui.tags(lit ? "" : "weak") {
 				tone := lit ? ui.color("accent") : ui.color("text")
 				small_icon(em, s.glyph, tone)
@@ -793,22 +793,22 @@ buttons :: proc(app: ^App) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###buttons") {
 		ui.space(ui.PAGE_MARGIN)
-		if app.bundle != nil && (app.step == .Programs || app.step == .Licences) {
-			if button("###back", i18n.tr("Back"), lucide.ARROW_LEFT, .Neutral) { app_step(app, .Back) }
+		if action_enabled(app, .Back) {
+			if button("###back", i18n.tr("Back"), lucide.ARROW_LEFT, .Neutral) { app_back(app) }
 		}
 		ui.spacer(ui.fill())
 		if button("###close", i18n.tr("Close"), lucide.X, .Neutral) { platform.request_close(app.main.win) }
 		if app.bundle != nil {
-			#partial switch app.step {
+			#partial switch current_step(app) {
 			case .Welcome:
 				ui.space(ui.CONTROL_GAP)
-				if button("###next", i18n.tr("Choose the programs"), lucide.ARROW_RIGHT, .Primary, len(app.rows) == 0) { app_step(app, .Next) }
+				if button("###next", i18n.tr("Choose the programs"), lucide.ARROW_RIGHT, .Primary, !action_enabled(app, .Next)) { action_run(app, .Next) }
 			case .Programs:
 				ui.space(ui.CONTROL_GAP)
-				if button("###next", i18n.tr("Next"), lucide.ARROW_RIGHT, .Primary, chosen_count(app) == 0) { app_step(app, .Next) }
+				if button("###next", i18n.tr("Next"), lucide.ARROW_RIGHT, .Primary, !action_enabled(app, .Next)) { action_run(app, .Next) }
 			case .Licences:
 				ui.space(ui.CONTROL_GAP)
-				if button("###install", i18n.tr("Accept and install"), lucide.DOWNLOAD, .Success, !licences_ready(app) || chosen_count(app) == 0) { app_step(app, .Next) }
+				if button("###install", i18n.tr("Accept and install"), lucide.DOWNLOAD, .Success, !action_enabled(app, .Accept_Install)) { action_run(app, .Accept_Install) }
 			case .Checking:
 				// (the look for the programs that run, then its question: the button itself waits)
 				ui.space(ui.CONTROL_GAP)

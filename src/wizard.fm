@@ -1,50 +1,18 @@
 #module atelier
 
-// The state machines of the window (src/md/README.md, "The steps of the window"): the steps, each chosen program's
-// result, and the look for the programs that run. Each one changes only through its `_next` procedure; what a step
-// needs before Next (a box ticked) is the view's: its button is disabled.
-//
-//   Welcome -> Programs -> Licences -> Checking -> Installing
-//                ^  |         |  ^         |
-//                +--+---------+  +---------+ (Back)
-//
-// Installing is the last step: its own stage (Install_Stage) says whether the installs are under way.
-
 #import "std:memory"
 #import "std:strings"
 #import "trame:render"
+#import "trame:ui"
 
+// Only the first three steps are pages. The last two show the outcome of validation on Licences.
 Step :: enum u8 { Welcome, Programs, Licences, Checking, Installing }
+WIZARD_PAGES :: int(Step.Licences) + 1
 
-Step_Event :: enum u8 {
-	Next,   // Choose the programs, Next, Accept and install; Checking: no program runs, or the person closes them
-	Back,   // Checking: the person answered Back to the question
-}
-
-// The step after `event` on `step`. Installing has no way out: an install that started ends, and its result shows on
-// the same rows.
-step_next :: proc(step: Step, event: Step_Event) -> Step {
-	switch step {
-	case .Welcome:
-		if event == .Next { return .Programs }
-	case .Programs:
-		#partial switch event {
-		case .Next: return .Licences
-		case .Back: return .Welcome
-		}
-	case .Licences:
-		#partial switch event {
-		case .Next: return .Checking
-		case .Back: return .Programs
-		}
-	case .Checking:
-		#partial switch event {
-		case .Next: return .Installing
-		case .Back: return .Licences
-		}
-	case .Installing:
-	}
-	return step
+current_step :: proc(app: ^App) -> Step {
+	if app.wizard.finished { return .Installing }
+	if app.wizard.pending { return .Checking }
+	return Step(app.wizard.page)
 }
 
 // The stage of the Installing step:
