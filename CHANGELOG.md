@@ -5,6 +5,13 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.19] - 2026-12-12 23:13
+
+### Fixed
+- **Install only the current selection**: Atelier ignores late replies from an earlier check of open programs.
+- **Build Atelier without a Trame checkout.** The licence screen now uses the icon licence from the selected Trame input.
+- **Capture Atelier in the development shell.** The screenshot tool now finds Mesa's software renderer without a system installation.
+
 ## [0.12.18] - 2026-12-12 05:27
 
 ### Changed
@@ -340,6 +347,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.12.19]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.19
 [0.12.18]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.18
 [0.12.17]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.17
 [0.12.16]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.16
