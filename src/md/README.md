@@ -6,6 +6,8 @@ The user's documentation is the [README](../../README.md); the developer's how-t
 
 ## The irreducible constraints
 
+The Windows runtime belongs to Atelier's build directory. Its toolkit checkout is a read-only input.
+
 1. One file per system (Linux x64, Windows x64) holds every program of the suite, at the versions of their own releases.
 2. The person chooses what to install. A program that is already there at the same version is not installed again.
 3. The person sees the licence of each program chosen, and of what each one includes, before anything is written.

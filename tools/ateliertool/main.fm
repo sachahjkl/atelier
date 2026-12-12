@@ -1,6 +1,6 @@
 // ateliertool: the project's machinery, one program, whatever the shell.
 //
-//   formula build --emit-obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
+//   formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
 //   cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
 //   ./build/ateliertool <command>
 //   (build.sh and build.bat are its shortcuts)

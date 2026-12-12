@@ -8,7 +8,7 @@
 Every step is a command of `tools/ateliertool`:
 
     mkdir -p build
-    formula build --emit-obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
+    formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
     cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
     rm -f build/ateliertool.o
     ./build/ateliertool <command>
