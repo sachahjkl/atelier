@@ -492,6 +492,9 @@ carved lip; that is the toolkit's well, the same as the licences'.
 - Only the installed copy updates itself (`update.auto`), as in every program: a file run where it was downloaded is
   updated by the settings' Check now.
 
+On a tag push, publication requires the master CI run for the same commit.
+The scheduled bundle refresh runs its own checks because its token does not trigger branch CI.
+
 ## File Index
 
 This folder has no other file yet.

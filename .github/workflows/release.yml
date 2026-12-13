@@ -43,7 +43,7 @@ jobs:
 
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      - name: Build and test
+      - name: Prepare the tool and check untagged builds
         run: |
           nix develop --command sh -c '
             set -e
@@ -51,7 +51,7 @@ jobs:
             formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
             cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
             rm -f build/ateliertool.o
-            ./build/ateliertool check
+            if [ "$GITHUB_EVENT_NAME" != push ]; then ./build/ateliertool check; fi
           '
 
       # (the update manifest of the whole file, signed: the installed ateliers update themselves from it; a release
@@ -108,7 +108,7 @@ jobs:
             build/LICENSE-WARP.txt
           key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
 
-      - name: Build, test, package
+      - name: Build and package
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -119,8 +119,10 @@ jobs:
           lld-link build/ateliertool.obj kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib bcrypt.lib ole32.lib winhttp.lib /SUBSYSTEM:CONSOLE /OUT:build/ateliertool.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -Force -ErrorAction SilentlyContinue build/ateliertool.obj
-          ./build/ateliertool.exe check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -ne 'push') {
+            ./build/ateliertool.exe check
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           ./build/ateliertool.exe package $env:TAG
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -145,8 +147,14 @@ jobs:
     needs: [release, windows]
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+      checks: read
     steps:
+      - uses: sachahjkl/trame/.github/actions/require-branch-ci@0b4312c064701a8ea7960d41c2d8f6e58551e73e
+        if: github.event_name == 'push'
       - uses: actions/download-artifact@v4
         with:
           name: atelier-linux-x64
