@@ -24,14 +24,14 @@ current_step :: proc(app: ^App) -> Step {
 // Retrying is not Running again: its top panel stays the summary, with "Retry the failed ones" busy, so that a retry
 // moves nothing on the screen.
 Install_Stage :: enum u8 {
-	Running,    // the first installs: some row is Waiting or Installing
-	Finished,   // no row is busy: the summary
-	Retrying,   // a retry is under way
+	Running, // the first installs: some row is Waiting or Installing
+	Finished, // no row is busy: the summary
+	Retrying, // a retry is under way
 }
 
 Stage_Event :: enum u8 {
-	All_Ended,   // no row is busy any more
-	Retry,       // failed rows start again
+	All_Ended, // no row is busy any more
+	Retry, // failed rows start again
 }
 
 stage_next :: proc(s: Install_Stage, event: Stage_Event) -> Install_Stage {
@@ -45,12 +45,14 @@ stage_next :: proc(s: Install_Stage, event: Stage_Event) -> Install_Stage {
 }
 
 // The name of a step on the command line (--step). `done` is not a step: it is Installing once Finished (the demo).
-STEP_NAMES := [Step]string{.Welcome = "welcome", .Programs = "programs", .Licences = "licences", .Checking = "checking", .Installing = "installing"}
+STEP_NAMES := [Step]string {.Welcome = "welcome", .Programs = "programs", .Licences = "licences", .Checking = "checking", .Installing = "installing"}
 STEP_DONE :: "done"
 
 step_of :: proc(name: string) -> (step: Step, finished: bool, ok: bool) {
 	if name == STEP_DONE { return .Installing, true, true }
+
 	for n, s in STEP_NAMES { if n == name { return s, false, true } }
+
 	return .Welcome, false, false
 }
 
@@ -69,18 +71,18 @@ Install_Phase :: enum u8 { Close, Unpack, Install, Check }
 //                                     v (Back)
 //                                   Failed
 Result :: enum u8 {
-	None,         // not chosen
-	Waiting,      // chosen: the look for a copy that runs, then the question
-	Retrying,     // failed, and started again: the look, then the question
+	None, // not chosen
+	Waiting, // chosen: the look for a copy that runs, then the question
+	Retrying, // failed, and started again: the look, then the question
 	Installing,
 	Installed,
 	Failed,
 }
 
 Result_Event :: enum u8 {
-	Choose,    // "Accept and install"
-	Start,     // the look found no copy that runs, or the person agreed to close it
-	Give_Up,   // the person answered Back
+	Choose, // "Accept and install"
+	Start, // the look found no copy that runs, or the person agreed to close it
+	Give_Up, // the person answered Back
 	Succeed,
 	Fail,
 	Retry,
@@ -92,18 +94,18 @@ result_next :: proc(r: Result, event: Result_Event) -> Result {
 		if event == .Choose { return .Waiting }
 	case .Waiting:
 		#partial switch event {
-		case .Start:   return .Installing
+		case .Start: return .Installing
 		case .Give_Up: return .None
 		}
 	case .Retrying:
 		#partial switch event {
-		case .Start:   return .Installing
+		case .Start: return .Installing
 		case .Give_Up: return .Failed
 		}
 	case .Installing:
 		#partial switch event {
 		case .Succeed: return .Installed
-		case .Fail:    return .Failed
+		case .Fail: return .Failed
 		}
 	case .Installed:
 	case .Failed:
@@ -158,7 +160,7 @@ uninstall_ask_next :: proc(u: Uninstall_Ask, event: Uninstall_Event) -> Uninstal
 	switch u {
 	case .Idle:
 		#partial switch event {
-		case .Start:   return .Checking
+		case .Start: return .Checking
 		case .Ask_Now: return .To_Ask
 		}
 	case .Checking:
@@ -174,24 +176,26 @@ uninstall_ask_next :: proc(u: Uninstall_Ask, event: Uninstall_Event) -> Uninstal
 // One program of the bundle in the window: its box, its state, its logo, its licences' texts and its install.
 Row :: struct {
 	ticked:       bool,
-	uninstalling: bool,         // Programs: an uninstall worker is running for this row
-	status:       Status,       // its strings owned
-	scratch:      string,       // its file taken out ("": not, or deleted after its install; owned)
+	uninstalling: bool, // Programs: an uninstall worker is running for this row
+	status:       Status, // its strings owned
+	scratch:      string, // its file taken out ("": not, or deleted after its install; owned)
 	logo:         render.Texture,
-	logo_size:    [2]f32,       // {}: no logo
-	licences:     []string,     // each licence's text, read when the Licences step first shows them (owned; nil: not read)
+	logo_size:    [2]f32, // {}: no logo
+	licences:     []string, // each licence's text, read when the Licences step first shows them (owned; nil: not read)
 	result:       Result,
-	phase:        Install_Phase,// Installing: the phase under way; Failed: the phase that failed
-	close:        bool,         // a copy of it ran and the person agreed to close it: its Close phase runs
-	output:       string,       // what its --install said, or why a phase failed (owned)
-	exit_code:    Maybe(int),   // its --install's exit code (nil: the phase that failed ran no process)
-	details:      bool,         // Failed: its whole output is shown
+	phase:        Install_Phase, // Installing: the phase under way; Failed: the phase that failed
+	close:        bool, // a copy of it ran and the person agreed to close it: its Close phase runs
+	output:       string, // what its --install said, or why a phase failed (owned)
+	exit_code:    Maybe(int), // its --install's exit code (nil: the phase that failed ran no process)
+	details:      bool, // Failed: its whole output is shown
 }
 
 row_destroy :: proc(r: ^Row) {
 	status_destroy(&r.status)
 	memory.free(r.scratch)
+
 	for t in r.licences { memory.free(t) }
+
 	memory.free(r.licences)
 	memory.free(r.output)
 	r^ = {}

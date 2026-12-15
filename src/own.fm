@@ -15,17 +15,17 @@ setup :: #import "trame:setup"
 update :: #import "trame:update"
 
 // atelier's licences: the bundle does not carry atelier, so its texts are in the program.
-OWN_LICENCE_TEXTS := [2]string{
+OWN_LICENCE_TEXTS := [2]string {
 	#load("../LICENSE", string),
 	lucide.LICENCE,
 }
 
 // Their titles, as ateliertool's licence_title names the same files of a carried program.
-OWN_LICENCES := [2]Licence{{title = "MIT License"}, {title = "Lucide (ISC License)"}}
+OWN_LICENCES := [2]Licence {{title = "MIT License"}, {title = "Lucide (ISC License)"}}
 
 // atelier as a program of the list. Its tagline is English: the view translates it, so that a change of language shows.
 own_program :: proc() -> Program {
-	return Program{
+	return Program {
 		slug = APP_NAME, name = APP_TITLE, version = APP_VERSION, repository = "https://github.com/sachahjkl/atelier",
 		tagline = i18n.later("App manager"),
 		licences = OWN_LICENCES[:], own = true,
@@ -35,7 +35,9 @@ own_program :: proc() -> Program {
 // The texts of atelier's licences, owned (a row frees them as it frees a carried program's).
 own_licence_texts :: proc(allocator: Allocator = context.allocator) -> []string {
 	texts, _ := memory.make_slice(string, len(OWN_LICENCE_TEXTS), allocator)
+
 	for t, i in OWN_LICENCE_TEXTS { texts[i], _ = strings.clone(t, allocator) }
+
 	return texts
 }
 
@@ -54,9 +56,9 @@ own_status :: proc(allocator: Allocator = context.allocator) -> Status {
 own_status_of :: proc(f: setup.Facts, allocator: Allocator = context.allocator) -> (s: Status) {
 	switch f.state {
 	case .Not_Installed, .Removal_Scheduled: s.state = .Absent
-	case .Repair:                            s.state = .Repair
-	case .This_Copy:                         s.state = .Current
-	case .Nix_Package:                       s.state, s.by_nix = .Current, true
+	case .Repair: s.state = .Repair
+	case .This_Copy: s.state = .Current
+	case .Nix_Package: s.state, s.by_nix = .Current, true
 	case .Other_Copy:
 		s.state = .Current
 		// (a version that does not read as one: installed, nothing to offer, as status_parse says it)
@@ -85,6 +87,7 @@ own_uninstall :: proc(allocator: Allocator = context.allocator) -> (ok: bool, ou
 	done, leftovers, why := setup.uninstall(o)
 	defer {
 		for l in collections.to_slice(&leftovers) { memory.free(l) }
+
 		collections.destroy(&leftovers)
 	}
 	if done && leftovers.count > 0 { _ = setup.remove_later(o, collections.to_slice(&leftovers)) }

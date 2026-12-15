@@ -23,7 +23,7 @@ APP_NAME :: "atelier"
 APP_TITLE :: "Atelier"
 
 // Who makes it: its install's record and setup, the window's "By" line.
-VENDOR     :: "Froment Software"
+VENDOR :: "Froment Software"
 VENDOR_URL :: "https://froment.software"
 // atelier's folders (settings, state, logs, scratch): its vendor's folder, then its own (Trame's
 // src/md/features/folders.md). The runtime folder keeps APP_NAME: an old and a new copy still meet on its socket.
@@ -74,22 +74,23 @@ main :: proc() {
 
 // How the window starts (main's options).
 Run_Options :: struct {
-	bundle:       string,            // the file the programs are read from (the executable unless --bundle)
+	bundle:       string, // the file the programs are read from (the executable unless --bundle)
 	demo:         bool,
-	demo_case:    Demo_Case,         // with demo: what more it shows
-	after_update: bool,              // this run is the new copy after the suite's update: on Programs, with its line
+	demo_case:    Demo_Case, // with demo: what more it shows
+	after_update: bool, // this run is the new copy after the suite's update: on Programs, with its line
 	step:         Step,
-	finished:     bool,              // with step Installing (--step done): the installs over
+	finished:     bool, // with step Installing (--step done): the installs over
 	// the log, the last crash and the restart after the end (host.program_start): what is owned until main ends
-	start:        ^host.Program_Start,
-	owner:        instance.Owner,    // the single instance, held by this process (state None: not held)
-	files:        prefs_page.Program_Files,
+	start: ^host.Program_Start,
+	owner: instance.Owner, // the single instance, held by this process (state None: not held)
+	files: prefs_page.Program_Files,
 }
 
 run :: proc(all_args: []string) -> int {
-	opts := Run_Options{step = .Welcome}
+	opts       := Run_Options {step = .Welcome}
 	step_asked := false
-	args := collections.array_make(string, len(all_args), context.temp_allocator)
+	args       := collections.array_make(string, len(all_args), context.temp_allocator)
+
 	for i := 0; i < len(all_args); i += 1 {
 		a := all_args[i]
 		switch a {
@@ -110,12 +111,13 @@ run :: proc(all_args: []string) -> int {
 			}
 		case "--demo": opts.demo = true
 		case "--after-update": opts.after_update = true
-		// (the standard appearance.mode for this run: a picture's look never reaches the person's file)
-		case "--look=dark":  _ = collections.append_slice(&args, []string{"--pref", "appearance.mode=dark"})
-		case "--look=light": _ = collections.append_slice(&args, []string{"--pref", "appearance.mode=light"})
+			// (the standard appearance.mode for this run: a picture's look never reaches the person's file)
+		case "--look=dark": _ = collections.append_slice(&args, []string {"--pref", "appearance.mode=dark"})
+		case "--look=light": _ = collections.append_slice(&args, []string {"--pref", "appearance.mode=light"})
 		case: _ = collections.append(&args, a)
 		}
 	}
+
 	if opts.bundle == "" { opts.bundle = process.executable_path() }
 	// (a real run starts from a step that needs no choice made before it)
 	if step_asked && !opts.demo && opts.step > .Programs { process.console_error("atelier: --step licences, checking, installing and done need --demo\n"); return 2 }
@@ -124,17 +126,19 @@ run :: proc(all_args: []string) -> int {
 	files := prefs_page.program_files(APP_FOLDER, memory = opts.demo)
 	defer prefs_page.program_files_destroy(&files)
 	opts.files = files
-	defs := [1][]config.Def{PREF_DEFS[:]}
+	defs      := [1][]config.Def {PREF_DEFS[:]}
 	prefs: config.Prefs
 	rest, problems := prefs_page.prefs_open(&prefs, files, prefs_page.STANDARD_ALL, standard_defaults(), defs[:], collections.to_slice(&args))
 	defer config.prefs_destroy(&prefs)
+
 	for p in collections.to_slice(&problems) { process.console_error(fmt.temp("atelier: {}\n", p)) }
+
 	// (--install, --uninstall and --status: atelier's own install, no window; --setup is the window's)
 	cmd, words_arr := setup.command_of(collections.to_slice(&rest))
 	words := collections.to_slice(&words_arr)
 	// (its Exit is the process's code: 0 done, 1 failed, 2 to repair for --status)
 	if setup.command_alone(cmd) { return int(setup.command_run(cmd, setup_options(), process.console_write)) }
-	verb := len(words) > 0 ? words[0] : ""
+	verb := len(words) > 0 ?words[0]: ""
 	switch verb {
 	case "":
 		return app_run_kept(opts, &prefs, cmd == .Setup)
@@ -144,9 +148,11 @@ run :: proc(all_args: []string) -> int {
 	case "install", "uninstall":
 		slugs := collections.array_make(string, len(words), context.temp_allocator)
 		close := false
+
 		for w in words[1:] {
 			if w == "--close" { close = true } else { _ = collections.append(&slugs, w) }
 		}
+
 		if slugs.count == 0 { break }
 		if words[0] == "uninstall" { return uninstall_run(opts.bundle, collections.to_slice(&slugs), close) }
 		return install_run(opts.bundle, collections.to_slice(&slugs), close)
@@ -172,7 +178,7 @@ bundle_for_command :: proc(path: string) -> ^Bundle {
 	b, err := bundle_open(path)
 	switch err {
 	case .None:
-	case .No_Bundle:    process.console_error(fmt.temp("atelier: {}\n", NO_BUNDLE))
+	case .No_Bundle: process.console_error(fmt.temp("atelier: {}\n", NO_BUNDLE))
 	case .Bad_Manifest: process.console_error(fmt.temp("atelier: the list of programs in {} cannot be read\n", path))
 	}
 	return b
@@ -192,6 +198,7 @@ list_run :: proc(path: string) -> int {
 		status_destroy(&s)
 		memory.free_all(context.temp_allocator)
 	}
+
 	for p in b.programs {
 		s := status_of(b, p)
 		process.console_write(fmt.temp("  {:<16} {:<10} {}\n", p.slug, p.version, state_words(s)))
@@ -199,6 +206,7 @@ list_run :: proc(path: string) -> int {
 		scratch_remove(p)
 		memory.free_all(context.temp_allocator)
 	}
+
 	scratch_end()
 	return 0
 }
@@ -225,10 +233,13 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
 	defer collections.destroy(&chosen)
 	own := false
+
 	for s in slugs {
 		if s == "all" {
 			own = true
+
 			for &p in b.programs { _ = collections.append(&chosen, &p) }
+
 			continue
 		}
 		if s == APP_NAME { own = true; continue }
@@ -236,15 +247,17 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 		if p == nil { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return 2 }
 		_ = collections.append(&chosen, p)
 	}
+
 	failed := 0
 	if own && !own_install_run() { failed += 1 }
+
 	for p in collections.to_slice(&chosen) {
 		file, why := take_out(b, p^, context.temp_allocator)
 		ok: bool
 		output: string
 		exit_code: Maybe(int)
 		if why != "" {
-			ok = false
+			ok        = false
 			output, _ = strings.clone(why)
 		} else {
 			// (a program installed at this version or a newer one stays as it is: the window does not tick it either)
@@ -267,7 +280,7 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 				if not_closed == "" { process.console_write(fmt.temp("{} {}: closed\n", p.slug, p.version)) }
 			}
 			if not_closed != "" {
-				ok = false
+				ok        = false
 				output, _ = strings.clone(not_closed)
 			} else {
 				ok, output, exit_code = install_one(file)
@@ -284,15 +297,16 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 		scratch_remove(p^)
 		if !ok { failed += 1 }
 	}
+
 	scratch_end()
-	return failed == 0 ? 0 : 1
+	return failed == 0 ?0: 1
 }
 
 // atelier's own install from the command line: left as it is when this version or a newer one is installed (or Nix
 // installs it), as a carried program. True when it is in place.
 @(private = "file")
 own_install_run :: proc() -> bool {
-	defer memory.free_all(context.temp_allocator)   // (trame:setup's strings)
+	defer memory.free_all(context.temp_allocator) // (trame:setup's strings)
 	s := own_status()
 	defer status_destroy(&s)
 	if s.state == .Current || s.state == .Newer {
@@ -306,7 +320,7 @@ own_install_run :: proc() -> bool {
 		ok, output = own_install()
 	}
 	defer memory.free(output)
-	process.console_write(fmt.temp("{} {}: {}\n", APP_NAME, APP_VERSION, ok ? "installed" : "failed"))
+	process.console_write(fmt.temp("{} {}: {}\n", APP_NAME, APP_VERSION, ok ?"installed": "failed"))
 	if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
 	return ok
 }
@@ -320,10 +334,13 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
 	defer collections.destroy(&chosen)
 	own := false
+
 	for s in slugs {
 		if s == "all" {
 			own = true
+
 			for &p in b.programs { _ = collections.append(&chosen, &p) }
+
 			continue
 		}
 		if s == APP_NAME { own = true; continue }
@@ -331,14 +348,16 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 		if p == nil { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return 2 }
 		_ = collections.append(&chosen, p)
 	}
+
 	failed := 0
+
 	for p in collections.to_slice(&chosen) {
 		file, why := take_out(b, p^, context.temp_allocator)
 		ok: bool
 		output: string
 		exit_code: Maybe(int)
 		if why != "" {
-			ok = false
+			ok        = false
 			output, _ = strings.clone(why)
 		} else {
 			s := open_read(file, p.version)
@@ -365,7 +384,7 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 				if not_closed == "" { process.console_write(fmt.temp("{}: closed\n", p.slug)) }
 			}
 			if not_closed != "" {
-				ok = false
+				ok        = false
 				output, _ = strings.clone(not_closed)
 			} else {
 				ok, output, exit_code = uninstall_one(file)
@@ -382,10 +401,11 @@ uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int
 		scratch_remove(p^)
 		if !ok { failed += 1 }
 	}
+
 	// (atelier itself last: removing the others first keeps the installer in place until the end)
 	if own && !own_uninstall_run() { failed += 1 }
 	scratch_end()
-	return failed == 0 ? 0 : 1
+	return failed == 0 ?0: 1
 }
 
 @(private = "file")
@@ -403,7 +423,7 @@ own_uninstall_run :: proc() -> bool {
 	}
 	ok, output := own_uninstall()
 	defer memory.free(output)
-	process.console_write(fmt.temp("{}: {}\n", APP_NAME, ok ? "uninstalled" : "failed"))
+	process.console_write(fmt.temp("{}: {}\n", APP_NAME, ok ?"uninstalled": "failed"))
 	if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
 	return ok
 }
@@ -430,10 +450,10 @@ app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool)
 	// (the files keep the technical name; their folders are the vendor's)
 	p := host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
 	defer host.program_end(&p)
-	ctx := context
+	ctx       := context
 	ctx.logger = p.logger
-	context = ctx
-	o.start = &p
+	context    = ctx
+	o.start    = &p
 	return app_run(o, prefs, setup_asked)
 }
 
@@ -444,8 +464,9 @@ prefs_list :: proc(prefs: ^config.Prefs) -> int {
 		r := config.ref_of(prefs, name)
 		e := config.entry(prefs, r)
 		if e.def.hidden { continue }
-		process.console_write(fmt.temp("{} = {}{}\n    {}\n", name, config.value_string(prefs, r), config.is_default(prefs, r) ? "" : "   (changed)", e.def.description))
+		process.console_write(fmt.temp("{} = {}{}\n    {}\n", name, config.value_string(prefs, r), config.is_default(prefs, r) ?"": "   (changed)", e.def.description))
 	}
+
 	return 0
 }
 

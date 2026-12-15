@@ -17,9 +17,11 @@ child_env :: proc(allocator: Allocator = context.temp_allocator) -> []string {
 	all, err := os.environ_list(allocator)
 	if err != .None { return nil }
 	out := collections.array_make(string, len(all), allocator)
+
 	for e in all {
 		if strings.has_prefix(e, "LD_LIBRARY_PATH=") || strings.has_prefix(e, "LD_PRELOAD=") { continue }
 		_ = collections.append(&out, e)
 	}
+
 	return collections.to_slice(&out)
 }

@@ -8,8 +8,9 @@
 @(test)
 every_preference_is_documented :: proc(t: ^testing.T) {
 	doc := #load("../docs/configuration.md", string)
+
 	for d in PREF_DEFS {
-		needle, _ := strings.concatenate([]string{"| `", d.name, "` |"}, context.temp_allocator)
+		needle, _ := strings.concatenate([]string {"| `", d.name, "` |"}, context.temp_allocator)
 		testing.expectf(t, strings.contains(doc, needle), "{} is in docs/configuration.md", d.name)
 	}
 }

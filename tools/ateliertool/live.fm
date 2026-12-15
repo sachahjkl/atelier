@@ -26,19 +26,21 @@ run_live :: proc(args: []string) -> cli.Exit {
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	if !os.exists(bundle) && run_bundle(nil) != .Done { return .Failed }
 	if !toolbox.program_build(build_options()) { return .Failed }
-	_ = os.remove_all(LIVE_DIR)
+	_        = os.remove_all(LIVE_DIR)
 	here, _ := os.working_directory(context.temp_allocator)
-	home := fmt.temp("{}/{}/home", here, LIVE_DIR)
-	for sub in ([]string{"", "/.config", "/.local/share", "/.local/state", "/.cache", "/Desktop"}) {
+	home    := fmt.temp("{}/{}/home", here, LIVE_DIR)
+
+	for sub in ([]string { "", "/.config", "/.local/share", "/.local/state", "/.cache", "/Desktop" }) {
 		if os.make_directory_all(fmt.temp("{}{}", home, sub)) != .None {
 			fmt.eprintln("live: {} cannot be made", home)
 			return .Failed
 		}
 	}
+
 	// (a runtime folder of its own too: the programs' single instances live there, and the person's own papier, which
 	// runs, must neither be seen as this home's nor be closed by the test)
 	runtime := fmt.temp("{}/run", home)
-	if os.make_directory_all(runtime) != .None || os.chmod(runtime, {.Read_User, .Write_User, .Execute_User}) != .None {
+	if os.make_directory_all(runtime) != .None || os.chmod(runtime, { .Read_User, .Write_User, .Execute_User }) != .None {
 		fmt.eprintln("live: {} cannot be made", runtime)
 		return .Failed
 	}
@@ -50,9 +52,9 @@ run_live :: proc(args: []string) -> cli.Exit {
 		fmt.temp("XDG_CACHE_HOME={}/.cache", home),
 		fmt.temp("XDG_RUNTIME_DIR={}", runtime))
 	atelier :: proc(env: []string, args: ..string) -> (out: string, code: int) {
-		command := collections.array_make(string, 8, context.temp_allocator)
-		_ = collections.append_slice(&command, []string{PROGRAM, "--bundle", fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)})
-		_ = collections.append_slice(&command, args)
+		command  := collections.array_make(string, 8, context.temp_allocator)
+		_         = collections.append_slice(&command, []string {PROGRAM, "--bundle", fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)})
+		_         = collections.append_slice(&command, args)
 		out, code = toolbox.capture(collections.to_slice(&command), {env = env})
 		joined, _ := strings.join(args, " ", context.temp_allocator)
 		fmt.print("> atelier {} (exit {})\n{}", joined, code, out)
@@ -63,15 +65,19 @@ run_live :: proc(args: []string) -> cli.Exit {
 	toolbox.check(&c, code == 0, "install all")
 	list, lcode := atelier(env, "list")
 	toolbox.check(&c, lcode == 0, "list")
+
 	for p in PROGRAMS {
 		line := ""
 		rest := list
+
 		for l in strings.lines_iterator(&rest) { if strings.has_prefix(strings.trim_space(l), p.slug) { line = l } }
-		if line == "" { continue }   // (not carried on this platform)
+
+		if line == "" { continue } // (not carried on this platform)
 		// (the state as list says it: "Installed" alone is the carried version, installed)
 		toolbox.check(&c, strings.has_suffix(strings.trim_space(line), "Installed"), "{} is installed ({:q})", p.slug, strings.trim_space(line))
 		toolbox.check(&c, os.exists(fmt.temp("{}/.local/share/applications/{}.desktop", home, p.slug)), "{} has a menu entry", p.slug)
 	}
+
 	// (install all includes atelier itself: its line, under the heading, says it is installed)
 	_ = live_own_installed(&c, list, fmt.temp("{}/.local/share", home))
 	// (again: each program is current, nothing to do, still a success)
@@ -108,7 +114,7 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
-	if why := toolbox.program_session_start(&session, fmt.temp("{}/after", LIVE_DIR), {command = {PROGRAM, "--bundle", bundle, "--after-update"}, desktop = {config = SHOTS_SWAY, homes = true, cache = true}, wait = SHOTS_WAIT}); why != "" {
+	if why := toolbox.program_session_start(&session, fmt.temp("{}/after", LIVE_DIR), { command = { PROGRAM, "--bundle", bundle, "--after-update" }, desktop = { config = SHOTS_SWAY, homes = true, cache = true }, wait = SHOTS_WAIT }); why != "" {
 		return toolbox.check(checks, false, "--after-update starts ({})", why)
 	}
 	c, why := toolbox.program_session_connect(&session)
@@ -116,8 +122,9 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 		return toolbox.check(checks, false, "the window after the update opens ({})", why)
 	}
 	defer cdp.close(&c)
+
 	// (the up-to-date line, then the Programs step's own button)
-	for words in ([]string{"choose what to update", "Select all"}) {
+	for words in ([]string { "choose what to update", "Select all" }) {
 		if !cdp.wait_for(&c, words, SHOTS_WAIT) {
 			shot := fmt.temp("{}/after/failed.png", LIVE_DIR)
 			cdp.shot(&c, shot)
@@ -125,6 +132,7 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 		}
 		toolbox.check(checks, true, "--after-update shows {:q}", words)
 	}
+
 	return true
 }
 
@@ -134,13 +142,15 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 live_own_installed :: proc(checks: ^toolbox.Checks, list, data: string) -> bool {
 	line := ""
 	rest := list
+
 	for l in strings.lines_iterator(&rest) { if strings.has_prefix(l, "  atelier ") { line = l } }
+
 	ok := toolbox.check(checks, strings.has_suffix(strings.trim_space(line), "Installed"), "atelier is installed ({:q})", strings.trim_space(line))
-	ok = toolbox.check(checks, os.exists(fmt.temp("{}/applications/atelier.desktop", data)), "atelier has a menu entry") && ok
+	ok  = toolbox.check(checks, os.exists(fmt.temp("{}/applications/atelier.desktop", data)), "atelier has a menu entry") && ok
 	return ok
 }
 
-LIVE_WAIT :: 120 * time.Second   // (five programs installed side by side, on a CI's runner)
+LIVE_WAIT :: 120 * time.Second // (five programs installed side by side, on a CI's runner)
 
 // The window's way: atelier in a sway nobody sees (its own homes: sway_start's), driven over the DevTools protocol through
 // every step, the programs installed side by side; then `list` must say each one is installed.
@@ -151,36 +161,40 @@ LIVE_WAIT :: 120 * time.Second   // (five programs installed side by side, on a 
 live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	toolbox.guard_groups()
 	sway: toolbox.Sway
-	if why := toolbox.sway_start(&sway, fmt.temp("{}/window", LIVE_DIR), {config = SHOTS_SWAY, homes = true, cache = true}); why != "" {
+	if why := toolbox.sway_start(&sway, fmt.temp("{}/window", LIVE_DIR), { config = SHOTS_SWAY, homes = true, cache = true }); why != "" {
 		return toolbox.check(checks, false, "window sway starts ({})", why)
 	}
 	defer toolbox.sway_stop(&sway)
 	// (sway_start's homes give HOME, XDG_DATA_HOME... of the session's own: an install in ~/.local/opt and the PATH's
 	// link in ~/.local/bin stay in it)
-	env := sway.env
-	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
+	env        := sway.env
+	bundle     := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	home, data := "", ""
+
 	for e in env {
 		if strings.has_prefix(e, "HOME=") { home = e[len("HOME="):] }
 		if strings.has_prefix(e, "XDG_DATA_HOME=") { data = e[len("XDG_DATA_HOME="):] }
 	}
+
 	// A program that runs: papier installed, its manifest taken away (to repair: its box is ticked), its installed copy
 	// started. The window must ask, close it and install it.
 	open, ok_open, windowless := live_open_papier(&sway, env, bundle, data, home)
 	if !ok_open { return toolbox.check(checks, false, "papier opens for repair") }
 	// A program whose install fails once: a file where its install folder goes. The window must show Retry; once the
 	// file is gone, the retry installs it.
-	failing := PROGRAMS[1]
+	failing   := PROGRAMS[1]
 	obstacles := live_install_folders(failing, data, home)
+
 	for obstacle in obstacles {
 		_ = os.make_directory_all(filepath.parent(obstacle))
-		if os.write_entire_file(obstacle, transmute([]u8)string("not a folder\n")) != .None {
+		if os.write_entire_file(obstacle, transmute([]u8) string("not a folder\n")) != .None {
 			return toolbox.check(checks, false, "obstacle {} written", obstacle)
 		}
 	}
+
 	port, free := toolbox.free_port()
 	if !free { return toolbox.check(checks, false, "free port on 127.0.0.1 for the DevTools server") }
-	log := fmt.temp("{}/window/atelier.log", LIVE_DIR)
+	log    := fmt.temp("{}/window/atelier.log", LIVE_DIR)
 	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark"}, {fmt.temp("TRAME_DEVTOOLS={}", port)}, log)
 	if why != "" {
 		return toolbox.check(checks, false, "atelier window starts ({})", why)
@@ -202,7 +216,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 			return toolbox.check(checks, false, "window shows {:q} (the window: {})", wait, shot)
 		}
 		if click != "" {
-			cdp.wait_idle(c, SHOTS_WAIT)   // (a click on a frame still settling misses its button)
+			cdp.wait_idle(c, SHOTS_WAIT) // (a click on a frame still settling misses its button)
 			// (the last box with the words: the button, under a paragraph that may hold the same words)
 			found := cdp.find(c, click)
 			if len(found) == 0 {
@@ -217,8 +231,8 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	step(checks, &c, "Choose the programs", "Choose the programs", SHOTS_WAIT) or_return
 	// (no installer of the installer: atelier's own row offers its install, no dialog over the first step)
 	toolbox.check(checks, len(cdp.find(&c, "Atelier Setup")) == 0, "no setup dialog at start") or_return
-	step(checks, &c, "Not installed", "", SHOTS_WAIT) or_return   // (the states read: the boxes ticked)
-	step(checks, &c, "App manager", "", SHOTS_WAIT) or_return   // (atelier's own row)
+	step(checks, &c, "Not installed", "", SHOTS_WAIT) or_return // (the states read: the boxes ticked)
+	step(checks, &c, "App manager", "", SHOTS_WAIT) or_return // (atelier's own row)
 	step(checks, &c, "Next", "Next", SHOTS_WAIT) or_return
 	step(checks, &c, "MIT License", "Accept and install", SHOTS_WAIT) or_return
 	// (papier runs: the question names it, and its button closes it)
@@ -230,11 +244,13 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	step(checks, &c, "1 failed", "", LIVE_WAIT) or_return
 	// (the reason on the failed row itself, under its stepper: the first line of its --install's output)
 	step(checks, &c, "the install failed", "", SHOTS_WAIT) or_return
+
 	for obstacle in obstacles {
 		if os.remove(obstacle) != .None {
 			return toolbox.check(checks, false, "obstacle {} removed", obstacle)
 		}
 	}
+
 	// (the row's own Retry, not the panel's "Retry the failed ones": the row starts again in place)
 	cdp.wait_idle(&c, SHOTS_WAIT)
 	live_click_exact(checks, &c, "Retry") or_return
@@ -259,6 +275,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 @(private = "file")
 live_exact :: proc(c: ^cdp.Client, text: string) -> int {
 	for b, i in cdp.find(c, text) { if strings.trim_space(b.text) == text { return i } }
+
 	return -1
 }
 
@@ -295,33 +312,39 @@ CLOSE_LIVE_WAIT :: 40 * time.Second
 // then its installed copy started in the session, until its --status says it runs.
 @(private = "file")
 live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home: string) -> (p: os.Process, ok: bool, windowless: bool) {
-	if out, code := toolbox.capture({PROGRAM, "--bundle", bundle, "install", "papier"}, {env = env}); code != 0 {
+	if out, code := toolbox.capture({ PROGRAM, "--bundle", bundle, "install", "papier" }, { env = env }); code != 0 {
 		fmt.eprintln("live: papier does not install:\n{}", out)
 		return
 	}
 	folder := ""
+
 	for f in live_install_folders(PROGRAMS[0], data, home) { if os.is_dir(f) { folder = f } }
+
 	files, err := os.read_directory(folder, context.temp_allocator)
 	if folder == "" || err != .None {
 		fmt.eprintln("live: papier's install folder cannot be read ({})", folder)
 		return
 	}
+
 	for f in files {
 		if strings.has_suffix(f.name, "_install.txt") { _ = os.remove(f.fullpath) }
 	}
+
 	exe := fmt.temp("{}/papier", folder)
 	// (started here, not by atelier: on a distribution the release file takes the system's libraries, and the shell's
 	// loader paths (Nix's C library) break it; on NixOS there are no system libraries and it needs the shell's)
-	nixos := os.exists("/etc/NIXOS")
+	nixos     := os.exists("/etc/NIXOS")
 	plain_env := collections.array_make(string, len(env), context.temp_allocator)
+
 	for e in env {
 		// (and Nix's Vulkan driver, built for Nix's C library: the system's own drivers are found without it)
 		if !nixos && (strings.has_prefix(e, "LD_LIBRARY_PATH=") || strings.has_prefix(e, "LD_PRELOAD=") || strings.has_prefix(e, "VK_DRIVER_FILES=")) { continue }
 		_ = collections.append(&plain_env, e)
 	}
+
 	extra := collections.array_make(string, 4, context.temp_allocator)
-	_ = collections.append(&extra, fmt.temp("HOME={}", home))
-	if !nixos { _ = collections.append_slice(&extra, []string{"LD_LIBRARY_PATH=", "LD_PRELOAD=", "VK_DRIVER_FILES="}) }
+	_      = collections.append(&extra, fmt.temp("HOME={}", home))
+	if !nixos { _ = collections.append_slice(&extra, []string { "LD_LIBRARY_PATH=", "LD_PRELOAD=", "VK_DRIVER_FILES=" }) }
 	why: string
 	p, why = toolbox.sway_program(sway, {exe, "--hidden"}, collections.to_slice(&extra), fmt.temp("{}/window/papier.log", LIVE_DIR))
 	if why != "" {
@@ -329,6 +352,7 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 		return
 	}
 	deadline := time.monotonic_advance(time.monotonic_now(), SHOTS_WAIT)
+
 	for time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
 		out, _ := toolbox.capture({exe, "--status"}, {env = collections.to_slice(&plain_env)})
 		if strings.contains(out, "running: true") && strings.contains(out, "to repair") {
@@ -337,6 +361,7 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 		}
 		threads.sleep(SHOTS_POLL)
 	}
+
 	// (a runner whose Vulkan the released file cannot reach: papier gets no surface and ends. That is the machine's,
 	// not atelier's: the question of a program that runs is not tried here, the rest is)
 	log_text, _ := fsx.read_all(fmt.temp("{}/window/papier.log", LIVE_DIR), context.temp_allocator)

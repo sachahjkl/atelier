@@ -6,11 +6,11 @@
 
 update :: #import "trame:update"
 
-PRODUCT :: update.Product{
+PRODUCT :: update.Product {
 	name         = "atelier",
 	sign_context = "atelier-update-v1\n",
 	public_key   = "ehDAC3cvEY1h1oKGWn_ZThoEQXuPbqE84puuPfjrRf4",
 	// (the update is the release's whole file: the program and the bundle of every program after it, which grows with
 	// the suite past the toolkit's 256 MiB bound for a program alone)
-	max_binary   = 1 << 30,
+	max_binary = 1 << 30,
 }

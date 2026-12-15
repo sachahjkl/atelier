@@ -26,9 +26,9 @@ atelier_update :: #import "update"
 // and the suite's update.
 updates_start :: proc(app: ^App) {
 	prefs_page.updates_start(&app.updates, {
-		product = atelier_update.PRODUCT, repository = "sachahjkl/atelier", version = APP_VERSION,
-		prefs = &app.prefs, install = &app.install, state = &app.main.state, window = app.main.win,
-	})
+			product = atelier_update.PRODUCT, repository = "sachahjkl/atelier", version = APP_VERSION,
+			prefs = &app.prefs, install = &app.install, state = &app.main.state, window = app.main.win,
+		})
 }
 
 updates_stop :: proc(app: ^App) { prefs_page.updates_stop(&app.updates) }
@@ -39,8 +39,8 @@ updates_follow :: proc(app: ^App) {
 	changed, st := prefs_page.updates_follow(&app.updates)
 	if !changed { return }
 	app.update_phase = st.phase
-	host.host_settle(&app.main)   // (the badge and the settings show the state)
-	if words, bad := suite_notice(st); words != "" { ui.announce(&app.announcer, bad ? .Bad : .Good, words) }
+	host.host_settle(&app.main) // (the badge and the settings show the state)
+	if words, bad := suite_notice(st); words != "" { ui.announce(&app.announcer, bad ? .Bad: .Good, words) }
 	// (a newer atelier on offer, or in place: what its bundle carries, for the banner and the rows)
 	#partial switch st.phase {
 	case .Available, .Downloading, .Installed:
@@ -56,7 +56,7 @@ updates_follow :: proc(app: ^App) {
 // The program starts again once this one has ended (it holds the single instance until then): an update put in place,
 // or Restart asked. `after_update`: the new copy opens on the Programs step (the suite's update goes on there).
 app_restart :: proc(app: ^App, after_update: bool = false) {
-	host.restart_after_exit(app.start, after_update ? []string{"--after-update"} : nil)
+	host.restart_after_exit(app.start, after_update ? []string {"--after-update"}: nil)
 	platform.request_close(app.main.win)
 }
 
@@ -101,14 +101,14 @@ suite_read :: proc(app: ^App, version: string) {
 	newer_destroy(app.suite_newer)
 	app.suite_newer = nil
 	Suite_Job :: struct { url, version, agent: string, carried: []Program, newer: []Newer_Program }
-	j, _ := memory.new(Suite_Job)
+	j, _   := memory.new(Suite_Job)
 	folder := app.updates.folder
 	if !strings.has_suffix(folder, "/") {
-		folder, _ = strings.concatenate([]string{folder, "/"}, context.temp_allocator)
+		folder, _ = strings.concatenate([]string {folder, "/"}, context.temp_allocator)
 	}
-	j.url, _ = strings.concatenate([]string{folder, suite_manifest_name(version, update.PLATFORM)}, context.allocator)
+	j.url, _     = strings.concatenate([]string {folder, suite_manifest_name(version, update.PLATFORM)}, context.allocator)
 	j.version, _ = strings.clone(version)
-	j.agent = fmt.to_string("atelier/{}", APP_VERSION, allocator = context.allocator)
+	j.agent      = fmt.to_string("atelier/{}", APP_VERSION, allocator = context.allocator)
 	// (the App's, read only: the bundle's strings live as long as the App, which waits for its tasks)
 	j.carried = app.programs
 	lost :: proc(data: rawptr) {
@@ -120,24 +120,24 @@ suite_read :: proc(app: ^App, version: string) {
 		memory.free(j)
 	}
 	ui.task(&app.main.state, proc(data: rawptr) {
-		j := (^Suite_Job)(data)
-		status, body, err := http.get(j.url, {max_bytes = SMALL_FILE_LIMIT, user_agent = j.agent, timeout = SUITE_READ_TIMEOUT}, context.temp_allocator)
-		if err != .None || status != 200 {
-			log.warnf("{} cannot be read ({}, {}): the banner names atelier alone", j.url, int(err), status)
-			return
-		}
-		ok: bool
-		j.newer, ok = suite_newer_of(j.carried, body)
-		if !ok { log.warnf("{} does not read as a manifest", j.url) }
-	}, proc(data: rawptr, _: u64) {
-		j := (^Suite_Job)(data)
-		defer lost(j)
-		app := the_app
-		// (an answer for a version no longer on offer is dropped)
-		if app == nil || app.closing || j.version != app.suite_version { return }
-		newer_destroy(app.suite_newer)
-		app.suite_newer, j.newer = j.newer, nil
-	}, j, lost)
+			j := (^Suite_Job)(data)
+			status, body, err := http.get(j.url, {max_bytes = SMALL_FILE_LIMIT, user_agent = j.agent, timeout = SUITE_READ_TIMEOUT}, context.temp_allocator)
+			if err != .None || status != 200 {
+				log.warnf("{} cannot be read ({}, {}): the banner names atelier alone", j.url, int(err), status)
+				return
+			}
+			ok: bool
+			j.newer, ok = suite_newer_of(j.carried, body)
+			if !ok { log.warnf("{} does not read as a manifest", j.url) }
+		}, proc(data: rawptr, _: u64) {
+			j := (^Suite_Job)(data)
+			defer lost(j)
+			app := the_app
+			// (an answer for a version no longer on offer is dropped)
+			if app == nil || app.closing || j.version != app.suite_version { return }
+			newer_destroy(app.suite_newer)
+			app.suite_newer, j.newer = j.newer, nil
+		}, j, lost)
 }
 
 // How long the read of the published manifest may take.

@@ -14,17 +14,18 @@ the_debug_panels_act_on_atelier :: proc(t: ^testing.T) {
 	defer ui.destroy(&s)
 	b: Bundle
 	b.platform = "linux-x64"
-	programs := []Program{{slug = "atelier", name = "Atelier", own = true}, {slug = "papier", name = "Papier", version = "1.0.0"}}
-	rows, _ := memory.make_slice(Row, len(programs))
+	programs  := []Program {{slug = "atelier", name = "Atelier", own = true}, {slug = "papier", name = "Papier", version = "1.0.0"}}
+	rows, _   := memory.make_slice(Row, len(programs))
 	defer memory.free(rows)
 	rows[1].status.state = .Absent
-	app := App{bundle = &b, programs = programs, rows = rows, wizard = {page = int(Step.Programs)}, known = true}
+	app := App {bundle = &b, programs = programs, rows = rows, wizard = {page = int(Step.Programs)}, known = true}
 	debug_panels(&s, &app)
 
 	sb := strings.builder_make(0, context.temp_allocator)
 	debug.list(&s, &sb)
 	listed := strings.to_string(&sb)
-	for path in ([]string{"Steps/step", "Programs/Papier/state", "Bundle/platform", "Updates/phase"}) {
+
+	for path in ([]string { "Steps/step", "Programs/Papier/state", "Bundle/platform", "Updates/phase" }) {
 		testing.expectf(t, strings.contains(listed, path), "{} listed", path)
 	}
 

@@ -21,7 +21,7 @@ i18n :: #import "trame:i18n"
 prefs_page :: #import "trame:prefs_page"
 setup :: #import "trame:setup"
 
-ICON_PNGS := [5]desktop.Icon{
+ICON_PNGS := [5]desktop.Icon {
 	{16, #load("../assets/logo_16.png")},
 	{32, #load("../assets/logo_32.png")},
 	{64, #load("../assets/logo_64.png")},
@@ -37,19 +37,19 @@ atelier_identity: desktop.Identity
 
 @(init, private = "file")
 atelier_identity_init :: proc "contextless" () {
-	context = Context{allocator = os.heap_allocator(), temp_allocator = os.heap_allocator()}
-	id := desktop.identity_of(VENDOR, APP_TITLE, APP_NAME)
-	id.description = "High power tools for your desktop"
+	context = Context {allocator = os.heap_allocator(), temp_allocator = os.heap_allocator()}
+	id     := desktop.identity_of(VENDOR, APP_TITLE, APP_NAME)
+	id.description  = "High power tools for your desktop"
 	id.generic_name = "Software Installer"
-	id.categories = "System;PackageManager;Utility;"
-	id.keywords = "install;programs;suite;froment;"
-	id.uninstall_arguments = "--setup"   // (Settings > Apps: the install's dialog, its Uninstall)
-	atelier_identity = id
+	id.categories   = "System;PackageManager;Utility;"
+	id.keywords     = "install;programs;suite;froment;"
+	id.uninstall_arguments = "--setup" // (Settings > Apps: the install's dialog, its Uninstall)
+	atelier_identity       = id
 }
 
 // What the setup knows of atelier.
 setup_options :: proc() -> setup.Setup_Options {
-	return setup.Setup_Options{
+	return setup.Setup_Options {
 		identity = atelier_identity, version = APP_VERSION, icons = ICON_PNGS[:],
 		vendor_url = VENDOR_URL,
 		// (the person's only: the suite's update replaces this file, and a copy for everyone is the administrator's)
@@ -65,7 +65,7 @@ setup_options :: proc() -> setup.Setup_Options {
 
 // The boxes of the dialog, in the order prepare reads them (their labels in English: the dialog translates them).
 @(private = "file")
-SETUP_CHOICES := [1]setup.Choice{
+SETUP_CHOICES := [1]setup.Choice {
 	{label = i18n.later("Atelier in the terminal (on the PATH)"), on = false, parts = {.Path}},
 }
 

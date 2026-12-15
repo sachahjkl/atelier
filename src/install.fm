@@ -21,24 +21,24 @@ update :: #import "trame:update"
 
 // The state of a program in atelier: what its box offers (src/md/README.md, "The states of a program in atelier").
 State :: enum u8 {
-	Reading,   // its status is not known yet
-	Absent,    // not installed
-	Older,     // an older version is installed
-	Current,   // the same version is installed
-	Newer,     // a newer version is installed: it updated itself
-	Repair,    // the install is incomplete
-	Unknown,   // the status could not be read: the file does not run here
+	Reading, // its status is not known yet
+	Absent, // not installed
+	Older, // an older version is installed
+	Current, // the same version is installed
+	Newer, // a newer version is installed: it updated itself
+	Repair, // the install is incomplete
+	Unknown, // the status could not be read: the file does not run here
 }
 
 // What `--status` of a carried file says.
 Status :: struct {
 	state:     State,
-	installed: string,   // the installed copy's version ("": none, or not said)
-	program:   string,   // the installed program's path ("": none)
-	reason:    string,   // Unknown: why
-	by_nix:    bool,     // installed by the Nix configuration: no box (atelier's own row)
-	running:   bool,     // a copy of the program runs (its line `running: true`)
-	quits:     bool,     // the installed copy says `quit: yes`: its --quit ends the copy that runs (open_read)
+	installed: string, // the installed copy's version ("": none, or not said)
+	program:   string, // the installed program's path ("": none)
+	reason:    string, // Unknown: why
+	by_nix:    bool, // installed by the Nix configuration: no box (atelier's own row)
+	running:   bool, // a copy of the program runs (its line `running: true`)
+	quits:     bool, // the installed copy says `quit: yes`: its --quit ends the copy that runs (open_read)
 }
 
 status_destroy :: proc(s: ^Status) {
@@ -50,8 +50,8 @@ status_destroy :: proc(s: ^Status) {
 
 // The exit codes of `<program> --status` (trame:setup's COMMAND_*).
 STATUS_INSTALLED :: 0
-STATUS_ABSENT    :: 1
-STATUS_REPAIR    :: 2
+STATUS_ABSENT :: 1
+STATUS_REPAIR :: 2
 
 // Whether a box of this state is ticked when its status comes: what the person most likely wants.
 state_ticked :: proc(s: State) -> bool {
@@ -79,7 +79,7 @@ scratch_dir :: proc(allocator: Allocator = context.allocator) -> string {
 scratch_folder :: proc(p: Program, allocator: Allocator = context.allocator) -> string {
 	dir := scratch_dir(context.temp_allocator)
 	if dir == "" { return "" }
-	sub, _ := strings.concatenate([]string{p.slug, "-", p.version}, context.temp_allocator)
+	sub, _ := strings.concatenate([]string {p.slug, "-", p.version}, context.temp_allocator)
 	return join(dir, sub, allocator)
 }
 
@@ -136,17 +136,17 @@ status_read :: proc(path: string, carried: string, allocator: Allocator = contex
 // could not answer.
 status_parse :: proc(code: int, text: string, carried: string, allocator: Allocator = context.allocator) -> (s: Status) {
 	installed := status_field(text, "version")
-	program := status_field(text, "program")
-	s.running = status_field(text, "running") == "true"
+	program   := status_field(text, "program")
+	s.running  = status_field(text, "running") == "true"
 	// (the words of the first line say the state; a program built on trame 0.278.0 or later exits 1 for "to
 	// repair" as for "not installed", so the code alone no longer tells them apart. The code stays the answer of a
 	// program whose first line says neither)
 	first_line := strings.trim_space(text)
 	if nl := strings.index_byte(first_line, '\n'); nl >= 0 { first_line = first_line[:nl] }
-	code := code
+	code    := code
 	s.by_nix = strings.has_suffix(first_line, ": installed by Nix")
 	switch {
-	case strings.has_suffix(first_line, ": installed, to repair"):  code = STATUS_REPAIR
+	case strings.has_suffix(first_line, ": installed, to repair"): code = STATUS_REPAIR
 	case strings.has_suffix(first_line, ": not installed"), strings.has_suffix(first_line, ": uninstalled"): code = STATUS_ABSENT
 	}
 	switch code {
@@ -161,26 +161,28 @@ status_parse :: proc(code: int, text: string, carried: string, allocator: Alloca
 		}
 	case:
 		s.state = .Unknown
-		first := strings.trim_space(text)
+		first  := strings.trim_space(text)
 		if nl := strings.index_byte(first, '\n'); nl >= 0 { first = first[:nl] }
-		s.reason, _ = strings.clone(first != "" ? first : i18n.tr("the program did not answer"), allocator)
+		s.reason, _ = strings.clone(first != "" ?first: i18n.tr("the program did not answer"), allocator)
 	}
 	s.installed, _ = strings.clone(installed, allocator)
-	s.program, _ = strings.clone(program, allocator)
+	s.program, _   = strings.clone(program, allocator)
 	return
 }
 
 // The value of a line `  <key>: <value>` of a --status text ("": none, or "-").
 status_field :: proc(text: string, key: string) -> string {
 	rest := text
+
 	for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
 		if !strings.has_prefix(l, key) { continue }
 		after := l[len(key):]
 		if !strings.has_prefix(after, ":") { continue }
 		v := strings.trim_space(after[1:])
-		return v == "-" ? "" : v
+		return v == "-" ?"": v
 	}
+
 	return ""
 }
 
@@ -191,7 +193,7 @@ open_read :: proc(path: string, carried: string, allocator: Allocator = context.
 	s := status_read(path, carried, allocator)
 	if s.running && s.program != "" {
 		_, out, ok := run_captured({s.program, "--status"})
-		s.quits = ok && status_field(out, "quit") == "yes"
+		s.quits     = ok && status_field(out, "quit") == "yes"
 	}
 	return s
 }
@@ -219,13 +221,15 @@ close_program :: proc(exe: string, quits: bool) -> (why: string) {
 // Ends the processes that run `exe` with `sig`, then waits until none runs it (bounded). True when none runs.
 @(private = "file")
 processes_end :: proc(exe: string, sig: process.Signal) -> bool {
-	sent := false
+	sent     := false
 	deadline := time.monotonic_advance(time.monotonic_now(), CLOSE_WAIT)
+
 	for {
 		found := process.processes_of(exe, context.temp_allocator)
 		if len(found) == 0 { return true }
 		if !sent {
 			for p in found { _, _ = process.signal_process(p.pid, p.start_time, sig) }
+
 			sent = true
 		}
 		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
@@ -237,6 +241,7 @@ processes_end :: proc(exe: string, sig: process.Signal) -> bool {
 @(private = "file")
 wait_until :: proc(limit: time.Duration, arg: string, cond: proc(arg: string) -> bool) -> bool {
 	deadline := time.monotonic_advance(time.monotonic_now(), limit)
+
 	for {
 		if cond(arg) { return true }
 		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
@@ -280,17 +285,21 @@ uninstall_one :: proc(path: string, allocator: Allocator = context.allocator) ->
 
 // The lines of an install's output that are advice, not a cause: never the reason of a failure.
 @(private = "file")
-NOISE := [1]string{"a Nix package is the better install"}
+NOISE := [1]string {"a Nix package is the better install"}
 
 @(private = "file")
 first_reason_line :: proc(output: string) -> string {
 	rest := output
+
 	lines: for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
 		if l == "" { continue }
+
 		for n in NOISE { if strings.contains(l, n) { continue lines } }
+
 		return l
 	}
+
 	return ""
 }
 
@@ -314,10 +323,10 @@ uninstall_failure_reason :: proc(output: string, exit_code: Maybe(int)) -> strin
 // A phase's name, as its stepper's node says it.
 phase_words :: proc(phase: Install_Phase, own: bool = false) -> string {
 	switch phase {
-	case .Close:   return i18n.tr("Close")
-	case .Unpack:  return i18n.tr("Unpack")
-	case .Install: return own ? i18n.tr("Copy") : i18n.tr("Install")
-	case .Check:   return i18n.tr("Check")
+	case .Close: return i18n.tr("Close")
+	case .Unpack: return i18n.tr("Unpack")
+	case .Install: return own ?i18n.tr("Copy"): i18n.tr("Install")
+	case .Check: return i18n.tr("Check")
 	}
 	return ""
 }
@@ -353,8 +362,8 @@ run_captured :: proc(command: []string) -> (code: int, out: string, ok: bool) {
 		if out == "" {
 			out = r.stderr
 		} else {
-			sep := strings.has_suffix(out, "\n") ? "" : "\n"
-			out, _ = strings.concatenate([]string{out, sep, r.stderr}, context.temp_allocator)
+			sep   := strings.has_suffix(out, "\n") ?"": "\n"
+			out, _ = strings.concatenate([]string {out, sep, r.stderr}, context.temp_allocator)
 		}
 	}
 	return r.code, out, r.code != -1

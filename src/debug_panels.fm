@@ -36,14 +36,15 @@ steps_debug :: proc(app: ^App) {
 	done, of := installed_count(app)
 	watch_val("installed", fmt.temp("{} of {}", done, of))
 	debug.toggle("fail the next install", &app.fail_next)
+
 	// (the buttons' own guards: an act that the window would not offer does nothing)
-	for a in ([]Action{.Next, .Back, .Accept_Install, .Select_All, .Select_None, .Retry_Failed}) {
+	for a in ([]Action { .Next, .Back, .Accept_Install, .Select_All, .Select_None, .Retry_Failed }) {
 		if debug.act(STEP_ACTS[a]) { action_run(app, a) }
 	}
 }
 
 @(private = "file")
-STEP_ACTS := #partial [Action]string{
+STEP_ACTS := #partial[Action]string {
 	.Next = "Next", .Back = "Back", .Accept_Install = "Accept and install", .Select_All = "Select all",
 	.Select_None = "Select none", .Retry_Failed = "Retry failed",
 }
@@ -51,6 +52,7 @@ STEP_ACTS := #partial [Action]string{
 @(private = "file")
 programs_debug :: proc(app: ^App) {
 	if debug.act("Read every status") { for _, i in app.rows { status_ask(app, i) } }
+
 	for &r, i in app.rows {
 		p := app.programs[i]
 		// (the section's end is deferred to its block: the block form, never an early continue)
@@ -103,13 +105,16 @@ updates_debug :: proc(app: ^App) {
 // busy: its job holds its file.
 scratch_drop :: proc(app: ^App) {
 	if app.look != .Idle || uninstall_busy(app) { return }
+
 	for r in app.rows { if result_busy(r.result) { return } }
+
 	for &r in app.rows {
 		memory.free(r.scratch)
 		r.scratch = ""
 	}
+
 	// (the App's programs, read only: the App waits for its tasks)
 	ui.task(&app.main.state, proc(data: rawptr) {
-		for p in (^App)(data).programs { if !p.own { scratch_remove(p) } }
-	}, proc(_: rawptr, _: u64) {}, app, nil)
+			for p in (^App)(data).programs { if !p.own { scratch_remove(p) } }
+		}, proc(_: rawptr, _: u64) {}, app, nil)
 }

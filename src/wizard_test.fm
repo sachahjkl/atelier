@@ -6,11 +6,11 @@
 
 @(test)
 selection_survives_back :: proc(t: ^testing.T) {
-	bundle := Bundle{}
-	programs := [2]Program{{own = true}, {}}
-	rows := [2]Row{{licences = []string{"MIT"}}, {ticked = true, licences = []string{"MIT"}}}
-	app := App{bundle = &bundle, programs = programs[:], rows = rows[:], demo = true}
-	app.batch = collections.array_make(int, 2, context.temp_allocator)
+	bundle    := Bundle {}
+	programs  := [2]Program {{own = true}, {}}
+	rows      := [2]Row {{licences = []string {"MIT"}}, {ticked = true, licences = []string {"MIT"}}}
+	app       := App {bundle = &bundle, programs = programs[:], rows = rows[:], demo = true}
+	app.batch  = collections.array_make(int, 2, context.temp_allocator)
 	app.asking = collections.array_make(int, 2, context.temp_allocator)
 	action_run(&app, .Next)
 	action_run(&app, .Next)
@@ -34,7 +34,7 @@ selection_survives_back :: proc(t: ^testing.T) {
 
 @(test)
 stale_check_cannot_start_install :: proc(t: ^testing.T) {
-	app := App{demo = true, wizard = {page = int(Step.Licences)}, look = .Reading}
+	app := App {demo = true, wizard = {page = int(Step.Licences)}, look = .Reading}
 	old := ui.wizard_next(&app.wizard)
 	ui.wizard_changed(&app.wizard)
 	request := ui.wizard_next(&app.wizard)
@@ -47,12 +47,13 @@ stale_check_cannot_start_install :: proc(t: ^testing.T) {
 @(test)
 the_install_stage_follows_the_intent :: proc(t: ^testing.T) {
 	// (src/md/README.md, "The steps of the window"): a retry never goes back to Running, so the top panel stays the summary
-	after := [Install_Stage][Stage_Event]Install_Stage{
+	after := [Install_Stage][Stage_Event]Install_Stage {
 		// (a row retried while the first installs run: they are still the first installs)
-		.Running  = {.All_Ended = .Finished, .Retry = .Running},
+		.Running = {.All_Ended = .Finished, .Retry = .Running},
 		.Finished = {.All_Ended = .Finished, .Retry = .Retrying},
 		.Retrying = {.All_Ended = .Finished, .Retry = .Retrying},
 	}
+
 	for s in Install_Stage {
 		for event in Stage_Event {
 			testing.expectf(t, stage_next(s, event) == after[s][event], "{} + {}: {}, not {}", int(s), int(event), int(stage_next(s, event)), int(after[s][event]))
@@ -77,42 +78,45 @@ a_failure_says_why_in_one_line :: proc(t: ^testing.T) {
 
 @(test)
 details_show_the_output_and_the_exit_code :: proc(t: ^testing.T) {
-	testing.expect_value(t, failure_details(Row{output = "it failed", exit_code = 2}), "it failed\n\nExit code: 2")
-	testing.expect_value(t, failure_details(Row{exit_code = int(u32(0xC0000135))}), "Exit code: 0xC0000135 (a DLL that it needs is missing)")
+	testing.expect_value(t, failure_details(Row {output = "it failed", exit_code = 2}), "it failed\n\nExit code: 2")
+	testing.expect_value(t, failure_details(Row {exit_code = int(u32(0xC0000135))}), "Exit code: 0xC0000135 (a DLL that it needs is missing)")
 	// (atelier's own one-line why: the reason says it all)
-	testing.expect_value(t, failure_details(Row{output = "the file cannot be read from the bundle"}), "")
+	testing.expect_value(t, failure_details(Row {output = "the file cannot be read from the bundle"}), "")
 }
 
 @(test)
 a_result_follows_the_intent :: proc(t: ^testing.T) {
 	// (src/md/README.md, "The steps of the window"): every result and event, the result after it
-	after := [Result][Result_Event]Result{
-		.None       = {.Choose = .Waiting, .Start = .None, .Give_Up = .None, .Succeed = .None, .Fail = .None, .Retry = .None},
+	after := [Result][Result_Event]Result {
+		.None = {.Choose = .Waiting, .Start = .None, .Give_Up = .None, .Succeed = .None, .Fail = .None, .Retry = .None},
 		// (Back to the question: not chosen any more)
-		.Waiting    = {.Choose = .Waiting, .Start = .Installing, .Give_Up = .None, .Succeed = .Waiting, .Fail = .Waiting, .Retry = .Waiting},
+		.Waiting = {.Choose = .Waiting, .Start = .Installing, .Give_Up = .None, .Succeed = .Waiting, .Fail = .Waiting, .Retry = .Waiting},
 		// (Back to the question of a retry: failed, as before it)
-		.Retrying   = {.Choose = .Retrying, .Start = .Installing, .Give_Up = .Failed, .Succeed = .Retrying, .Fail = .Retrying, .Retry = .Retrying},
+		.Retrying = {.Choose = .Retrying, .Start = .Installing, .Give_Up = .Failed, .Succeed = .Retrying, .Fail = .Retrying, .Retry = .Retrying},
 		.Installing = {.Choose = .Installing, .Start = .Installing, .Give_Up = .Installing, .Succeed = .Installed, .Fail = .Failed, .Retry = .Installing},
-		.Installed  = {.Choose = .Installed, .Start = .Installed, .Give_Up = .Installed, .Succeed = .Installed, .Fail = .Installed, .Retry = .Installed},
-		.Failed     = {.Choose = .Failed, .Start = .Failed, .Give_Up = .Failed, .Succeed = .Failed, .Fail = .Failed, .Retry = .Retrying},
+		.Installed = {.Choose = .Installed, .Start = .Installed, .Give_Up = .Installed, .Succeed = .Installed, .Fail = .Installed, .Retry = .Installed},
+		.Failed = {.Choose = .Failed, .Start = .Failed, .Give_Up = .Failed, .Succeed = .Failed, .Fail = .Failed, .Retry = .Retrying},
 	}
+
 	for r in Result {
 		for event in Result_Event {
 			testing.expectf(t, result_next(r, event) == after[r][event], "{} + {}: {}, not {}", int(r), int(event), int(result_next(r, event)), int(after[r][event]))
 		}
 	}
+
 	testing.expect(t, result_busy(.Waiting) && result_busy(.Retrying) && result_busy(.Installing))
 	testing.expect(t, !result_busy(.None) && !result_busy(.Installed) && !result_busy(.Failed))
 }
 
 @(test)
 the_look_follows_the_intent :: proc(t: ^testing.T) {
-	after := [Look][Look_Event]Look{
-		.Idle    = {.Start = .Reading, .None_Run = .Idle, .Some_Run = .Idle, .Shown = .Idle, .Answer = .Idle},
+	after := [Look][Look_Event]Look {
+		.Idle = {.Start = .Reading, .None_Run = .Idle, .Some_Run = .Idle, .Shown = .Idle, .Answer = .Idle},
 		.Reading = {.Start = .Reading, .None_Run = .Idle, .Some_Run = .To_Ask, .Shown = .Reading, .Answer = .Reading},
-		.To_Ask  = {.Start = .To_Ask, .None_Run = .To_Ask, .Some_Run = .To_Ask, .Shown = .Asking, .Answer = .To_Ask},
-		.Asking  = {.Start = .Asking, .None_Run = .Asking, .Some_Run = .Asking, .Shown = .Asking, .Answer = .Idle},
+		.To_Ask = {.Start = .To_Ask, .None_Run = .To_Ask, .Some_Run = .To_Ask, .Shown = .Asking, .Answer = .To_Ask},
+		.Asking = {.Start = .Asking, .None_Run = .Asking, .Some_Run = .Asking, .Shown = .Asking, .Answer = .Idle},
 	}
+
 	for l in Look {
 		for event in Look_Event {
 			testing.expectf(t, look_next(l, event) == after[l][event], "{} + {}: {}, not {}", int(l), int(event), int(look_next(l, event)), int(after[l][event]))
@@ -126,6 +130,7 @@ a_step_is_named_on_the_command_line :: proc(t: ^testing.T) {
 		s, finished, ok := step_of(name)
 		testing.expect(t, ok && s == step && !finished, name)
 	}
+
 	// (done: the install step once over, for the demo's pictures)
 	s, finished, ok := step_of(STEP_DONE)
 	testing.expect(t, ok && s == .Installing && finished, "done is the install, finished")
@@ -135,12 +140,13 @@ a_step_is_named_on_the_command_line :: proc(t: ^testing.T) {
 
 @(test)
 the_uninstall_ask_follows_the_intent :: proc(t: ^testing.T) {
-	after := [Uninstall_Ask][Uninstall_Event]Uninstall_Ask{
-		.Idle     = {.Start = .Checking, .Ask_Now = .To_Ask, .Ready = .Idle, .Shown = .Idle, .Answer = .Idle},
+	after := [Uninstall_Ask][Uninstall_Event]Uninstall_Ask {
+		.Idle = {.Start = .Checking, .Ask_Now = .To_Ask, .Ready = .Idle, .Shown = .Idle, .Answer = .Idle},
 		.Checking = {.Start = .Checking, .Ask_Now = .Checking, .Ready = .To_Ask, .Shown = .Checking, .Answer = .Checking},
-		.To_Ask   = {.Start = .To_Ask, .Ask_Now = .To_Ask, .Ready = .To_Ask, .Shown = .Asking, .Answer = .To_Ask},
-		.Asking   = {.Start = .Asking, .Ask_Now = .Asking, .Ready = .Asking, .Shown = .Asking, .Answer = .Idle},
+		.To_Ask = {.Start = .To_Ask, .Ask_Now = .To_Ask, .Ready = .To_Ask, .Shown = .Asking, .Answer = .To_Ask},
+		.Asking = {.Start = .Asking, .Ask_Now = .Asking, .Ready = .Asking, .Shown = .Asking, .Answer = .Idle},
 	}
+
 	for u in Uninstall_Ask {
 		for event in Uninstall_Event {
 			testing.expectf(t, uninstall_ask_next(u, event) == after[u][event], "{} + {}: {}, not {}", int(u), int(event), int(uninstall_ask_next(u, event)), int(after[u][event]))

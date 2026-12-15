@@ -8,7 +8,7 @@ setup :: #import "trame:setup"
 @(test)
 each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 	Case :: struct { facts: setup.Facts, state: State, by_nix: bool }
-	cases := []Case{
+	cases := []Case {
 		{{state = .Not_Installed}, .Absent, false},
 		{{state = .Removal_Scheduled}, .Absent, false},
 		{{state = .Repair}, .Repair, false},
@@ -20,11 +20,13 @@ each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 		{{state = .Other_Copy, version = "", exe_there = true}, .Current, false},
 		{{state = .Nix_Package}, .Current, true},
 	}
+
 	for c in cases {
 		s := own_status_of(c.facts)
 		defer status_destroy(&s)
 		testing.expectf(t, s.state == c.state && s.by_nix == c.by_nix, "{}: {} (nix {}), not {}", int(c.facts.state), int(s.state), s.by_nix, int(c.state))
 	}
+
 	s := own_status_of({state = .This_Copy, exe_there = true, exe = "/home/me/.local/share/atelier/atelier"})
 	defer status_destroy(&s)
 	testing.expect_value(t, s.program, "/home/me/.local/share/atelier/atelier")
@@ -33,9 +35,9 @@ each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 // A Nix package of atelier has no box: the Nix configuration installs it.
 @(test)
 atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
-	b := Bundle{}
+	b       := Bundle {}
 	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
-	app := App{bundle = &b, rows = rows, known = true}
+	app     := App {bundle = &b, rows = rows, known = true}
 	app.rows[0].status = {state = .Current, by_nix = true}
 	testing.expect(t, !row_choosable(&app, app.rows[0]), "a Nix package is not choosable")
 	app.rows[0].status.by_nix = false
@@ -45,13 +47,14 @@ atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
 // atelier's own install takes nothing out: Unpack is skipped, never done, while it copies itself and once installed.
 @(test)
 the_own_stepper_skips_unpack :: proc(t: ^testing.T) {
-	for result in ([]Result{.Installing, .Installed}) {
-		steps := install_steps(Row{result = result, phase = .Install}, own = true)
+	for result in ([]Result { .Installing, .Installed }) {
+		steps := install_steps(Row {result = result, phase = .Install}, own = true)
 		testing.expectf(t, steps[int(Install_Phase.Unpack)].state == .Skipped, "{}: Unpack {}", int(result), int(steps[1].state))
 		testing.expectf(t, steps[int(Install_Phase.Close)].state == .Skipped, "{}: Close {}", int(result), int(steps[0].state))
 		testing.expect_value(t, steps[int(Install_Phase.Install)].label, "Copy")
 	}
-	carried := install_steps(Row{result = .Installing, phase = .Install})
+
+	carried := install_steps(Row {result = .Installing, phase = .Install})
 	testing.expectf(t, carried[int(Install_Phase.Unpack)].state == .Done, "a carried program's Unpack is done: {}", int(carried[1].state))
 }
 
@@ -59,15 +62,15 @@ the_own_stepper_skips_unpack :: proc(t: ^testing.T) {
 @(test)
 the_stepper_closes_only_what_ran :: proc(t: ^testing.T) {
 	CLOSE :: int(Install_Phase.Close)
-	ran := install_steps(Row{result = .Installing, phase = .Unpack, close = true})
+	ran := install_steps(Row {result = .Installing, phase = .Unpack, close = true})
 	testing.expectf(t, ran[CLOSE].state == .Done, "closed: {}", int(ran[CLOSE].state))
-	closing := install_steps(Row{result = .Installing, phase = .Close, close = true})
+	closing := install_steps(Row {result = .Installing, phase = .Close, close = true})
 	testing.expectf(t, closing[CLOSE].state == .Active, "closing: {}", int(closing[CLOSE].state))
-	failed := install_steps(Row{result = .Failed, phase = .Close, close = true})
+	failed := install_steps(Row {result = .Failed, phase = .Close, close = true})
 	testing.expectf(t, failed[CLOSE].state == .Failed, "it did not end: {}", int(failed[CLOSE].state))
-	idle := install_steps(Row{result = .Installed})
+	idle := install_steps(Row {result = .Installed})
 	testing.expectf(t, idle[CLOSE].state == .Skipped, "nothing ran: {}", int(idle[CLOSE].state))
-	waiting := install_steps(Row{result = .Retrying})
+	waiting := install_steps(Row {result = .Retrying})
 	testing.expectf(t, waiting[CLOSE].state == .Pending, "not known yet: {}", int(waiting[CLOSE].state))
 }
 
@@ -78,5 +81,5 @@ a_bundle_cannot_carry_atelier :: proc(t: ^testing.T) {
 	defer bundle_destroy(b)
 	manifest := `{"schema": 1, "platform": "linux-x64", "made": "2026-11-15T18:42:07Z", "programs": [{"slug": "atelier", "name": "atelier",
 		"version": "0.1.0", "file": "atelier/atelier", "size": 1, "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}]}`
-	testing.expect(t, !bundle_parse(b, transmute([]u8)string(manifest)), "the slug atelier is refused")
+	testing.expect(t, !bundle_parse(b, transmute([]u8) string(manifest)), "the slug atelier is refused")
 }

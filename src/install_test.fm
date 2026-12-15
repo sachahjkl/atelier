@@ -6,15 +6,15 @@
 // What trame:setup's --status prints (the command status text), with the installed copy's version and place.
 @(private = "file")
 status_text :: proc(state_words, program, version: string) -> string {
-	s, _ := strings.concatenate([]string{"Papier: ", state_words, "\n  program: ", program, "\n  version: ", version,
-		"\n  this copy: 0.23.2 /home/me/.cache/atelier/papier-0.23.2/papier\n  menu entry: yes\n  start with the session: yes\n  on the PATH: yes\n  running: false\n"}, context.temp_allocator)
+	s, _ := strings.concatenate([]string {"Papier: ", state_words, "\n  program: ", program, "\n  version: ", version,
+			"\n  this copy: 0.23.2 /home/me/.cache/atelier/papier-0.23.2/papier\n  menu entry: yes\n  start with the session: yes\n  on the PATH: yes\n  running: false\n"}, context.temp_allocator)
 	return s
 }
 
 @(test)
 each_exit_code_of_status_is_a_state :: proc(t: ^testing.T) {
 	Case :: struct { code: int, text: string, carried: string, state: State, installed: string }
-	cases := []Case{
+	cases := []Case {
 		{1, status_text("not installed", "-", "-"), "0.23.2", .Absent, ""},
 		{2, status_text("installed, to repair", "-", "0.23.2"), "0.23.2", .Repair, "0.23.2"},
 		// (trame 0.278.0 and later: "to repair" exits 1, as "not installed" does; the words tell them apart)
@@ -26,6 +26,7 @@ each_exit_code_of_status_is_a_state :: proc(t: ^testing.T) {
 		// (installed, its version not said: nothing to offer)
 		{0, status_text("installed by Nix", "-", "-"), "0.23.2", .Current, ""},
 	}
+
 	for c in cases {
 		s := status_parse(c.code, c.text, c.carried)
 		defer status_destroy(&s)
@@ -80,14 +81,16 @@ a_field_is_found_only_by_its_whole_key :: proc(t: ^testing.T) {
 @(test)
 each_state_ticks_and_offers_its_box_as_the_table_says :: proc(t: ^testing.T) {
 	// (src/md/README.md, "The states of a program in atelier")
-	ticked := [State]bool{.Reading = false, .Absent = true, .Older = true, .Current = false, .Newer = false, .Repair = true, .Unknown = false}
-	choosable := [State]bool{.Reading = false, .Absent = true, .Older = true, .Current = true, .Newer = false, .Repair = true, .Unknown = false}
-	uninstallable := [State]bool{.Reading = false, .Absent = false, .Older = true, .Current = true, .Newer = true, .Repair = true, .Unknown = false}
+	ticked        := [State]bool {.Reading = false, .Absent = true, .Older = true, .Current = false, .Newer = false, .Repair = true, .Unknown = false}
+	choosable     := [State]bool {.Reading = false, .Absent = true, .Older = true, .Current = true, .Newer = false, .Repair = true, .Unknown = false}
+	uninstallable := [State]bool {.Reading = false, .Absent = false, .Older = true, .Current = true, .Newer = true, .Repair = true, .Unknown = false}
+
 	for s in State {
 		testing.expectf(t, state_ticked(s) == ticked[s], "{} ticked", int(s))
 		testing.expectf(t, state_choosable(s) == choosable[s], "{} choosable", int(s))
 		testing.expectf(t, state_uninstallable(s) == uninstallable[s], "{} uninstallable", int(s))
 	}
+
 	nix := status_parse(0, status_text("installed by Nix", "-", "-"), "0.23.2")
 	defer status_destroy(&nix)
 	testing.expect(t, nix.by_nix, "a Nix-installed program is marked by_nix")

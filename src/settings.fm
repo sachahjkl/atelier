@@ -21,27 +21,27 @@ standard_defaults :: proc() -> prefs_page.Standard_Defaults {
 }
 
 @(private = "file")
-TICKED_TAGS := [4]string{"select", "check", "boxes", "default"}
+TICKED_TAGS := [4]string {"select", "check", "boxes", "default"}
 
 // atelier's own preferences. Their words are registered in English, before the language is known: the settings page
 // translates them where it shows them (i18n.later marks them for the catalogue).
-PREF_DEFS := [1]config.Def{
+PREF_DEFS := [1]config.Def {
 	{name = TICKED_PREF, title = i18n.later("Ticked at first"), description = i18n.later("Tick the programs that are not installed, older or to repair as soon as their state is read. Off: every box starts empty."), kind = .Bool, default = {b = true}, tags = TICKED_TAGS[:]},
 }
 
 // The values the program reads, copied out of the registry (prefs_read).
 Settings :: struct {
-	look:         prefs_page.Appearance,   // appearance.theme, mode, finish, glow, font_size
-	system_title: bool,                    // window.system_title
-	messages:     ui.Announce_Mode,        // general.messages: where the update's notices are said
-	ticked:       bool,                    // programs.ticked
+	look:         prefs_page.Appearance, // appearance.theme, mode, finish, glow, font_size
+	system_title: bool, // window.system_title
+	messages:     ui.Announce_Mode, // general.messages: where the update's notices are said
+	ticked:       bool, // programs.ticked
 }
 
 prefs_read :: proc(p: ^config.Prefs, allocator: Allocator = context.allocator) -> (s: Settings) {
-	s.look = prefs_page.appearance_read(p, allocator)
+	s.look         = prefs_page.appearance_read(p, allocator)
 	s.system_title = config.bool_of(p, prefs_page.SYSTEM_TITLE_PREF)
-	s.messages = prefs_page.announce_mode(p)
-	s.ticked = config.bool_of(p, TICKED_PREF)
+	s.messages     = prefs_page.announce_mode(p)
+	s.ticked       = config.bool_of(p, TICKED_PREF)
 	return
 }
 

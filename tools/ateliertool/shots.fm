@@ -15,8 +15,8 @@ cli :: #import "trame:cli"
 fsx :: #import "trame:fsx"
 toolbox :: #import "trame:toolbox"
 
-SHOTS_DIR  :: "build/shots"
-SHOTS_OUT  :: "docs/screenshots"
+SHOTS_DIR :: "build/shots"
+SHOTS_OUT :: "docs/screenshots"
 SHOTS_SITE :: "site/img"
 // (a bound, not a delay: a loaded machine draws a software-rendered sway slowly, and a step's first frame can take seconds)
 SHOTS_WAIT :: 30 * time.Second
@@ -32,14 +32,14 @@ Shot :: struct { name, step, seen: string, then: []Shot_Act, flags: []string }
 @(private = "file")
 Shot_Act :: struct { command, arg, seen: string }
 
-@(private = "file") SHOT_RETRY_FLAGS := [2]string{"--demo-case", "failure"}
-@(private = "file") SHOT_UPDATE_FLAGS := [2]string{"--demo-case", "update"}
-@(private = "file") SHOT_SETTINGS_THEN := [2]Shot_Act{{"key", "ctrl+,", "General"}, {"click", "Appearance", "Midnight"}}
-@(private = "file") SHOT_PALETTE_THEN := [1]Shot_Act{{"key", "ctrl+k", "Next step"}}
+@(private = "file") SHOT_RETRY_FLAGS := [2]string {"--demo-case", "failure"}
+@(private = "file") SHOT_UPDATE_FLAGS := [2]string {"--demo-case", "update"}
+@(private = "file") SHOT_SETTINGS_THEN := [2]Shot_Act {{"key", "ctrl+,", "General"}, {"click", "Appearance", "Midnight"}}
+@(private = "file") SHOT_PALETTE_THEN := [1]Shot_Act {{"key", "ctrl+k", "Next step"}}
 
 // (a variable: the acts' slices are the program's data, not made again where the table is used)
 @(private = "file")
-SHOTS := [10]Shot{
+SHOTS := [10]Shot {
 	// (atelier's own row first, not installed: the picture of a first start)
 	{name = "main", step = "programs", seen = "App manager"},
 	{name = "welcome", step = "welcome", seen = "Froment Software"},
@@ -64,22 +64,26 @@ run_shots :: proc(args: []string) -> cli.Exit {
 	if len(args) == 2 && args[0] == "--out" { out = args[1] }
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	if !os.exists(bundle) && run_bundle(nil) != .Done { return .Failed }
-	if !toolbox.program_build(build_options()) { return .Failed }   // (a debug build: it has the DevTools server)
+	if !toolbox.program_build(build_options()) { return .Failed } // (a debug build: it has the DevTools server)
 	_ = os.make_directory_all(out)
 	toolbox.guard_groups()
 	failed := false
+
 	for s in SHOTS {
 		if !take(s, bundle, out) {
 			fmt.eprintln("ateliertool shots: {} failed", s.name)
 			failed = true
 		}
 	}
+
 	if failed { return .Failed }
 	if out != SHOTS_OUT { return .Done }
+
 	for s in SHOTS {
 		data, ok := fsx.read_all(fmt.temp("{}/{}.png", out, s.name), context.temp_allocator)
 		if ok { _ = os.write_entire_file(fmt.temp("{}/{}.png", SHOTS_SITE, s.name), data) }
 	}
+
 	return .Done
 }
 
@@ -87,11 +91,11 @@ run_shots :: proc(args: []string) -> cli.Exit {
 @(private = "file")
 take :: proc(s: Shot, bundle, out: string) -> bool {
 	command := collections.array_make(string, 12, context.temp_allocator)
-	_ = collections.append_slice(&command, []string{PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step})
-	_ = collections.append_slice(&command, s.flags)
+	_        = collections.append_slice(&command, []string {PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step})
+	_        = collections.append_slice(&command, s.flags)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
-	if why := toolbox.program_session_start(&session, SHOTS_DIR, {command = collections.to_slice(&command), desktop = {config = SHOTS_SWAY, homes = true}, wait = SHOTS_WAIT}); why != "" {
+	if why := toolbox.program_session_start(&session, SHOTS_DIR, { command = collections.to_slice(&command), desktop = { config = SHOTS_SWAY, homes = true }, wait = SHOTS_WAIT }); why != "" {
 		fmt.eprintln("{}", why)
 		return false
 	}
@@ -106,8 +110,9 @@ take :: proc(s: Shot, bundle, out: string) -> bool {
 		return false
 	}
 	cdp.wait_idle(&c, SHOTS_WAIT)
+
 	for a in s.then {
-		if known, done := cdp.act(&c, a.command, {a.arg}); !known || !done {
+		if known, done := cdp.act(&c, a.command, { a.arg }); !known || !done {
 			fmt.eprintln("{} {} failed", a.command, a.arg)
 			return false
 		}
@@ -117,6 +122,7 @@ take :: proc(s: Shot, bundle, out: string) -> bool {
 		}
 		cdp.wait_idle(&c, SHOTS_WAIT)
 	}
+
 	path := fmt.temp("{}/{}.png", out, s.name)
 	if !cdp.shot(&c, path) { return false }
 	fmt.println("wrote {}", path)

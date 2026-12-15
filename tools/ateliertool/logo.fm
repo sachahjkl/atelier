@@ -13,21 +13,21 @@
 paint :: #import "trame:paint"
 toolbox :: #import "trame:toolbox"
 
-LOGO_DIR    :: "assets"
+LOGO_DIR :: "assets"
 LOGO_MASTER :: 1024
-LOGO_SIZES  := [5]int{16, 32, 64, 128, 256}
-LOGO_FILES  := [1]toolbox.Logo_File{{path = "site/img/logo.png", size = 256}}
-LOGO_ICO    :: "assets/atelier.ico"
-LOGO_UNITS  :: 512.0
-LOGO_GRID   :: 16.0
+LOGO_SIZES := [5]int {16, 32, 64, 128, 256}
+LOGO_FILES := [1]toolbox.Logo_File {{path = "site/img/logo.png", size = 256}}
+LOGO_ICO :: "assets/atelier.ico"
+LOGO_UNITS :: 512.0
+LOGO_GRID :: 16.0
 
 // The colours of each part: the edge that catches the light, its face under that edge, its foot. Graphite is lighter
 // than a real one and a little warm: the bench must stand out of a dark title bar. The work is the one saturated part.
 Tone :: struct { edge, face, foot: u32 }
 
-WORK     :: Tone{0xFFD2B4, 0xF0844A, 0xD4622C}
-STEEL    :: Tone{0xFFFFFF, 0xC0C7D0, 0x7C8692}
-GRAPHITE :: Tone{0xC6C9CE, 0x8D9198, 0x64676E}
+WORK :: Tone {0xFFD2B4, 0xF0844A, 0xD4622C}
+STEEL :: Tone {0xFFFFFF, 0xC0C7D0, 0x7C8692}
+GRAPHITE :: Tone {0xC6C9CE, 0x8D9198, 0x64676E}
 
 // How much white the edge on the lit side (the left) gets over the face: fainter than the top edge, the light is above.
 LOGO_SIDE_LIGHT :: 70
@@ -61,7 +61,7 @@ volume :: proc(c: ^paint.Canvas, p: paint.Path, box: Box, tone: Tone, edge: f32,
 	paint.fill(c, inner, face)
 	if sheen > 0 {
 		// (across the box from its upper left corner, at 45 degrees: a band that follows no edge reads as a reflection)
-		d := (box.x1 - box.x0 + box.y1 - box.y0) / 2
+		d    := (box.x1 - box.x0 + box.y1 - box.y0) / 2
 		band := paint.linear({box.x0, box.y0}, {box.x0 + d, box.y0 + d}, paint.hex(0xFFFFFF, 0), paint.hex(0xFFFFFF, 0))
 		// (it rises slowly and falls faster, but not at once: a hard fall made the steel look like glass)
 		paint.add_stop(&band, 0.15, paint.hex(0xFFFFFF, 0))
@@ -95,32 +95,32 @@ shadow :: proc(c: ^paint.Canvas, x0, x1, y, depth: f32, alpha: int) {
 // 2: everything (64 px and up); 1: no stretcher, no shadow, no sheen (32 to 48); 0: every part twice as thick, no base
 // under the jaws, a fainter lit edge (16 to 24).
 @(private = "file")
-detail_for :: proc(size: int) -> int { return size <= 24 ? 0 : size <= 48 ? 1 : 2 }
+detail_for :: proc(size: int) -> int { return size <= 24 ?0: size <= 48 ?1: 2 }
 
 // The picture `pixels` wide, as it must look once shrunk to `size`.
 @(private = "file")
 logo_draw :: proc(pixels, size: int, _: rawptr) -> paint.Canvas {
 	detail := detail_for(size)
-	c := paint.canvas_make(pixels, pixels)
-	k := f32(pixels) / LOGO_UNITS
+	c      := paint.canvas_make(pixels, pixels)
+	k      := f32(pixels) / LOGO_UNITS
 	c.transform = paint.scale(paint.IDENTITY, k, k)
 
 	G :: f32(LOGO_GRID)
 	// (at 16 px a pixel is two grid steps: every part is then a whole number of pixels)
-	thin: f32 = detail == 0 ? 2 * G : G        // (a part that does not carry)
-	thick: f32 = detail == 0 ? 4 * G : 2 * G   // (a part that carries)
+	thin: f32  = detail == 0 ?2 * G: G // (a part that does not carry)
+	thick: f32 = detail == 0 ?4 * G: 2 * G // (a part that carries)
 	// (the lit edge: one pixel of the final picture, but never more than half of a thin part, never a hairline)
-	edge := clamp(LOGO_UNITS / f32(size), 3, thin / (detail == 0 ? 4 : 2))
-	sheen := detail == 2 ? 1 : 0   // (under 64 px the band is a blur that only washes the steel out)
+	edge  := clamp(LOGO_UNITS / f32(size), 3, thin / (detail == 0 ?4: 2))
+	sheen := detail == 2 ?1: 0 // (under 64 px the band is a blur that only washes the steel out)
 
 	// the bench: a long top on two slender legs, a stretcher between them
 	TOP, FLOOR :: 18 * G, 28 * G
-	INSET :: 2 * G   // (the top passes the legs on each side)
-	x0: f32 = detail == 0 ? 2 * G : 3 * G
-	x1 := LOGO_UNITS - x0
+	INSET :: 2 * G // (the top passes the legs on each side)
+	x0: f32 = detail == 0 ?2 * G: 3 * G
+	x1     := LOGO_UNITS - x0
 	BODY, MOUTH :: 6 * G, 4 * G
-	m0 := f32(12 * G)   // (the mouth's left side: the vise, its bar included, is centred over the bench)
-	m1 := m0 + MOUTH
+	m0   := f32(12 * G) // (the mouth's left side: the vise, its bar included, is centred over the bench)
+	m1   := m0 + MOUTH
 	foot := TOP - thin
 
 	// the shadows, under the parts: the bench's on the floor, the vise's in the gap over the bench. They show on a light
@@ -141,9 +141,9 @@ logo_draw :: proc(pixels, size: int, _: rawptr) -> paint.Canvas {
 
 	// the vise, one step over the top: two jaws that face each other, each a face over a wider body, low and wide as a
 	// real one is. The steps are square: a cut corner made the pair look like a bottle, tall faces like chimneys.
-	jaw_top: f32 = detail == 0 ? 8 * G : 7 * G
-	step := jaw_top + 4 * G
-	face: f32 = detail == 0 ? 4 * G : 3 * G
+	jaw_top: f32 = detail == 0 ?8 * G: 7 * G
+	step        := jaw_top + 4 * G
+	face: f32    = detail == 0 ?4 * G: 3 * G
 	vise: paint.Path
 	defer paint.path_destroy(&vise)
 	paint.polygon(&vise, {{m0 - face, jaw_top}, {m0, jaw_top}, {m0, foot}, {m0 - BODY, foot}, {m0 - BODY, step}, {m0 - face, step}})
@@ -153,8 +153,8 @@ logo_draw :: proc(pixels, size: int, _: rawptr) -> paint.Canvas {
 	if detail > 0 { paint.rect(&vise, m0, foot - thin, MOUTH, thin) }
 
 	// (the screw out of the moving jaw, and the bar that turns it: straight, with square ends)
-	screw: f32 = detail == 0 ? 2 * G : 3 * G
-	bar_y0 := step - (detail == 0 ? 2 * G : 0)
+	screw: f32 = detail == 0 ?2 * G: 3 * G
+	bar_y0    := step - (detail == 0 ?2 * G: 0)
 	paint.rect(&vise, m1 + BODY, bar_y0 + 2 * G, screw, thin)
 	paint.rect(&vise, m1 + BODY + screw, bar_y0, thin, foot - bar_y0)
 	volume(&c, vise, {m0 - BODY, jaw_top, m1 + BODY, foot}, STEEL, edge, 150 * sheen)

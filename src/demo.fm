@@ -14,41 +14,44 @@ fmt :: #import "std:format"
 // What more the demo shows (--demo-case), for the pictures.
 Demo_Case :: enum u8 {
 	None,
-	Failure,   // one install fails: its Retry
-	Update,    // a newer suite is on offer: the banner, and the notes of the rows
+	Failure, // one install fails: its Retry
+	Update, // a newer suite is on offer: the banner, and the notes of the rows
 }
 
-DEMO_CASE_NAMES := [Demo_Case]string{.None = "none", .Failure = "failure", .Update = "update"}
+DEMO_CASE_NAMES := [Demo_Case]string {.None = "none", .Failure = "failure", .Update = "update"}
 
 demo_case_of :: proc(name: string) -> (Demo_Case, bool) {
 	for n, c in DEMO_CASE_NAMES { if n == name { return c, true } }
+
 	return .None, false
 }
 
 // The states the demo gives the programs, in the bundle's order, round again past the last. atelier's own row is
 // Absent: the pictures show a first start, from the downloaded file.
 @(private = "file")
-DEMO_STATES := [6]State{.Absent, .Older, .Current, .Absent, .Repair, .Newer}
+DEMO_STATES := [6]State {.Absent, .Older, .Current, .Absent, .Repair, .Newer}
 
 // Gives each row its made-up state, then shows `step` as a real run would have reached it (`finished`: Installing once
 // the installs are over).
 demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 	app.known = true
-	carried := 0
+	carried  := 0
+
 	for &r, i in app.rows {
 		p := app.programs[i]
-		s := Status{state = .Absent}
+		s := Status {state = .Absent}
 		if !p.own {
-			s.state = DEMO_STATES[carried % len(DEMO_STATES)]
+			s.state  = DEMO_STATES[carried % len(DEMO_STATES)]
 			carried += 1
 		}
 		#partial switch s.state {
-		case .Older:   s.installed = demo_version(p.version, -1)
-		case .Newer:   s.installed = demo_version(p.version, +1)
+		case .Older: s.installed = demo_version(p.version, -1)
+		case .Newer: s.installed = demo_version(p.version, +1)
 		case .Current: s.installed, _ = strings.clone(p.version)
 		}
 		row_status(&r, s)
 	}
+
 	if app.demo_case == .Update { demo_suite(app) }
 	if step == .Welcome { return }
 	app_next(app)
@@ -61,6 +64,7 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 	ask_answer(app, true)
 	if !finished { return }
 	failed := false
+
 	for &r, i in app.rows {
 		if r.result == .None { continue }
 		// (the first carried program fails, with the words a program's --install says, its details shown)
@@ -76,6 +80,7 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 		memory.free(r.status.program)
 		r.status.program = demo_place(app.programs[i])
 	}
+
 	install_finished(app)
 }
 
@@ -94,13 +99,15 @@ demo_fail :: proc(r: ^Row, p: Program) {
 demo_suite :: proc(app: ^App) {
 	app.suite_version = demo_version(APP_VERSION, +1)
 	newer := collections.array_make(Newer_Program, 2, context.allocator)
+
 	for p in app.programs {
 		if p.own { continue }
 		if newer.count == 2 { break }
 		slug_c, _ := strings.clone(p.slug)
 		name_c, _ := strings.clone(p.name)
-		_ = collections.append(&newer, Newer_Program{slug_c, name_c, demo_version(p.version, +1)})
+		_ = collections.append(&newer, Newer_Program {slug_c, name_c, demo_version(p.version, +1)})
 	}
+
 	app.suite_newer = collections.to_slice(&newer)
 }
 
@@ -111,6 +118,7 @@ demo_ask :: proc(app: ^App, request: ui.Wizard_Event) {
 		if app.asking.count == 2 { break }
 		_ = collections.append(&app.asking, i)
 	}
+
 	app.look = look_next(app.look, .Start)
 	look_apply(app, request, nil)
 }
@@ -121,6 +129,7 @@ demo_install :: proc(app: ^App) {
 	collections.clear(&app.batch)
 	collections.clear(&app.asking)
 	n := 0
+
 	for &r, i in app.rows {
 		if r.result != .Waiting { continue }
 		// (atelier's own copies itself: its stepper turns on Copy, its Close and Unpack skipped)
@@ -133,12 +142,12 @@ demo_install :: proc(app: ^App) {
 			r.result = .Installed
 			memory.free(r.status.program)
 			r.status.program = demo_place(app.programs[i])
-		case 1:  r.result, r.phase = .Installing, .Check
+		case 1: r.result, r.phase = .Installing, .Check
 		case 2:
 			r.result, r.phase = .Installing, .Install
 			if app.demo_case == .Failure { demo_fail(&r, app.programs[i]) }
-		case 3:  r.result, r.phase = .Installing, r.close ? .Close : .Unpack
-		case:    r.result, r.phase = .Installing, .Unpack
+		case 3: r.result, r.phase = .Installing, r.close ? .Close: .Unpack
+		case: r.result, r.phase = .Installing, .Unpack
 		}
 		n += 1
 	}
@@ -153,6 +162,7 @@ demo_go :: proc(app: ^App) {
 		memory.free(r.status.program)
 		r.status.program = demo_place(app.programs[i])
 	}
+
 	collections.clear(&app.batch)
 	collections.clear(&app.asking)
 	install_finished(app)
@@ -163,17 +173,19 @@ demo_go :: proc(app: ^App) {
 demo_version :: proc(v: string, delta: int) -> string {
 	parts, _ := strings.split(v, ".", context.temp_allocator)
 	if len(parts) != 3 { s, _ := strings.clone("0.9.0"); return s }
-	n := [3]int{}
+	n := [3]int {}
+
 	for p, i in parts {
 		x, ok := strconv.parse_int(p)
 		if !ok { s, _ := strings.clone("0.9.0"); return s }
 		n[i] = x
 	}
+
 	switch {
-	case delta > 0:  n[2] += 1
-	case n[2] > 0:   n[2] -= 1
-	case n[1] > 0:   n[1] -= 1
-	case n[0] > 0:   n[0] -= 1
+	case delta > 0: n[2] += 1
+	case n[2] > 0: n[2] -= 1
+	case n[1] > 0: n[1] -= 1
+	case n[0] > 0: n[0] -= 1
 	}
 	return fmt.to_string("{}.{}.{}", n[0], n[1], n[2], allocator = context.allocator)
 }

@@ -22,10 +22,12 @@ no_action_key_types_text :: proc(t: ^testing.T) {
 @(test)
 every_command_has_an_id :: proc(t: ^testing.T) {
 	table := collections.array_make(ui.Command, len(Action) + 5, context.temp_allocator)
-	_ = collections.append_slice(&table, slice.enumerated_array(&ACTIONS))
-	for slug in ([]string{APP_NAME, "papier", "Classeur", "opencode-native", "wren_2"}) {
-		_ = collections.append(&table, ui.Command{id = open_command_id(slug, context.temp_allocator), label = slug})
+	_      = collections.append_slice(&table, slice.enumerated_array(&ACTIONS))
+
+	for slug in ([]string { APP_NAME, "papier", "Classeur", "opencode-native", "wren_2" }) {
+		_ = collections.append(&table, ui.Command {id = open_command_id(slug, context.temp_allocator), label = slug})
 	}
+
 	got := ui.command_ids_check(slice.enumerated_array(&ACTIONS), collections.to_slice(&table))
 	testing.expectf(t, len(got) == 0, "ids: {}", len(got))
 }
@@ -33,9 +35,10 @@ every_command_has_an_id :: proc(t: ^testing.T) {
 // The settings, the keys and quit are the window's: their keys work in the settings and over a dialog.
 @(test)
 the_window_actions_are_marked :: proc(t: ^testing.T) {
-	for a in ([]Action{.Settings, .Whats_New, .About, .Shortcuts, .Quit}) {
+	for a in ([]Action { .Settings, .Whats_New, .About, .Shortcuts, .Quit }) {
 		testing.expectf(t, ACTIONS[a].scope == .Window, "{} is the window's", int(a))
 	}
+
 	testing.expect_value(t, ACTIONS[.Next].scope, ui.Command_Scope.Page)
 }
 
@@ -62,16 +65,16 @@ the_palette_prefixes :: proc(t: ^testing.T) {
 	ui.palette_commands(&p, slice.enumerated_array(&ACTIONS), nil)
 	options :: proc(user: rawptr) -> prefs_page.Page_Options { return {} }
 	prefs_page.palette_settings_add(&p, &settings, &prefs, &page, options, nil)
-	testing.expect(t, slice.equal(ui.palette_prefixes(&p), []string{"> Commands", ": Settings"}), "the prefixes")
+	testing.expect(t, slice.equal(ui.palette_prefixes(&p), []string {"> Commands", ": Settings"}), "the prefixes")
 }
 
 // The steps' actions follow the step: Back only where the buttons offer it, the boxes only on Programs.
 @(test)
 the_actions_follow_the_step :: proc(t: ^testing.T) {
 	progs, _ := memory.make_slice(Program, 1, context.temp_allocator)
-	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
-	b := Bundle{programs = progs}
-	app := App{bundle = &b, rows = rows, known = true}
+	rows, _  := memory.make_slice(Row, 1, context.temp_allocator)
+	b        := Bundle {programs = progs}
+	app      := App {bundle = &b, rows = rows, known = true}
 	testing.expect(t, action_enabled(&app, .Next), "Welcome: Next")
 	testing.expect(t, !action_enabled(&app, .Back), "Welcome: no Back")
 	testing.expect(t, !action_enabled(&app, .Select_All), "Welcome: no boxes")
@@ -96,10 +99,10 @@ the_actions_follow_the_step :: proc(t: ^testing.T) {
 
 @(test)
 about_diagnostics_summarises_the_bundle :: proc(t: ^testing.T) {
-	empty := App{}
+	empty := App {}
 	testing.expect_value(t, about_diagnostics(&empty), "Bundle: none")
 	progs, _ := memory.make_slice(Program, 8, context.temp_allocator)
-	b := Bundle{platform = "linux-x64", made = "2026-11-28T10:00:00Z", programs = progs}
-	with_bundle := App{bundle = &b}
+	b        := Bundle {platform = "linux-x64", made = "2026-11-28T10:00:00Z", programs = progs}
+	with_bundle := App {bundle = &b}
 	testing.expect_value(t, about_diagnostics(&with_bundle), "Bundle: linux-x64, 8 programs, made 2026-11-28T10:00:00Z")
 }
