@@ -14,7 +14,7 @@
       url = "github:sachahjkl/trame/fa26a6e660d3f383280476fad791a969633391e5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2605";
+    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2611";
     git-hooks = {
       url = "https://flakehub.com/f/cachix/git-hooks.nix/0.1";
       inputs.nixpkgs.follows = "nixpkgs";
