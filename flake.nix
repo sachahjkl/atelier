@@ -11,7 +11,7 @@
     # The toolkit, at the submodule's commit: reuse its prebuilt `formula` and `native` (libtrame_native.a)
     # derivations directly from https://cache.froment.software (0s Cargo).
     trame = {
-      url = "github:sachahjkl/trame/40fee44c8aa96f0b2a8826105eb08751f0bc073f";
+      url = "github:sachahjkl/trame/521c41e553ead0c1ea548186e4e567d03b9359f1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2611";
