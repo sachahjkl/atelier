@@ -5,6 +5,15 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.21] - 2026-12-16 23:13
+
+### Changed
+- **Formula diagnostics.** Builds now report all Formula diagnostics as errors in the project’s sources and tools.
+
+### Fixed
+- **Window resizing on Wayland.** Atelier now draws at the correct size when you switch between tiled and floating windows.
+- **Build with current Formula syntax.** Atelier and its build tool now use Trame 0.427.2.
+
 ## [0.12.20] - 2026-12-13 05:27
 
 ### Changed
@@ -352,6 +361,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.12.21]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.21
 [0.12.20]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.20
 [0.12.19]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.19
 [0.12.18]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.18
