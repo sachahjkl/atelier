@@ -40,7 +40,7 @@ setup :: #import "trame:setup"
 update :: #import "trame:update"
 
 // The window's size at its first start, in logical pixels (then the toolkit's window.placement keeps it).
-WINDOW_SIZE :: [2]int {820, 640}
+WINDOW_SIZE :: [820, 640]
 
 // The program's catalogues of the languages it speaks besides English (i18n/<language>.txt, written by the i18n tool).
 PROGRAM_CATALOGUES := [1]i18n.Catalog {{"fr", #load("../i18n/fr.txt", string)}}
@@ -145,7 +145,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	app.changelog = {english = #load("../CHANGELOG.md", string)}
 	prefs_page.install_init(&app.install, &app.prefs, setup_options(), &app.announcer)
 	// (general.language is in the registry, and nothing is shown yet: every text from here on is in its language)
-	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES[:])
+	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES)
 	// (the demo writes nothing: its pictures come from a run that leaves no trace)
 	if !app.demo { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
 	// (no file read here: the user's themes come at the first builds, read by a task)
@@ -223,7 +223,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	hosts := [1]^host.Host {h}
 
 	for !platform.is_closed(h.win) {
-		host.hosts_wait(hosts[:])
+		host.hosts_wait(hosts)
 		updates_follow(app)
 		if !app.demo {
 			prefs_page.placement_track(&app.placement, &app.prefs, h.win, ui.now_ms())
@@ -349,13 +349,13 @@ app_quit_ask :: proc() -> bool { return instance.quit({ name = app_instance_name
 // The steps
 
 app_back :: proc(app: ^App) {
-	if app.wizard.pending { return }
+	if app.wizard.pending do return
 	if ui.wizard_back(&app.wizard).kind == .Back { app.copied = -1 }
 }
 
 app_next :: proc(app: ^App) {
 	request := ui.wizard_next(&app.wizard)
-	if request.kind != .Validate { return }
+	if request.kind != .Validate do return
 	app.copied = -1
 	if request.page != int(Step.Licences) {
 		ui.wizard_reply(&app.wizard, request, true, WIZARD_PAGES)
@@ -365,7 +365,7 @@ app_next :: proc(app: ^App) {
 
 	for &r, i in app.rows {
 		r.result, r.close = .None, false
-		if !r.ticked { continue }
+		if !r.ticked do continue
 		r.result = result_next(r.result, .Choose)
 		_        = collections.append(&app.batch, i)
 	}
@@ -401,16 +401,16 @@ row_uninstallable :: proc(app: ^App, r: Row) -> bool {
 
 // Whether an uninstall confirmation or worker is under way.
 uninstall_busy :: proc(app: ^App) -> bool {
-	if app.uninstall_ask != .Idle { return true }
+	if app.uninstall_ask != .Idle do return true
 
-	for r in app.rows { if r.uninstalling { return true } }
+	for r in app.rows { if r.uninstalling do return true }
 
 	return false
 }
 
 // Whether every licence of the programs chosen is read: "Accept and install" waits for it.
 licences_ready :: proc(app: ^App) -> bool {
-	for r in app.rows { if r.ticked && r.licences == nil { return false } }
+	for r in app.rows { if r.ticked && r.licences == nil do return false }
 
 	return true
 }
@@ -481,10 +481,10 @@ start_done :: proc(data: rawptr, _: u64) {
 	j := (^Start_Job)(data)
 	defer start_lost(j)
 	app := the_app
-	if app == nil || app.closing { return }
+	if app == nil || app.closing do return
 
 	for px, i in j.logos {
-		if px.rgba == nil { continue }
+		if px.rgba == nil do continue
 		r     := &app.rows[i]
 		r.logo = render.create_texture_rgba(&app.shared.r, px.w, px.h)
 		render.update_texture_rgba(&app.shared.r, r.logo, 0, 0, px.w, px.h, px.rgba)
@@ -496,7 +496,7 @@ start_done :: proc(data: rawptr, _: u64) {
 	}
 
 	app.known, app.nixos = true, j.nixos
-	if app.demo { return }
+	if app.demo do return
 
 	// (every program asked at once: each reads its own file and runs its own process)
 	for i in 0..<len(app.rows) { status_ask(app, i) }
@@ -533,7 +533,7 @@ Status_Job :: struct {
 }
 
 status_ask :: proc(app: ^App, index: int) {
-	if index >= len(app.rows) { return }
+	if index >= len(app.rows) do return
 	j, _ := memory.new(Status_Job)
 	j.bundle, j.program, j.index = app.bundle, app.programs[index], index
 	ui.task(&app.main.state, status_work, status_done, j, status_lost)
@@ -552,7 +552,7 @@ status_work :: proc(data: rawptr) {
 	j.scratch, why = take_out(j.bundle, p)
 	if why != "" {
 		reason, _ := strings.clone(why)
-		j.status   = {state = .Unknown, reason = reason}
+		j.status   = {state = .Unknown, .reason}
 		return
 	}
 	j.status = status_read(j.scratch, p.version)
@@ -631,12 +631,12 @@ look_work :: proc(data: rawptr) {
 
 	for &r in j.rows {
 		// (one atelier at a time: no other atelier runs beside this one)
-		if r.program.own { continue }
+		if r.program.own do continue
 		if r.scratch == "" {
 			why: string
 			r.scratch, why = take_out(j.bundle, r.program)
 			// (the install says why: its Unpack takes the file out again)
-			if why != "" { continue }
+			if why != "" do continue
 		}
 		r.status, r.read = open_read(r.scratch, r.program.version), true
 		memory.free_all(context.temp_allocator)
@@ -648,12 +648,12 @@ look_done :: proc(data: rawptr, _: u64) {
 	j := (^Look_Job)(data)
 	defer look_lost(j)
 	app := the_app
-	if app == nil || app.closing { return }
+	if app == nil || app.closing do return
 	look_apply(app, j.request, j.rows)
 }
 
 look_apply :: proc(app: ^App, request: ui.Wizard_Event, rows: []Look_Row) {
-	if app.look != .Reading { return }
+	if app.look != .Reading do return
 	// Reject an old worker before it can replace row status or populate the dialog.
 	if request.kind == .Validate {
 		if !app.wizard.pending || request.serial != app.wizard.serial || request.page != app.wizard.page { return }
@@ -663,7 +663,7 @@ look_apply :: proc(app: ^App, request: ui.Wizard_Event, rows: []Look_Row) {
 		r := &app.rows[lr.index]
 		if r.scratch == "" { r.scratch, lr.scratch = lr.scratch, "" }
 		// (a status that could not be read says nothing of a copy that runs: the row keeps the one it had)
-		if !lr.read || lr.status.state == .Unknown { continue }
+		if !lr.read || lr.status.state == .Unknown do continue
 		row_status(r, lr.status, tick = false)
 		lr.status = {}
 		if r.status.running { _ = collections.append(&app.asking, lr.index) }
@@ -724,7 +724,7 @@ ask_build :: proc(app: ^App) {
 
 // The person's answer: the programs that run are closed and the batch installs, or nothing of the batch starts (Back).
 ask_answer :: proc(app: ^App, close: bool) {
-	if app.look != .Asking { return }
+	if app.look != .Asking do return
 	request         := app.confirmation
 	app.confirmation = {}
 	app.look         = look_next(app.look, .Answer)
@@ -783,7 +783,7 @@ install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 
 	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
-		if r.result != .Waiting && r.result != .Retrying { continue }
+		if r.result != .Waiting && r.result != .Retrying do continue
 		p       := app.programs[i]
 		r.result = result_next(r.result, .Start)
 		// (atelier's own has nothing to take out nor to close: install_steps skips them)
@@ -807,9 +807,9 @@ install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 
 // The Installing step's stage Finished once no row installs any more.
 install_finished :: proc(app: ^App) {
-	if current_step(app) != .Installing { return }
+	if current_step(app) != .Installing do return
 
-	for r in app.rows { if result_busy(r.result) { return } }
+	for r in app.rows { if result_busy(r.result) do return }
 
 	app.stage = stage_next(app.stage, .All_Ended)
 }
@@ -817,19 +817,19 @@ install_finished :: proc(app: ^App) {
 // Starts the failed rows `rows` again, their whole way (src/md/README.md, "A failed install, again"). One look at a time:
 // nothing while one is under way.
 retry :: proc(app: ^App, rows: []int) {
-	if app.look != .Idle { return }
+	if app.look != .Idle do return
 	collections.clear(&app.batch)
 
 	for i in rows {
 		r := &app.rows[i]
-		if r.result != .Failed { continue }
+		if r.result != .Failed do continue
 		r.result, r.close, r.phase = result_next(r.result, .Retry), false, {}
 		memory.free(r.output)
 		r.output, r.exit_code, r.details = "", nil, false
 		_ = collections.append(&app.batch, i)
 	}
 
-	if app.batch.count == 0 { return }
+	if app.batch.count == 0 do return
 	// (a row retried while others still install: the stage stays as it is, Running or Retrying)
 	app.stage  = stage_next(app.stage, .Retry)
 	app.copied = -1
@@ -848,9 +848,9 @@ retry_failed :: proc(app: ^App) {
 
 // Whether a retry can start now: a row failed, and no look is under way.
 retry_possible :: proc(app: ^App) -> bool {
-	if app.look != .Idle || current_step(app) != .Installing { return false }
+	if app.look != .Idle || current_step(app) != .Installing do return false
 
-	for r in app.rows { if r.result == .Failed { return true } }
+	for r in app.rows { if r.result == .Failed do return true }
 
 	return false
 }
@@ -861,7 +861,7 @@ phase_post :: proc(j: ^Install_Job, phase: Install_Phase) {
 	j.phase = phase
 	ui.post(&the_app.main.state, proc(_: rawptr, word: u64) {
 			app := the_app
-			if app == nil || app.closing { return }
+			if app == nil || app.closing do return
 			row, phase := int(word >> 8), Install_Phase(word & 0xff)
 			if row < len(app.rows) && app.rows[row].result == .Installing { app.rows[row].phase = phase }
 		}, nil, u64(j.index) << 8 | u64(phase))
@@ -895,7 +895,7 @@ install_work :: proc(data: rawptr) {
 	if why != "" { j.output, _ = strings.clone(why); return }
 	phase_post(j, .Install)
 	j.ok, j.output, j.exit_code = install_one(j.scratch)
-	if !j.ok { return }
+	if !j.ok do return
 	// Check: the carried version is the one installed now
 	phase_post(j, .Check)
 	j.status = status_read(j.scratch, p.version)
@@ -913,7 +913,7 @@ own_install_work :: proc(j: ^Install_Job) {
 	defer memory.free_all(context.temp_allocator) // (trame:setup's strings)
 	j.phase        = .Install
 	j.ok, j.output = own_install()
-	if !j.ok { return }
+	if !j.ok do return
 	phase_post(j, .Check)
 	j.status = own_status()
 	if j.status.state != .Current || j.status.installed != APP_VERSION {
@@ -978,9 +978,9 @@ UNINSTALL_VIEW :: "uninstall_program"
 
 // Starts the uninstall flow for row `index`: checks whether a copy runs (for a carried program), then asks once.
 uninstall_ask :: proc(app: ^App, index: int) {
-	if app.uninstall_ask != .Idle || index < 0 || index >= len(app.rows) { return }
+	if app.uninstall_ask != .Idle || index < 0 || index >= len(app.rows) do return
 	r := &app.rows[index]
-	if !row_uninstallable(app, r^) { return }
+	if !row_uninstallable(app, r^) do return
 	app.uninstall_row     = index
 	app.uninstall_running = false
 	if app.demo || app.programs[index].own {
@@ -1012,7 +1012,7 @@ uninstall_check_work :: proc(data: rawptr) {
 	if j.scratch == "" {
 		why: string
 		j.scratch, why = take_out(j.bundle, j.program)
-		if why != "" { return }
+		if why != "" do return
 	}
 	j.status = open_read(j.scratch, j.program.version)
 	j.read   = true
@@ -1074,9 +1074,9 @@ uninstall_build :: proc(app: ^App) {
 			act  = i18n.tr("Close and uninstall")
 		}
 		ui.confirm_open(UNINSTALL_VIEW, {
-				title      = fmt.temp(i18n.tr("Uninstall {}?"), p.name),
-				note       = note,
-				act        = act,
+				title = fmt.temp(i18n.tr("Uninstall {}?"), p.name),
+				.note,
+				.act,
 				act_intent = ui.Intent.Danger,
 				labels     = {cancel = i18n.tr("Cancel"), enter = i18n.tr("{} (Enter)")},
 			})
@@ -1114,10 +1114,10 @@ Uninstall_Job :: struct {
 
 @(private = "file")
 uninstall_go :: proc(app: ^App, index: int, close: bool) {
-	if index < 0 || index >= len(app.rows) { return }
+	if index < 0 || index >= len(app.rows) do return
 	r := &app.rows[index]
 	p := app.programs[index]
-	if !row_uninstallable(app, r^) { return }
+	if !row_uninstallable(app, r^) do return
 	if app.demo {
 		row_status(r, {state = .Absent}, tick = false)
 		r.ticked = false
@@ -1160,7 +1160,7 @@ uninstall_work :: proc(data: rawptr) {
 	if j.scratch == "" { j.scratch, why = take_out(j.bundle, p) }
 	if why != "" { j.output, _ = strings.clone(why); return }
 	j.ok, j.output, j.exit_code = uninstall_one(j.scratch)
-	if !j.ok { return }
+	if !j.ok do return
 	j.status     = status_read(j.scratch, p.version)
 	j.has_status = true
 }
@@ -1218,7 +1218,7 @@ uninstall_lost :: proc(data: rawptr) {
 
 // Starts an installed program on its own (a worker: a start waits on the disk). It outlives atelier.
 open_program :: proc(app: ^App, path: string) {
-	if app.demo || path == "" { return }
+	if app.demo || path == "" do return
 	Open :: struct { path: string }
 	o, _     := memory.new(Open, os.heap_allocator())
 	o.path, _ = strings.clone(path, os.heap_allocator())
@@ -1233,7 +1233,7 @@ open_program :: proc(app: ^App, path: string) {
 // The text of a step's count, for the Installing step.
 installed_count :: proc(app: ^App) -> (done, of: int) {
 	for r in app.rows {
-		if r.result == .None { continue }
+		if r.result == .None do continue
 		of += 1
 		if r.result == .Installed || r.result == .Failed { done += 1 }
 	}

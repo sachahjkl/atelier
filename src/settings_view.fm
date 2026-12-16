@@ -25,7 +25,7 @@ open_whats_new :: proc(app: ^App) {
 
 // Bundle summary appended to About's "Copy diagnostics".
 about_diagnostics :: proc(app: ^App, allocator: Allocator = context.temp_allocator) -> string {
-	if app.bundle == nil { return "Bundle: none" }
+	if app.bundle == nil do return "Bundle: none"
 	return fmt.to_string("Bundle: {}, {} programs, made {}", app.bundle.platform, len(app.bundle.programs), app.bundle.made, allocator = allocator)
 }
 
@@ -102,7 +102,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 
 // A preference was set or reset: atelier's settings read again; the standard ones are applied by standard_watch already.
 @(private = "file")
-settings_changed :: proc(user: rawptr, name: string) {
+settings_changed :: proc(user: rawptr, _: string) {
 	app := (^App)(user)
 	settings_free(&app.settings)
 	app.settings       = prefs_read(&app.prefs)

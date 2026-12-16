@@ -10,8 +10,8 @@ Step :: enum u8 { Welcome, Programs, Licences, Checking, Installing }
 WIZARD_PAGES :: int(Step.Licences) + 1
 
 current_step :: proc(app: ^App) -> Step {
-	if app.wizard.finished { return .Installing }
-	if app.wizard.pending { return .Checking }
+	if app.wizard.finished do return .Installing
+	if app.wizard.pending do return .Checking
 	return Step(app.wizard.page)
 }
 
@@ -37,9 +37,9 @@ Stage_Event :: enum u8 {
 stage_next :: proc(s: Install_Stage, event: Stage_Event) -> Install_Stage {
 	switch s {
 	case .Running, .Retrying:
-		if event == .All_Ended { return .Finished }
+		if event == .All_Ended do return .Finished
 	case .Finished:
-		if event == .Retry { return .Retrying }
+		if event == .Retry do return .Retrying
 	}
 	return s
 }
@@ -49,9 +49,9 @@ STEP_NAMES := [Step]string {.Welcome = "welcome", .Programs = "programs", .Licen
 STEP_DONE :: "done"
 
 step_of :: proc(name: string) -> (step: Step, finished: bool, ok: bool) {
-	if name == STEP_DONE { return .Installing, true, true }
+	if name == STEP_DONE do return .Installing, true, true
 
-	for n, s in STEP_NAMES { if n == name { return s, false, true } }
+	for n, s in STEP_NAMES { if n == name do return s, false, true }
 
 	return .Welcome, false, false
 }
@@ -91,7 +91,7 @@ Result_Event :: enum u8 {
 result_next :: proc(r: Result, event: Result_Event) -> Result {
 	switch r {
 	case .None:
-		if event == .Choose { return .Waiting }
+		if event == .Choose do return .Waiting
 	case .Waiting:
 		#partial switch event {
 		case .Start: return .Installing
@@ -109,7 +109,7 @@ result_next :: proc(r: Result, event: Result_Event) -> Result {
 		}
 	case .Installed:
 	case .Failed:
-		if event == .Retry { return .Retrying }
+		if event == .Retry do return .Retrying
 	}
 	return r
 }
@@ -133,16 +133,16 @@ Look_Event :: enum u8 { Start, None_Run, Some_Run, Shown, Answer }
 look_next :: proc(l: Look, event: Look_Event) -> Look {
 	switch l {
 	case .Idle:
-		if event == .Start { return .Reading }
+		if event == .Start do return .Reading
 	case .Reading:
 		#partial switch event {
 		case .None_Run: return .Idle
 		case .Some_Run: return .To_Ask
 		}
 	case .To_Ask:
-		if event == .Shown { return .Asking }
+		if event == .Shown do return .Asking
 	case .Asking:
-		if event == .Answer { return .Idle }
+		if event == .Answer do return .Idle
 	}
 	return l
 }
@@ -164,11 +164,11 @@ uninstall_ask_next :: proc(u: Uninstall_Ask, event: Uninstall_Event) -> Uninstal
 		case .Ask_Now: return .To_Ask
 		}
 	case .Checking:
-		if event == .Ready { return .To_Ask }
+		if event == .Ready do return .To_Ask
 	case .To_Ask:
-		if event == .Shown { return .Asking }
+		if event == .Shown do return .Asking
 	case .Asking:
-		if event == .Answer { return .Idle }
+		if event == .Answer do return .Idle
 	}
 	return u
 }

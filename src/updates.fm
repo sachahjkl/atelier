@@ -37,7 +37,7 @@ updates_stop :: proc(app: ^App) { prefs_page.updates_stop(&app.updates) }
 // badge cannot (update.notice), and the answer to a check asked, in the suite's words.
 updates_follow :: proc(app: ^App) {
 	changed, st := prefs_page.updates_follow(&app.updates)
-	if !changed { return }
+	if !changed do return
 	app.update_phase = st.phase
 	host.host_settle(&app.main) // (the badge and the settings show the state)
 	if words, bad := suite_notice(st); words != "" { ui.announce(&app.announcer, bad ? .Bad: .Good, words) }
@@ -79,7 +79,7 @@ suite_notice :: proc(st: update.Status) -> (words: string, bad: bool) {
 // checks the new atelier and puts it in place, then the new copy starts with --after-update (updates_follow). When it is
 // in place already, the new copy starts at once.
 suite_update :: proc(app: ^App) {
-	if app.updates.updater == nil { return }
+	if app.updates.updater == nil do return
 	#partial switch app.update_phase {
 	case .Installed: app_restart(app, after_update = true)
 	case .Available:
@@ -134,7 +134,7 @@ suite_read :: proc(app: ^App, version: string) {
 			defer lost(j)
 			app := the_app
 			// (an answer for a version no longer on offer is dropped)
-			if app == nil || app.closing || j.version != app.suite_version { return }
+			if app == nil || app.closing || j.version != app.suite_version do return
 			newer_destroy(app.suite_newer)
 			app.suite_newer, j.newer = j.newer, nil
 		}, j, lost)

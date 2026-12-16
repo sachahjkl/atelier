@@ -96,7 +96,7 @@ bundle_open :: proc(path: string) -> (b: ^Bundle, err: Bundle_Error) {
 }
 
 bundle_destroy :: proc(b: ^Bundle) {
-	if b == nil { return }
+	if b == nil do return
 	archive.index_destroy(&b.index)
 	memory.destroy(&b.arena)
 	memory.free(b)
@@ -108,10 +108,10 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	if b.arena.backing.procedure == nil { b.arena = memory.growing_arena_make(context.allocator) }
 	arena_alloc := memory.allocator(&b.arena)
 	v, err      := json.parse(data, allocator = arena_alloc)
-	if err.kind != .None { return false }
+	if err.kind != .None do return false
 	if _, is_obj := v.(json.Object); !is_obj { return false }
 	schema := int(json.integer(v, "schema", default = -1))
-	if schema != SCHEMA { return false }
+	if schema != SCHEMA do return false
 	platform  := json.text(v, "platform")
 	made      := json.text(v, "made")
 	progs_arr := json.array(v, "programs")
@@ -211,7 +211,7 @@ bundle_read :: proc(b: ^Bundle, name: string, allocator: Allocator = context.all
 // 64 lower-case hexadecimal digits, as update.sha256_hex writes them.
 @(private = "file")
 sha256_ok :: proc(s: string) -> bool {
-	if len(s) != 64 { return false }
+	if len(s) != 64 do return false
 
 	for c in transmute([]u8) s {
 		switch c {
@@ -225,7 +225,7 @@ sha256_ok :: proc(s: string) -> bool {
 
 // The program of that slug, or nil.
 program_of :: proc(b: ^Bundle, slug: string) -> ^Program {
-	for &p in b.programs { if p.slug == slug { return &p } }
+	for &p in b.programs { if p.slug == slug do return &p }
 
 	return nil
 }
@@ -234,10 +234,10 @@ program_of :: proc(b: ^Bundle, slug: string) -> ^Program {
 // "": the repository is not on GitHub.
 flake_of :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> string {
 	PREFIX :: "https://github.com/"
-	if !strings.has_prefix(p.repository, PREFIX) { return "" }
+	if !strings.has_prefix(p.repository, PREFIX) do return ""
 	rest := strings.trim_right(p.repository[len(PREFIX):], "/")
 	rest  = strings.trim_suffix(rest, ".git")
-	if rest == "" { return "" }
+	if rest == "" do return ""
 	s, _ := strings.concatenate([]string {"github:", rest}, allocator)
 	return s
 }
@@ -245,7 +245,7 @@ flake_of :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> s
 // What a person on NixOS types to install a program.
 nix_line :: proc(p: Program, allocator: Allocator = context.temp_allocator) -> string {
 	flake := flake_of(p, context.temp_allocator)
-	if flake == "" { return "" }
+	if flake == "" do return ""
 	s, _ := strings.concatenate([]string {"nix profile add ", flake}, allocator)
 	return s
 }

@@ -21,7 +21,7 @@ standard_defaults :: proc() -> prefs_page.Standard_Defaults {
 }
 
 @(private = "file")
-TICKED_TAGS := [4]string {"select", "check", "boxes", "default"}
+TICKED_TAGS := ["select", "check", "boxes", "default"]
 
 // atelier's own preferences. Their words are registered in English, before the language is known: the settings page
 // translates them where it shows them (i18n.later marks them for the catalogue).

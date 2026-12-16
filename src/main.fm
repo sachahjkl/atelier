@@ -128,7 +128,7 @@ run :: proc(all_args: []string) -> int {
 	opts.files = files
 	defs      := [1][]config.Def {PREF_DEFS[:]}
 	prefs: config.Prefs
-	rest, problems := prefs_page.prefs_open(&prefs, files, prefs_page.STANDARD_ALL, standard_defaults(), defs[:], collections.to_slice(&args))
+	rest, problems := prefs_page.prefs_open(&prefs, files, prefs_page.STANDARD_ALL, standard_defaults(), defs, collections.to_slice(&args))
 	defer config.prefs_destroy(&prefs)
 
 	for p in collections.to_slice(&problems) { process.console_error(fmt.temp("atelier: {}\n", p)) }
@@ -143,7 +143,7 @@ run :: proc(all_args: []string) -> int {
 	case "":
 		return app_run_kept(opts, &prefs, cmd == .Setup)
 	case "list":
-		if len(words) > 1 { break }
+		if len(words) > 1 do break
 		return list_run(opts.bundle)
 	case "install", "uninstall":
 		slugs := collections.array_make(string, len(words), context.temp_allocator)
@@ -153,13 +153,13 @@ run :: proc(all_args: []string) -> int {
 			if w == "--close" { close = true } else { _ = collections.append(&slugs, w) }
 		}
 
-		if slugs.count == 0 { break }
+		if slugs.count == 0 do break
 		if words[0] == "uninstall" { return uninstall_run(opts.bundle, collections.to_slice(&slugs), close) }
 		return install_run(opts.bundle, collections.to_slice(&slugs), close)
 	case "prefs":
 		return prefs_list(&prefs)
 	case "set":
-		if len(words) != 3 { break }
+		if len(words) != 3 do break
 		return prefs_set(&prefs, files.prefs, words[1], words[2])
 	case "version", "--version":
 		process.console_write(fmt.temp("atelier {}\n", APP_VERSION))
@@ -188,7 +188,7 @@ bundle_for_command :: proc(path: string) -> ^Bundle {
 // does).
 list_run :: proc(path: string) -> int {
 	b := bundle_for_command(path)
-	if b == nil { return 1 }
+	if b == nil do return 1
 	defer bundle_destroy(b)
 	process.console_write(fmt.temp("atelier {}: {} programs for {}, made {}\n", APP_VERSION, len(b.programs), b.platform, b.made))
 	// (atelier's own line first, as its row in the window)
@@ -216,7 +216,7 @@ status_of :: proc(b: ^Bundle, p: Program, allocator: Allocator = context.allocat
 	path, why := take_out(b, p, context.temp_allocator)
 	if why != "" {
 		reason, _ := strings.clone(why, allocator)
-		return {state = .Unknown, reason = reason}
+		return {state = .Unknown, .reason}
 	}
 	return status_read(path, p.version, allocator)
 }
@@ -227,7 +227,7 @@ status_of :: proc(b: ^Bundle, p: Program, allocator: Allocator = context.allocat
 // first, as the window's "Close them and install" does (src/md/README.md, "A program that runs").
 install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 	b := bundle_for_command(path)
-	if b == nil { return 1 }
+	if b == nil do return 1
 	defer bundle_destroy(b)
 	// (heap: own_install's caller frees the temporary memory between programs)
 	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
@@ -329,7 +329,7 @@ own_install_run :: proc() -> bool {
 // or was not installed.
 uninstall_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 	b := bundle_for_command(path)
-	if b == nil { return 1 }
+	if b == nil do return 1
 	defer bundle_destroy(b)
 	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
 	defer collections.destroy(&chosen)
@@ -445,7 +445,7 @@ app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool)
 		message := instance.launch_encode({token = platform.activation_token_from_env(context.temp_allocator)})
 		outcome: instance.Outcome
 		outcome, o.owner = instance.acquire({name = app_instance_name()}, message)
-		if outcome == .Forwarded { return 0 }
+		if outcome == .Forwarded do return 0
 	}
 	// (the files keep the technical name; their folders are the vendor's)
 	p := host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
@@ -463,7 +463,7 @@ prefs_list :: proc(prefs: ^config.Prefs) -> int {
 	for name in config.sorted_names(prefs) {
 		r := config.ref_of(prefs, name)
 		e := config.entry(prefs, r)
-		if e.def.hidden { continue }
+		if e.def.hidden do continue
 		process.console_write(fmt.temp("{} = {}{}\n    {}\n", name, config.value_string(prefs, r), config.is_default(prefs, r) ?"": "   (changed)", e.def.description))
 	}
 

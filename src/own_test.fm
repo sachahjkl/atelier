@@ -37,7 +37,7 @@ each_setup_state_is_a_row_state :: proc(t: ^testing.T) {
 atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
 	b       := Bundle {}
 	rows, _ := memory.make_slice(Row, 1, context.temp_allocator)
-	app     := App {bundle = &b, rows = rows, known = true}
+	app     := App {bundle = &b, .rows, known = true}
 	app.rows[0].status = {state = .Current, by_nix = true}
 	testing.expect(t, !row_choosable(&app, app.rows[0]), "a Nix package is not choosable")
 	app.rows[0].status.by_nix = false
@@ -48,7 +48,7 @@ atelier_from_nix_has_no_box :: proc(t: ^testing.T) {
 @(test)
 the_own_stepper_skips_unpack :: proc(t: ^testing.T) {
 	for result in ([]Result { .Installing, .Installed }) {
-		steps := install_steps(Row {result = result, phase = .Install}, own = true)
+		steps := install_steps(Row {.result, phase = .Install}, own = true)
 		testing.expectf(t, steps[int(Install_Phase.Unpack)].state == .Skipped, "{}: Unpack {}", int(result), int(steps[1].state))
 		testing.expectf(t, steps[int(Install_Phase.Close)].state == .Skipped, "{}: Close {}", int(result), int(steps[0].state))
 		testing.expect_value(t, steps[int(Install_Phase.Install)].label, "Copy")

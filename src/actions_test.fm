@@ -74,7 +74,7 @@ the_actions_follow_the_step :: proc(t: ^testing.T) {
 	progs, _ := memory.make_slice(Program, 1, context.temp_allocator)
 	rows, _  := memory.make_slice(Row, 1, context.temp_allocator)
 	b        := Bundle {programs = progs}
-	app      := App {bundle = &b, rows = rows, known = true}
+	app      := App {bundle = &b, .rows, known = true}
 	testing.expect(t, action_enabled(&app, .Next), "Welcome: Next")
 	testing.expect(t, !action_enabled(&app, .Back), "Welcome: no Back")
 	testing.expect(t, !action_enabled(&app, .Select_All), "Welcome: no boxes")

@@ -21,7 +21,7 @@ Demo_Case :: enum u8 {
 DEMO_CASE_NAMES := [Demo_Case]string {.None = "none", .Failure = "failure", .Update = "update"}
 
 demo_case_of :: proc(name: string) -> (Demo_Case, bool) {
-	for n, c in DEMO_CASE_NAMES { if n == name { return c, true } }
+	for n, c in DEMO_CASE_NAMES { if n == name do return c, true }
 
 	return .None, false
 }
@@ -53,20 +53,20 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 	}
 
 	if app.demo_case == .Update { demo_suite(app) }
-	if step == .Welcome { return }
+	if step == .Welcome do return
 	app_next(app)
-	if step == .Programs { return }
+	if step == .Programs do return
 	app_next(app)
-	if step == .Licences { return }
+	if step == .Licences do return
 	app_next(app)
-	if step == .Checking { return }
+	if step == .Checking do return
 	app.look = look_next(app.look, .Shown)
 	ask_answer(app, true)
-	if !finished { return }
+	if !finished do return
 	failed := false
 
 	for &r, i in app.rows {
-		if r.result == .None { continue }
+		if r.result == .None do continue
 		// (the first carried program fails, with the words a program's --install says, its details shown)
 		if app.demo_case == .Failure && !failed && !app.programs[i].own {
 			failed = true
@@ -101,8 +101,8 @@ demo_suite :: proc(app: ^App) {
 	newer := collections.array_make(Newer_Program, 2, context.allocator)
 
 	for p in app.programs {
-		if p.own { continue }
-		if newer.count == 2 { break }
+		if p.own do continue
+		if newer.count == 2 do break
 		slug_c, _ := strings.clone(p.slug)
 		name_c, _ := strings.clone(p.name)
 		_ = collections.append(&newer, Newer_Program {slug_c, name_c, demo_version(p.version, +1)})
@@ -114,8 +114,8 @@ demo_suite :: proc(app: ^App) {
 // The question of the demo: the first two carried programs chosen run.
 demo_ask :: proc(app: ^App, request: ui.Wizard_Event) {
 	for i in collections.to_slice(&app.batch) {
-		if app.programs[i].own { continue }
-		if app.asking.count == 2 { break }
+		if app.programs[i].own do continue
+		if app.asking.count == 2 do break
 		_ = collections.append(&app.asking, i)
 	}
 
@@ -131,7 +131,7 @@ demo_install :: proc(app: ^App) {
 	n := 0
 
 	for &r, i in app.rows {
-		if r.result != .Waiting { continue }
+		if r.result != .Waiting do continue
 		// (atelier's own copies itself: its stepper turns on Copy, its Close and Unpack skipped)
 		if app.programs[i].own {
 			r.result, r.phase = .Installing, .Install
@@ -157,7 +157,7 @@ demo_install :: proc(app: ^App) {
 demo_go :: proc(app: ^App) {
 	for i in collections.to_slice(&app.batch) {
 		r := &app.rows[i]
-		if r.result != .Retrying { continue }
+		if r.result != .Retrying do continue
 		r.result = result_next(result_next(r.result, .Start), .Succeed)
 		memory.free(r.status.program)
 		r.status.program = demo_place(app.programs[i])

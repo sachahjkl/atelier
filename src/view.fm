@@ -27,7 +27,7 @@ MARK_EM :: f32(2)
 // The height of a licence's text, in font sizes: what does not fit scrolls.
 TEXT_VIEW_EM :: 12
 
-view_build :: proc(h: ^host.Host, size: host.Vec2) {
+view_build :: proc(h: ^host.Host, _: host.Vec2) {
 	app := (^App)(h.user)
 	em  := ui.font_size()
 	// (the user's themes file: a task looks at it now and then, and reads it when it changed; app_params shows it)
@@ -51,7 +51,7 @@ view_build :: proc(h: ^host.Host, size: host.Vec2) {
 @(private = "file")
 view_keys :: proc(app: ^App) {
 	window_keys(app)
-	if ui.views_hold_keys(&app.views) { return } // (a dialog has the keyboard)
+	if ui.views_hold_keys(&app.views) do return // (a dialog has the keyboard)
 	if app.settings_open { settings_keys(app); return }
 	actions_keys(app)
 }
@@ -153,7 +153,7 @@ title_bar :: proc(app: ^App, em: f32) {
 bar_button :: proc(id, glyph, tip: string, em: f32) -> bool {
 	side := math.round(em * 2)
 	ui.next({width = ui.px(side), height = ui.px(side), radius = math.round(em * 0.4)})
-	return ui.button(id, icon = glyph, o = {tip = tip, icon_font = ui.lucide_icons(), quiet = true}).clicked
+	return ui.button(id, icon = glyph, o = {.tip, icon_font = ui.lucide_icons(), quiet = true}).clicked
 }
 
 // Programs · Licences · Install: where the person is, each with its icon.
@@ -189,7 +189,7 @@ steps :: proc(app: ^App, em: f32) {
 // A Lucide icon of the text's size, in `fg` (a tone's colour: ui.color("text") under a tag is that tag's text), as tall
 // as a line of text: beside a paragraph it sits on its first line.
 small_icon :: proc(em: f32, glyph: string, fg: ui.Color) {
-	ui.next({width = ui.px(math.round(em * ICON_EM)), height = ui.px(math.round(em * ICON_LINE_EM)), font = ui.lucide_icons(), text_align = .Center, fg = fg, text_pad = 0})
+	ui.next({width = ui.px(math.round(em * ICON_EM)), height = ui.px(math.round(em * ICON_LINE_EM)), font = ui.lucide_icons(), text_align = .Center, .fg, text_pad = 0})
 	ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###ico{}", glyph, ui.parent_box().child_count))
 }
 
@@ -276,7 +276,7 @@ welcome_view :: proc(app: ^App, em: f32) {
 	ui.space(ui.LINE_GAP)
 	if ui.list_card("###welcome_list") {
 		for p, i in app.programs {
-			if p.own { continue }
+			if p.own do continue
 			if ui.card_row(fmt.temp("###welcome_{}", p.slug)) {
 				program_mark(&app.rows[i], em * MARK_EM, "###mark")
 				ui.space(ui.SPACE_3)
@@ -355,9 +355,9 @@ nixos_notice :: proc(app: ^App, em: f32) {
 
 		for p, i in app.programs {
 			// (atelier from Nix carries no programs: the line would install an empty installer)
-			if p.own { continue }
+			if p.own do continue
 			line := nix_line(p)
-			if line == "" { continue }
+			if line == "" do continue
 			line_next()
 			if ui.row(.Center, id = fmt.temp("###nix_{}", p.slug)) {
 				ui.spacer(ui.px(math.round(em * ICON_EM) + math.round(em * ui.ICON_GAP)))
@@ -476,7 +476,7 @@ licences_view :: proc(app: ^App, em: f32) {
 
 	for p, i in app.programs {
 		r := &app.rows[i]
-		if !r.ticked { continue }
+		if !r.ticked do continue
 		if !first { ui.space(ui.GROUP_GAP) }
 		first = false
 		section_head(em, fmt.temp("###licences_{}", p.slug), fmt.temp("{} {}", p.name, p.version))
@@ -499,7 +499,7 @@ licences_view :: proc(app: ^App, em: f32) {
 		}
 
 		for l, k in p.licences {
-			if k >= len(r.licences) { break }
+			if k >= len(r.licences) do break
 			if k > 0 { ui.space(ui.ITEM_GAP) }
 			line_next()
 			if ui.row(.Center, id = fmt.temp("###licence_title_{}_{}", p.slug, k)) {
@@ -535,7 +535,7 @@ installing_view :: proc(app: ^App, em: f32) {
 	if ui.list_card("###installs") {
 		for p, i in app.programs {
 			r := &app.rows[i]
-			if r.result == .None { continue }
+			if r.result == .None do continue
 			install_row(app, p, i, r, em)
 		}
 	}
@@ -624,7 +624,7 @@ install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 			ui.space(ui.SPACE_3)
 			steps := install_steps(r^, p.own)
 			ui.next({width = ui.fill()})
-			ui.stepper("###phases", steps[:])
+			ui.stepper("###phases", steps)
 			ui.space(ui.SPACE_4)
 			ui.next({width = ui.px(math.round(em * ROW_END_EM)), height = ui.children_sum(), axis = .X, cross = .Center})
 			if ui.row(.Center, id = "###end") {
@@ -653,8 +653,8 @@ install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 // Under an installed program's stepper: where it is. (that it is installed, the stepper's checks say; that it is in the
 // menu, the summary says once for all)
 @(private = "file")
-installed_lines :: proc(p: Program, r: Row, indent, em: f32) {
-	if r.status.program == "" { return }
+installed_lines :: proc(_: Program, r: Row, indent, em: f32) {
+	if r.status.program == "" do return
 	ui.space(ui.SPACE_1)
 	{
 		line_next()
@@ -731,7 +731,7 @@ failure_details :: proc(r: Row) -> string {
 	code, ran := r.exit_code.?
 	if !ran { return strings.contains(r.output, "\n") ?r.output: "" }
 	exit := fmt.temp(i18n.tr("Exit code: {}"), exit_code_words(code))
-	if r.output == "" { return exit }
+	if r.output == "" do return exit
 	return fmt.temp("{}\n\n{}", r.output, exit)
 }
 
@@ -775,7 +775,7 @@ install_fraction :: proc(app: ^App) -> f32 {
 	sum, of := 0, 0
 
 	for r in app.rows {
-		if r.result == .None { continue }
+		if r.result == .None do continue
 		of += len(Install_Phase)
 		switch r.result {
 		case .None, .Waiting, .Retrying:
@@ -831,7 +831,7 @@ buttons :: proc(app: ^App) {
 // A button of the steps. `busy`: its act is under way, the spinner in its glyph's place (the toolkit's busy button).
 @(private = "file")
 button :: proc(id, label, glyph: string, intent: ui.Intent, disabled: bool = false, busy: bool = false) -> bool {
-	return ui.button(id, label, glyph, {icon_font = ui.lucide_icons(), intent = intent, disabled = disabled, busy = busy}).clicked
+	return ui.button(id, label, glyph, {icon_font = ui.lucide_icons(), .intent, .disabled, .busy}).clicked
 }
 
 ////////////////////////////////
@@ -902,7 +902,7 @@ image_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	img  := (^Image)(user)
 	r    := b.rect
 	room := r.max - r.min
-	if img.size.x <= 0 || img.size.y <= 0 || room.x <= 0 { return }
+	if img.size.x <= 0 || img.size.y <= 0 || room.x <= 0 do return
 	scale := min(room.x / img.size.x, room.y / img.size.y)
 	sz    := img.size * scale
 	at    := r.min + (room - sz) * 0.5

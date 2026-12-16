@@ -44,11 +44,11 @@ run_package :: proc(args: []string) -> cli.Exit {
 		fmt.eprintln("package: a release signs its update manifest: set {}", toolbox.UPDATE_KEY_ENV)
 		return .Failed
 	}
-	if !toolbox.program_build(build_options(), release = true) { return .Failed }
+	if !toolbox.program_build(build_options(), release = true) do return .Failed
 	_ = os.make_directory_all(DIST)
 	// (the name the updater expects of the release's file: atelier-<version>-<platform>, .exe on Windows)
-	out    := fmt.to_string("{}/{}", DIST, update.expected_file_name(atelier_update.PRODUCT, version, update.PLATFORM, context.temp_allocator), allocator = context.allocator)
-	host   := PROGRAM
+	out := fmt.to_string("{}/{}", DIST, update.expected_file_name(atelier_update.PRODUCT, version, update.PLATFORM, context.temp_allocator), allocator = context.allocator)
+	host: string
 	staged := ""
 	defer if staged != "" { _ = os.remove(staged) }
 	#if target.OS != .Windows {
@@ -64,8 +64,10 @@ run_package :: proc(args: []string) -> cli.Exit {
 			return .Failed
 		}
 		host = staged
+	} else {
+		host = PROGRAM
 	}
-	if !make_bundle(THIS_PLATFORM, out, host) { return .Failed }
+	if !make_bundle(THIS_PLATFORM, out, host) do return .Failed
 	#if target.OS != .Windows {
 		_ = os.chmod(out, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other})
 	}

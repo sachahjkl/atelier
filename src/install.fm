@@ -78,7 +78,7 @@ scratch_dir :: proc(allocator: Allocator = context.allocator) -> string {
 // The folder of one program's file: `<scratch>/<slug>-<version>`.
 scratch_folder :: proc(p: Program, allocator: Allocator = context.allocator) -> string {
 	dir := scratch_dir(context.temp_allocator)
-	if dir == "" { return "" }
+	if dir == "" do return ""
 	sub, _ := strings.concatenate([]string {p.slug, "-", p.version}, context.temp_allocator)
 	return join(dir, sub, allocator)
 }
@@ -126,7 +126,7 @@ status_read :: proc(path: string, carried: string, allocator: Allocator = contex
 	code, out, ok := run_captured({path, "--status"})
 	if !ok {
 		reason, _ := strings.clone(i18n.tr("the program does not start on this system"), allocator)
-		return {state = .Unknown, reason = reason}
+		return {state = .Unknown, .reason}
 	}
 	return status_parse(code, out, carried, allocator)
 }
@@ -176,9 +176,9 @@ status_field :: proc(text: string, key: string) -> string {
 
 	for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
-		if !strings.has_prefix(l, key) { continue }
+		if !strings.has_prefix(l, key) do continue
 		after := l[len(key):]
-		if !strings.has_prefix(after, ":") { continue }
+		if !strings.has_prefix(after, ":") do continue
 		v := strings.trim_space(after[1:])
 		return v == "-" ?"": v
 	}
@@ -208,7 +208,7 @@ CLOSE_POLL :: 50 * time.Millisecond
 // file is free (in the language in use).
 close_program :: proc(exe: string, quits: bool) -> (why: string) {
 	// (no installed copy: nothing holds the file that the install writes; a copy run from elsewhere ends with its --quit)
-	if exe == "" { return "" }
+	if exe == "" do return ""
 	if quits {
 		// (its exit code is not the last word: the processes are looked at anyway)
 		_, _, _ = run_captured({exe, "--quit"})
@@ -226,13 +226,13 @@ processes_end :: proc(exe: string, sig: process.Signal) -> bool {
 
 	for {
 		found := process.processes_of(exe, context.temp_allocator)
-		if len(found) == 0 { return true }
+		if len(found) == 0 do return true
 		if !sent {
 			for p in found { _, _ = process.signal_process(p.pid, p.start_time, sig) }
 
 			sent = true
 		}
-		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
+		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 do return false
 		threads.sleep(CLOSE_POLL)
 	}
 }
@@ -243,8 +243,8 @@ wait_until :: proc(limit: time.Duration, arg: string, cond: proc(arg: string) ->
 	deadline := time.monotonic_advance(time.monotonic_now(), limit)
 
 	for {
-		if cond(arg) { return true }
-		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
+		if cond(arg) do return true
+		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 do return false
 		threads.sleep(CLOSE_POLL)
 	}
 }
@@ -253,9 +253,9 @@ wait_until :: proc(limit: time.Duration, arg: string, cond: proc(arg: string) ->
 // Linux refuses to write a running file, ETXTBSY). A file that is not there is free.
 @(private = "file")
 file_free :: proc(path: string) -> bool {
-	if !os.exists(path) { return true }
+	if !os.exists(path) do return true
 	f, err := os.open(path, {.Write})
-	if err != .None { return false }
+	if err != .None do return false
 	_ = os.close(f)
 	return true
 }
@@ -285,7 +285,7 @@ uninstall_one :: proc(path: string, allocator: Allocator = context.allocator) ->
 
 // The lines of an install's output that are advice, not a cause: never the reason of a failure.
 @(private = "file")
-NOISE := [1]string {"a Nix package is the better install"}
+NOISE := ["a Nix package is the better install"]
 
 @(private = "file")
 first_reason_line :: proc(output: string) -> string {
@@ -293,9 +293,9 @@ first_reason_line :: proc(output: string) -> string {
 
 	lines: for line in strings.lines_iterator(&rest) {
 		l := strings.trim_space(line)
-		if l == "" { continue }
+		if l == "" do continue
 
-		for n in NOISE { if strings.contains(l, n) { continue lines } }
+		for n in NOISE { if strings.contains(l, n) do continue lines }
 
 		return l
 	}
@@ -334,7 +334,7 @@ phase_words :: proc(phase: Install_Phase, own: bool = false) -> string {
 // An exit code as a person can look it up: a Windows NTSTATUS (above 255, or negative once read as a signed 32-bit code)
 // in hex, with its meaning when it is a common one; a small code in decimal. In the temporary memory.
 exit_code_words :: proc(code: int) -> string {
-	if code >= 0 && code <= 255 { return fmt.temp("{}", code) }
+	if code >= 0 && code <= 255 do return fmt.temp("{}", code)
 	status := u32(i64(code) & 0xffff_ffff)
 	meaning: string
 	switch status {
@@ -343,7 +343,7 @@ exit_code_words :: proc(code: int) -> string {
 	case 0xC0000005: meaning = i18n.tr("it crashed")
 	case 0xC0000409: meaning = i18n.tr("it crashed")
 	}
-	if meaning == "" { return fmt.temp("0x{:08X}", status) }
+	if meaning == "" do return fmt.temp("0x{:08X}", status)
 	return fmt.temp("0x{:08X} ({})", status, meaning)
 }
 
@@ -356,7 +356,7 @@ nixos :: proc() -> bool { return desktop.is_nixos() }
 @(private = "file")
 run_captured :: proc(command: []string) -> (code: int, out: string, ok: bool) {
 	r := process.run(command, {dir = filepath.parent(command[0]), env = child_env()}, context.temp_allocator)
-	if !r.started { return 0, "", false }
+	if !r.started do return 0, "", false
 	out = r.stdout
 	if r.stderr != "" {
 		if out == "" {

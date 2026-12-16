@@ -30,20 +30,20 @@ Action :: enum u8 {
 @(private = "file") KEYS_SHORTCUTS := [1]ui.Chord {{.F1, {}}}
 @(private = "file") KEYS_QUIT := [1]ui.Chord {{.Q, {.Ctrl}}}
 
-@(private = "file") TAGS_NEXT := [3]string {"continue", "forward", "choose"}
-@(private = "file") TAGS_BACK := [2]string {"return", "previous"}
-@(private = "file") TAGS_SELECT_ALL := [3]string {"tick", "check", "all"}
-@(private = "file") TAGS_SELECT_NONE := [3]string {"untick", "clear", "none"}
-@(private = "file") TAGS_ACCEPT_INSTALL := [3]string {"install", "licence", "agree"}
-@(private = "file") TAGS_RETRY_FAILED := [3]string {"again", "failed", "install"}
-@(private = "file") TAGS_SETTINGS := [3]string {"preferences", "options", "configure"}
-@(private = "file") TAGS_CHECK_UPDATES := [3]string {"upgrade", "version", "new"}
-@(private = "file") TAGS_UPDATE_SUITE := [3]string {"upgrade", "suite", "newer"}
-@(private = "file") TAGS_INSTALL_ATELIER := [4]string {"setup", "uninstall", "menu", "path"}
-@(private = "file") TAGS_WHATS_NEW := [4]string {"changelog", "release", "changes", "version"}
-@(private = "file") TAGS_ABOUT := [4]string {"version", "licence", "credits", "info"}
-@(private = "file") TAGS_SHORTCUTS := [3]string {"help", "keys", "hotkeys"}
-@(private = "file") TAGS_QUIT := [3]string {"exit", "close", "stop"}
+@(private = "file") TAGS_NEXT := ["continue", "forward", "choose"]
+@(private = "file") TAGS_BACK := ["return", "previous"]
+@(private = "file") TAGS_SELECT_ALL := ["tick", "check", "all"]
+@(private = "file") TAGS_SELECT_NONE := ["untick", "clear", "none"]
+@(private = "file") TAGS_ACCEPT_INSTALL := ["install", "licence", "agree"]
+@(private = "file") TAGS_RETRY_FAILED := ["again", "failed", "install"]
+@(private = "file") TAGS_SETTINGS := ["preferences", "options", "configure"]
+@(private = "file") TAGS_CHECK_UPDATES := ["upgrade", "version", "new"]
+@(private = "file") TAGS_UPDATE_SUITE := ["upgrade", "suite", "newer"]
+@(private = "file") TAGS_INSTALL_ATELIER := ["setup", "uninstall", "menu", "path"]
+@(private = "file") TAGS_WHATS_NEW := ["changelog", "release", "changes", "version"]
+@(private = "file") TAGS_ABOUT := ["version", "licence", "credits", "info"]
+@(private = "file") TAGS_SHORTCUTS := ["help", "keys", "hotkeys"]
+@(private = "file") TAGS_QUIT := ["exit", "close", "stop"]
 
 ACTIONS := [Action]ui.Command {
 	.Next = {id = "next", label = i18n.later("Next step"), group = i18n.later("Steps"), keys = KEYS_NEXT[:], icon = lucide.ARROW_RIGHT, tags = TAGS_NEXT[:]},
@@ -93,7 +93,7 @@ action_enabled :: proc(app: ^App, a: Action) -> bool {
 }
 
 action_run :: proc(app: ^App, a: Action) {
-	if !action_enabled(app, a) { return }
+	if !action_enabled(app, a) do return
 	switch a {
 	case .Next, .Accept_Install: app_next(app)
 	case .Back: app_back(app)
@@ -115,10 +115,10 @@ action_run :: proc(app: ^App, a: Action) {
 // The keys of the window's actions (scope .Window): in every page, before anything else reads a key. The palette's
 // first: its keys are the toolkit's, read by its own reader.
 window_keys :: proc(app: ^App) {
-	if palette_keys(app) { return }
+	if palette_keys(app) do return
 
 	for a in Action {
-		if ACTIONS[a].scope != .Window { continue }
+		if ACTIONS[a].scope != .Window do continue
 		if ui.command_pressed(ACTIONS[a], !action_enabled(app, a)) { action_run(app, a); return }
 	}
 }
@@ -126,7 +126,7 @@ window_keys :: proc(app: ^App) {
 // The keys of the steps' actions, when the settings and the dialogs do not have the keyboard.
 actions_keys :: proc(app: ^App) {
 	for a in Action {
-		if ACTIONS[a].scope == .Window { continue }
+		if ACTIONS[a].scope == .Window do continue
 		if ui.command_pressed(ACTIONS[a], !action_enabled(app, a)) { action_run(app, a); return }
 	}
 
@@ -169,7 +169,7 @@ can_act_key :: proc(app: ^App) -> (k: Can_Act_Key) {
 		look = app.look, phase = app.update_phase, suite = app.suite_version != ""}
 
 	for r, i in app.rows {
-		if i >= 64 { break }
+		if i >= 64 do break
 		if program_openable(app, i) { k.results |= 1 << u64(i) }
 		if r.result == .Failed { k.failed |= 1 << u64(i) }
 	}
@@ -206,7 +206,7 @@ palette_destroy :: proc(app: ^App) {
 
 // The search words of a program's "Open" line.
 @(private = "file")
-OPEN_TAGS := [3]string {"start", "run", "launch"}
+OPEN_TAGS := ["start", "run", "launch"]
 
 @(private = "file")
 palette_table_free :: proc(ps: ^Palette_State) {
@@ -225,7 +225,7 @@ palette_table_free :: proc(ps: ^Palette_State) {
 palette_table_make :: proc(app: ^App) -> (fresh: bool) {
 	ps := &app.palette_state
 	// (the keys of its "Open" lines are read at each frame: the table is made once per language, never at a frame)
-	if ps.made && ps.language == i18n.version() { return false }
+	if ps.made && ps.language == i18n.version() do return false
 	palette_table_free(ps)
 
 	for a in Action { _ = collections.append(&ps.table, ACTIONS[a]) }
@@ -252,7 +252,7 @@ open_keys :: proc(app: ^App) {
 
 	for i in len(Action)..<len(tbl) {
 		row := i - len(Action)
-		if row >= len(app.rows) { break }
+		if row >= len(app.rows) do break
 		if ui.command_pressed(tbl[i], !program_openable(app, row)) { open_program(app, app.rows[row].status.program); return }
 	}
 }
@@ -279,7 +279,7 @@ palette_give :: proc(app: ^App) {
 // were pressed.
 @(private = "file")
 palette_keys :: proc(app: ^App) -> bool {
-	if !ui.palette_keys(&app.palette) { return false }
+	if !ui.palette_keys(&app.palette) do return false
 	palette_give(app)
 	return true
 }

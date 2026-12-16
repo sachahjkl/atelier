@@ -18,7 +18,7 @@ the_debug_panels_act_on_atelier :: proc(t: ^testing.T) {
 	rows, _   := memory.make_slice(Row, len(programs))
 	defer memory.free(rows)
 	rows[1].status.state = .Absent
-	app := App {bundle = &b, programs = programs, rows = rows, wizard = {page = int(Step.Programs)}, known = true}
+	app := App {bundle = &b, .programs, .rows, wizard = {page = int(Step.Programs)}, known = true}
 	debug_panels(&s, &app)
 
 	sb := strings.builder_make(0, context.temp_allocator)

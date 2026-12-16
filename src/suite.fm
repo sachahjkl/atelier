@@ -29,7 +29,7 @@ suite_manifest_name :: proc(version, platform: string, allocator: Allocator = co
 suite_newer_of :: proc(carried: []Program, data: []u8, allocator: Allocator = context.allocator) -> (newer: []Newer_Program, ok: bool) {
 	b, _ := memory.new(Bundle)
 	defer bundle_destroy(b)
-	if !bundle_parse(b, data) { return nil, false }
+	if !bundle_parse(b, data) do return nil, false
 	return suite_newer(carried, b.programs, allocator), true
 }
 
@@ -45,7 +45,7 @@ suite_newer :: proc(carried, published: []Program, allocator: Allocator = contex
 
 		if have != "" {
 			order, ok := update.version_compare(p.version, have)
-			if !ok || order <= 0 { continue }
+			if !ok || order <= 0 do continue
 		}
 		slug_c, _ := strings.clone(p.slug, allocator)
 		name_c, _ := strings.clone(p.name, allocator)
@@ -68,7 +68,7 @@ newer_destroy :: proc(newer: []Newer_Program, allocator: Allocator = context.all
 
 // The version of `slug` that the newer atelier carries ("": none newer).
 suite_available :: proc(newer: []Newer_Program, slug: string) -> string {
-	for n in newer { if n.slug == slug { return n.version } }
+	for n in newer { if n.slug == slug do return n.version }
 
 	return ""
 }

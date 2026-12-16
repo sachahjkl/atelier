@@ -29,7 +29,7 @@ PROGRAMS := [9]Suite_Program {
 }
 
 // The platforms a bundle is made for, as the releases name them.
-PLATFORMS :: [2]string {"linux-x64", "windows-x64"}
+PLATFORMS :: ["linux-x64", "windows-x64"]
 
 #if target.OS == .Windows {
 	THIS_PLATFORM :: "windows-x64"

@@ -15,7 +15,7 @@ make_runnable :: proc(path: string) -> bool {
 // it, and it would not start.
 child_env :: proc(allocator: Allocator = context.temp_allocator) -> []string {
 	all, err := os.environ_list(allocator)
-	if err != .None { return nil }
+	if err != .None do return nil
 	out := collections.array_make(string, len(all), allocator)
 
 	for e in all {

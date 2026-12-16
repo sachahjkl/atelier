@@ -32,8 +32,8 @@ Shot :: struct { name, step, seen: string, then: []Shot_Act, flags: []string }
 @(private = "file")
 Shot_Act :: struct { command, arg, seen: string }
 
-@(private = "file") SHOT_RETRY_FLAGS := [2]string {"--demo-case", "failure"}
-@(private = "file") SHOT_UPDATE_FLAGS := [2]string {"--demo-case", "update"}
+@(private = "file") SHOT_RETRY_FLAGS := ["--demo-case", "failure"]
+@(private = "file") SHOT_UPDATE_FLAGS := ["--demo-case", "update"]
 @(private = "file") SHOT_SETTINGS_THEN := [2]Shot_Act {{"key", "ctrl+,", "General"}, {"click", "Appearance", "Midnight"}}
 @(private = "file") SHOT_PALETTE_THEN := [1]Shot_Act {{"key", "ctrl+k", "Next step"}}
 
@@ -63,8 +63,8 @@ run_shots :: proc(args: []string) -> cli.Exit {
 	out := SHOTS_OUT
 	if len(args) == 2 && args[0] == "--out" { out = args[1] }
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
-	if !os.exists(bundle) && run_bundle(nil) != .Done { return .Failed }
-	if !toolbox.program_build(build_options()) { return .Failed } // (a debug build: it has the DevTools server)
+	if !os.exists(bundle) && run_bundle(nil) != .Done do return .Failed
+	if !toolbox.program_build(build_options()) do return .Failed // (a debug build: it has the DevTools server)
 	_ = os.make_directory_all(out)
 	toolbox.guard_groups()
 	failed := false
@@ -76,8 +76,8 @@ run_shots :: proc(args: []string) -> cli.Exit {
 		}
 	}
 
-	if failed { return .Failed }
-	if out != SHOTS_OUT { return .Done }
+	if failed do return .Failed
+	if out != SHOTS_OUT do return .Done
 
 	for s in SHOTS {
 		data, ok := fsx.read_all(fmt.temp("{}/{}.png", out, s.name), context.temp_allocator)
@@ -124,7 +124,7 @@ take :: proc(s: Shot, bundle, out: string) -> bool {
 	}
 
 	path := fmt.temp("{}/{}.png", out, s.name)
-	if !cdp.shot(&c, path) { return false }
+	if !cdp.shot(&c, path) do return false
 	fmt.println("wrote {}", path)
 	return true
 }

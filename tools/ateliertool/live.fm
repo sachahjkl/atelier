@@ -22,10 +22,10 @@ toolbox :: #import "trame:toolbox"
 
 LIVE_DIR :: "build/live"
 
-run_live :: proc(args: []string) -> cli.Exit {
+run_live :: proc(_: []string) -> cli.Exit {
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
-	if !os.exists(bundle) && run_bundle(nil) != .Done { return .Failed }
-	if !toolbox.program_build(build_options()) { return .Failed }
+	if !os.exists(bundle) && run_bundle(nil) != .Done do return .Failed
+	if !toolbox.program_build(build_options()) do return .Failed
 	_        = os.remove_all(LIVE_DIR)
 	here, _ := os.working_directory(context.temp_allocator)
 	home    := fmt.temp("{}/{}/home", here, LIVE_DIR)
@@ -55,7 +55,7 @@ run_live :: proc(args: []string) -> cli.Exit {
 		command  := collections.array_make(string, 8, context.temp_allocator)
 		_         = collections.append_slice(&command, []string {PROGRAM, "--bundle", fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)})
 		_         = collections.append_slice(&command, args)
-		out, code = toolbox.capture(collections.to_slice(&command), {env = env})
+		out, code = toolbox.capture(collections.to_slice(&command), {.env})
 		joined, _ := strings.join(args, " ", context.temp_allocator)
 		fmt.print("> atelier {} (exit {})\n{}", joined, code, out)
 		return
@@ -72,7 +72,7 @@ run_live :: proc(args: []string) -> cli.Exit {
 
 		for l in strings.lines_iterator(&rest) { if strings.has_prefix(strings.trim_space(l), p.slug) { line = l } }
 
-		if line == "" { continue } // (not carried on this platform)
+		if line == "" do continue // (not carried on this platform)
 		// (the state as list says it: "Installed" alone is the carried version, installed)
 		toolbox.check(&c, strings.has_suffix(strings.trim_space(line), "Installed"), "{} is installed ({:q})", p.slug, strings.trim_space(line))
 		toolbox.check(&c, os.exists(fmt.temp("{}/.local/share/applications/{}.desktop", home, p.slug)), "{} has a menu entry", p.slug)
@@ -101,8 +101,8 @@ run_live :: proc(args: []string) -> cli.Exit {
 	toolbox.check(&c, ucode == 0 && strings.contains(ulist, "papier") && strings.contains(ulist, "Not installed"), "list says papier is Not installed after uninstall")
 	_, code = atelier(env, "uninstall", "papier")
 	toolbox.check(&c, code == 0, "second uninstall papier")
-	if c.failures > 0 { return toolbox.checks_report(&c, "live") }
-	if !live_window(&c) { return toolbox.checks_report(&c, "live") }
+	if c.failures > 0 do return toolbox.checks_report(&c, "live")
+	if !live_window(&c) do return toolbox.checks_report(&c, "live")
 	_ = live_after_update(&c)
 	return toolbox.checks_report(&c, "live")
 }
@@ -274,7 +274,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 // `text` exactly: a row's "Retry", not the panel's "Retry the failed ones". -1: none.
 @(private = "file")
 live_exact :: proc(c: ^cdp.Client, text: string) -> int {
-	for b, i in cdp.find(c, text) { if strings.trim_space(b.text) == text { return i } }
+	for b, i in cdp.find(c, text) { if strings.trim_space(b.text) == text do return i }
 
 	return -1
 }
@@ -312,7 +312,7 @@ CLOSE_LIVE_WAIT :: 40 * time.Second
 // then its installed copy started in the session, until its --status says it runs.
 @(private = "file")
 live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home: string) -> (p: os.Process, ok: bool, windowless: bool) {
-	if out, code := toolbox.capture({ PROGRAM, "--bundle", bundle, "install", "papier" }, { env = env }); code != 0 {
+	if out, code := toolbox.capture({ PROGRAM, "--bundle", bundle, "install", "papier" }, { .env }); code != 0 {
 		fmt.eprintln("live: papier does not install:\n{}", out)
 		return
 	}

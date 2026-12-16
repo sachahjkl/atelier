@@ -78,7 +78,7 @@ programs_debug :: proc(app: ^App) {
 @(private = "file")
 bundle_debug :: proc(app: ^App) {
 	watch_val("error", app.bundle_error)
-	if app.bundle == nil { return }
+	if app.bundle == nil do return
 	b := app.bundle
 	watch_val("platform", b.platform)
 	watch_val("made", b.made)
@@ -104,9 +104,9 @@ updates_debug :: proc(app: ^App) {
 // Every file taken out goes, on a task: the next install takes its file out again and checks it. Not while a row is
 // busy: its job holds its file.
 scratch_drop :: proc(app: ^App) {
-	if app.look != .Idle || uninstall_busy(app) { return }
+	if app.look != .Idle || uninstall_busy(app) do return
 
-	for r in app.rows { if result_busy(r.result) { return } }
+	for r in app.rows { if result_busy(r.result) do return }
 
 	for &r in app.rows {
 		memory.free(r.scratch)
