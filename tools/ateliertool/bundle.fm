@@ -149,7 +149,7 @@ make_bundle :: proc(platform, out, host: string) -> bool {
 marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
 	b := strings.builder_make(0, allocator)
 	w := json.writer_make(&b, 2)
-	_ = json.write_object_begin(&w)
+	_  = json.write_object_begin(&w)
 	_ = json.write_key(&w, "schema"); _ = json.write_int(&w, i64(m.schema))
 	_ = json.write_key(&w, "platform"); _ = json.write_string(&w, m.platform)
 	_ = json.write_key(&w, "made"); _ = json.write_string(&w, m.made)
