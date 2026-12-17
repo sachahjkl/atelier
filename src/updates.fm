@@ -41,15 +41,17 @@ updates_follow :: proc(app: ^App) {
 	app.update_phase = st.phase
 	host.host_settle(&app.main) // (the badge and the settings show the state)
 	if words, bad := suite_notice(st); words != "" { ui.announce(&app.announcer, bad ? .Bad: .Good, words) }
+	// A stale request or a failed download must not restart Atelier for a later update.
+	if app.suite_asked && (st.phase != .Downloading || st.version != app.suite_version) {
+		app.suite_asked = false
+		if st.phase == .Installed && st.asked && st.install && st.version == app.suite_version {
+			app_restart(app, after_update = true)
+		}
+	}
 	// (a newer atelier on offer, or in place: what its bundle carries, for the banner and the rows)
 	#partial switch st.phase {
 	case .Available, .Downloading, .Installed:
 		if st.version != app.suite_version { suite_read(app, st.version) }
-	}
-	// ("Update atelier and the programs": the new copy goes on, on the Programs step)
-	if st.phase == .Installed && app.suite_asked {
-		app.suite_asked = false
-		app_restart(app, after_update = true)
 	}
 }
 
@@ -62,7 +64,7 @@ app_restart :: proc(app: ^App, after_update: bool = false) {
 
 // "Check for updates" (the Programs step's button, the palette): its answer said whatever it is.
 update_check_asked :: proc(app: ^App) {
-	if app.updates.updater != nil { update.check_now(app.updates.updater) }
+	if app.updates.updater != nil { _ = prefs_page.update_check(app.updates.updater) }
 }
 
 // What a toast says of the updater's news: a check asked says "Everything is up to date" or why it could not be made
@@ -83,8 +85,7 @@ suite_update :: proc(app: ^App) {
 	#partial switch app.update_phase {
 	case .Installed: app_restart(app, after_update = true)
 	case .Available:
-		app.suite_asked = true
-		update.install_now(app.updates.updater)
+		if prefs_page.update_install(app.updates.updater, app.updates.serial) { app.suite_asked = true }
 	}
 }
 

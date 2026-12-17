@@ -375,7 +375,7 @@ versions (the daily `refresh.yml` makes sure of it), and its file is signed and 
 `trame:update`.
 
 1. **Check.** "Check for updates" (a button in the Programs step's head, the palette's command) asks the updater now.
-   Its button turns while the updater checks. The check runs on the updater's thread, never in a frame.
+   Its button turns while the updater checks.
 2. **What is newer.** When a newer atelier is on offer, a worker downloads the small manifest published beside that
    release, `atelier-<version>-<platform>.json` (the new bundle's `bundle.json`). It is not signed: it decides only what
    is *shown*, never what is installed. A banner above the list says "A newer suite is available (atelier 0.4.0): Papier
@@ -388,6 +388,10 @@ versions (the daily `refresh.yml` makes sure of it), and its file is signed and 
 4. **After the update.** `--after-update` opens on the Programs step with the line "atelier is up to date: choose what to
    update.". The rows whose installed version is older than the new bundle's are ticked by the usual rule (`Older`).
    The person installs as always, with the question about the programs that run.
+
+The check and install buttons queue requests through Trame. A worker takes the updater's lock so the window can keep
+drawing. An install request names the offer shown in the window. If the offer changes before the worker takes the
+request, the updater rejects it and the person can choose again.
 
 When atelier is already the latest, the answer to the check is "Everything is up to date" (a toast), and the rows that
 are `Older` already offer "Update from …". When the check fails (offline), the toast says "The updates cannot be

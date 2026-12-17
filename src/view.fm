@@ -27,6 +27,7 @@ MARK_EM :: f32(2)
 // The height of a licence's text, in font sizes: what does not fit scrolls.
 TEXT_VIEW_EM :: 12
 
+@(active, nonblocking)
 view_build :: proc(h: ^host.Host, _: host.Vec2) {
 	app := (^App)(h.user)
 	em  := ui.font_size()
