@@ -1,9 +1,5 @@
 # atelier: the intent
 
-The program list doubles as a launcher. Only a known installed path enables Open. The checkbox still selects
-an install or update. Keep removal separate and put the initial selection preference first. Compact square controls
-leave room for version comparisons. The palette and the row share the same eligibility check.
-
 atelier is the suite of Froment Software's desktop programs as one download. A person downloads one file, chooses the
 programs, reads their licences, and the programs install at once. This folder records why atelier is made the way it is.
 The user's documentation is the [README](../../README.md); the developer's how-to is [docs/development.md](../../docs/development.md).
@@ -332,7 +328,8 @@ A part that atelier made in its own way would drift from the programs it install
   `~/.local/share/atelier` is the install of atelier 0.6.1 and before (below).
   The runtime folder keeps `atelier`: an old and a new copy still meet on the instance's socket. `docs/configuration.md` lists every preference, and a test checks it.
 - **The command palette** (Ctrl+K): `ui.Command_Palette` over atelier's actions (the steps, the boxes, the settings, the
-  updates, the install of atelier, "Open <program>" once a program is installed) and the settings (`:`). Each command
+  updates, the install of atelier) and the settings (`:`). On the Programs step, "Open <program>" also works for an
+  existing installation when Atelier knows its path and it needs no repair. Each command
   has an id, the person's keys and aliases are stored by (`ui.Keymap`, the settings `keys.custom` and `keys.aliases`).
   An "Open" line's id is `open.<slug>`: the bundle's slug stays from one version to the next, its name and the language
   do not. Its keys are read with the steps' actions, from the table the palette is given (made once per language).

@@ -57,15 +57,15 @@ GENERAL_NAMES := [2]string {prefs_page.MESSAGES_PREF, prefs_page.LANGUAGE_PREF}
 // them where it shows them.
 @(private = "file")
 SETTINGS_PAGES := [10]prefs_page.Page_Info {
-	{category = "programs", title = i18n.later("Programs"), icon = lucide.LIST_CHECKS},
-	{category = "update", title = i18n.later("Updates"), icon = lucide.DOWNLOAD},
 	{category = "general", title = i18n.later("General"), icon = lucide.SETTINGS, names = GENERAL_NAMES[:]},
 	{category = "appearance", title = i18n.later("Appearance"), icon = lucide.PALETTE},
 	{category = "window", title = i18n.later("Window"), icon = lucide.APP_WINDOW},
-	{category = "keys", title = i18n.later("Keys"), icon = lucide.KEYBOARD},
-	{category = "input", title = i18n.later("Input"), icon = lucide.KEYBOARD},
+	{category = "programs", title = i18n.later("Programs"), icon = lucide.LIST_CHECKS},
 	{category = "scrolling", title = i18n.later("Scrolling"), icon = lucide.MOUSE},
+	{category = "input", title = i18n.later("Input"), icon = lucide.KEYBOARD},
 	{category = "timing", title = i18n.later("Delays and menus"), icon = lucide.TIMER},
+	{category = "keys", title = i18n.later("Keys"), icon = lucide.KEYBOARD},
+	{category = "update", title = i18n.later("Updates"), icon = lucide.DOWNLOAD},
 	{category = "rendering", title = i18n.later("Rendering"), icon = lucide.MONITOR},
 }
 
@@ -96,35 +96,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		version = APP_TITLE + " " + APP_VERSION,
 		themes = collections.to_slice(&app.themes_file.all), themes_light = app.theme_shown.light, themes_file = &app.themes_file,
 		install = &app.install, diagnostics = prefs_page.diagnostics_of(&app.main),
-		changelog = &app.changelog, page_foot = programs_foot,
-	}
-}
-
-@(private = "file", active, nonblocking)
-programs_foot :: proc(user: rawptr, category: string, _: f32) {
-	if category != "programs" do return
-	app := (^App)(user)
-	ui.next({width = ui.fill(), text_pad = 0})
-	ui.paragraph(i18n.tr("Tick the programs that are not installed, older or to repair as soon as their state is read. Off: every box starts empty."), selectable = false)
-	if app.bundle == nil do return
-	ui.space(ui.look_space(.Group))
-	ui.look_label(.Heading, fmt.temp("{}  ·  {}", APP_TITLE, APP_VERSION))
-	ui.space(ui.LINE_GAP)
-	if ui.list_card("###bundle_versions") {
-		for program, index in app.programs {
-			if program.own do continue
-			if ui.card_row(fmt.temp("###version_{}", program.slug)) {
-				ui.next({width = ui.fill(), text_pad = 0})
-				ui.look_label(.Body, fmt.temp("{}###name", program.name))
-				ui.look_label(.Note, fmt.temp("{}###version", program.version))
-				if program_openable(app, index) {
-					ui.space(ui.CONTROL_GAP)
-					if ui.button("###launch", icon = lucide.PLAY, o = {
-							quiet = true, icon_font = ui.lucide_icons(), tip = fmt.temp(i18n.tr("Open {}"), program.name),
-						}).clicked { open_program(app, app.rows[index].status.program) }
-				}
-			}
-		}
+		changelog = &app.changelog,
 	}
 }
 

@@ -49,7 +49,6 @@ demo_step :: proc(app: ^App, step: Step, finished: bool = false) {
 		case .Newer: s.installed = demo_version(p.version, +1)
 		case .Current: s.installed, _ = strings.clone(p.version)
 		}
-		if s.state == .Current || s.state == .Older || s.state == .Newer { s.program = demo_place(p) }
 		row_status(&r, s)
 	}
 
