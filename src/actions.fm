@@ -2,7 +2,7 @@
 
 // What the person can do in the window, named once: each action's label, group, keys and icon (Trame's commands).
 // The same table gives the keys, the tooltips, the toolkit's command palette (Ctrl+K, its own command) and the sheet of
-// the keys (F1). After the actions, the palette lists "Open <program>" for each program installed in this run, and the
+// the keys (F1). After the actions, the palette lists "Open <program>" for each program with a usable install, and the
 // settings (`:`).
 
 #import "std:collections"
@@ -177,12 +177,15 @@ can_act_key :: proc(app: ^App) -> (k: Can_Act_Key) {
 	return
 }
 
-// Whether a row's program can be started from the palette: installed in this run, its path known. Never atelier's
-// own: it is open.
-@(private = "file")
+// A known path also lets the person open a program installed before this run.
 program_openable :: proc(app: ^App, row: int) -> bool {
+	if row < 0 || row >= len(app.rows) || row >= len(app.programs) do return false
 	r := app.rows[row]
-	return r.result == .Installed && r.status.program != "" && !(row < len(app.programs) && app.programs[row].own)
+	if app.programs[row].own || r.status.program == "" || r.uninstalling do return false
+	if current_step(app) == .Programs {
+		return app.known && app.uninstall_ask == .Idle && (r.status.state == .Current || r.status.state == .Older || r.status.state == .Newer)
+	}
+	return r.result == .Installed
 }
 
 // The usage memory and the settings source, once the window, the updater and the install are made.

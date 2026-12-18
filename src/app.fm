@@ -301,7 +301,16 @@ THEME_ATELIER :: ui.Theme_Def {"atelier",
 @(private = "file")
 themes_list: []ui.Theme_Def
 
-// The themes the window can show: atelier's, then the toolkit's (trame docs/themes.md).
+// Square toggles match the selectors in the program list.
+atelier_look :: proc() -> ui.App_Look {
+	return {
+		form = {shape = ui.Theme_Shape {.Control = 0.18, .Row = 0.12, .Card = 0.28, .Dialog = 0.4, .Menu = 0.25, .Tooltip = 0.2, .Scroll_Thumb = 2}, toggle = .Check, knob = .Keys},
+		type = {.Heading = {1.14, .Bold}, .Note = {0.94, .Regular}},
+		spacing = {.Row = 0.55, .Card = 0.85, .Group = 1.1},
+		control_height = 2.1, button_inset = 0.72, icon_size = 1.06,
+	}
+}
+
 themes :: proc() -> []ui.Theme_Def {
 	if len(themes_list) == 0 {
 		themes_list, _ = memory.make_slice(ui.Theme_Def, len(ui.THEMES) + 1, os.heap_allocator())
@@ -318,6 +327,7 @@ app_params :: proc(h: ^host.Host, bp: ^ui.Build_Params) {
 	app := (^App)(h.user)
 	// (applied only when it changes, or the system goes light or dark: a palette applied starts a cross-fade)
 	choice := prefs_page.appearance_choice(app.settings.look)
+	ui.set_app_look(&app.shared.theme, atelier_look())
 	if ui.theme_show(&app.shared.theme, collections.to_slice(&app.themes_file.all), choice, &app.theme_shown, render.blend_space(&app.shared.r)) {
 		platform.set_dark_title(h.win, !app.theme_shown.light)
 		h.background = ui.theme_lookup(&app.shared.theme, {}, "background")

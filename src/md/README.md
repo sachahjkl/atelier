@@ -1,5 +1,9 @@
 # atelier: the intent
 
+The program list doubles as a launcher. Only a known installed path enables Open. The checkbox still selects
+an install or update. Keep removal separate and put the initial selection preference first. Compact square controls
+leave room for version comparisons. The palette and the row share the same eligibility check.
+
 atelier is the suite of Froment Software's desktop programs as one download. A person downloads one file, chooses the
 programs, reads their licences, and the programs install at once. This folder records why atelier is made the way it is.
 The user's documentation is the [README](../../README.md); the developer's how-to is [docs/development.md](../../docs/development.md).

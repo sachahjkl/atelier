@@ -8,6 +8,26 @@ config :: #import "trame:config"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
 
+@(test)
+open_requires_a_usable_install :: proc(t: ^testing.T) {
+	programs := [2]Program {{own = true}, {slug = "papier"}}
+	rows: [2]Row
+	bundle := Bundle {programs = programs[1:]}
+	app := App {bundle = &bundle, programs = programs[:], rows = rows[:], known = true}
+	action_run(&app, .Next)
+	rows[0].status = {state = .Current, program = "atelier"}
+	rows[1].status = {state = .Older, program = "papier"}
+	testing.expect(t, !program_openable(&app, 0), "Atelier cannot open itself")
+	testing.expect(t, program_openable(&app, 1), "an earlier version can run before an update")
+	rows[1].uninstalling = true
+	testing.expect(t, !program_openable(&app, 1), "removal has started")
+	rows[1].uninstalling = false
+	rows[1].status.state = .Repair
+	testing.expect(t, !program_openable(&app, 1), "a broken install can still have a path")
+	rows[1].status = {state = .Current}
+	testing.expect(t, !program_openable(&app, 1), "the path must be known")
+}
+
 // No action's key types text: a key that types would never reach a field of the settings (Trame's
 // src/md/features/commands.md).
 @(test)

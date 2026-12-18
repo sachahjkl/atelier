@@ -17,6 +17,7 @@ TICKED_PREF :: "programs.ticked"
 standard_defaults :: proc() -> prefs_page.Standard_Defaults {
 	d := prefs_page.STANDARD_DEFAULTS
 	d.theme, d.app_name = THEME_ATELIER.name, APP_TITLE
+	d.finish = "flat"
 	return d
 }
 
