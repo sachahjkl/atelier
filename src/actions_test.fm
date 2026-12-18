@@ -13,7 +13,7 @@ open_requires_a_usable_install :: proc(t: ^testing.T) {
 	programs := [2]Program {{own = true}, {slug = "papier"}}
 	rows: [2]Row
 	bundle := Bundle {programs = programs[1:]}
-	app := App {bundle = &bundle, programs = programs[:], rows = rows[:], known = true}
+	app    := App {bundle = &bundle, programs = programs[:], rows = rows[:], known = true}
 	action_run(&app, .Next)
 	rows[0].status = {state = .Current, program = "atelier"}
 	rows[1].status = {state = .Older, program = "papier"}
