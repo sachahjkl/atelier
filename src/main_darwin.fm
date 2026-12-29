@@ -3,6 +3,7 @@
 fmt :: #import "std:format"
 #import "std:os"
 filepath :: #import "std:path"
+cli :: #import "trame:cli"
 #import "trame:i18n"
 #import "trame:platform"
 process :: #import "trame:process"
@@ -21,7 +22,7 @@ DARWIN_USAGE :: `Atelier on macOS is a read-only catalogue.
 Installation, removal and updates are unavailable.
 `
 
-main :: proc() { os.exit(run_darwin(process.command_line_args())) }
+main :: proc() { os.exit(run_darwin(cli.launch_arguments(process.command_line_args()))) }
 
 run_darwin :: proc(arguments: []string) -> int {
 	args := arguments

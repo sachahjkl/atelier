@@ -4,6 +4,9 @@ Linux and Windows use the installer. macOS uses a separate AppKit and Metal entr
 It has no install state. It never extracts, opens or runs a carried program. Selection identifies the program whose
 version and licences are shown. There is no setup, removal, update or background release check.
 
+The macOS entry point lets Trame remove the LaunchServices process serial number before it selects a command.
+A Finder launch with only that argument opens the catalogue. Explicit catalogue commands still run without a window.
+
 An application bundle keeps code and data separate. Atelier looks for `bundle-darwin-arm64.zip` in
 `Contents/Resources`, relative to the running executable in `Contents/MacOS`. A development run can pass an explicit
 ZIP path. macOS never reads an archive appended to its executable. Atelier uses the existing ZIP manifest schema.

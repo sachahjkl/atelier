@@ -49,6 +49,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
+          # Synthetic LaunchServices process serial number. Only its format matters.
+          launchservices_process_number="-psn_0_1"
+          nice -n 16 ./build/atelier "$launchservices_process_number" --version | cmp - <(printf '%s %s\n' 'atelier' "${{ steps.app.outputs.version }}")
           # Only the producer test writes this inert fixture. No program images enter the job.
           export ATELIER_TEST_RESOURCES="$PWD/build/catalogue-resources"
           FORMULA_TEST_FILTER=catalogue_ ./build/ateliertool test | tee "$RUNNER_TEMP/catalogue.log"
