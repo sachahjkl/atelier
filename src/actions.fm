@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // What the person can do in the window, named once: each action's label, group, keys and icon (Trame's commands).

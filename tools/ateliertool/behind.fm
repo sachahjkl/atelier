@@ -1,3 +1,4 @@
+#+build !darwin
 #module ateliertool
 
 // behind: whether atelier's latest release carries the latest release of each program. The daily workflow

@@ -124,6 +124,42 @@ fr un fichier qui accompagne le programme est endommagé dans le paquet
 en a file that goes beside the program cannot be written to the scratch folder
 fr un fichier qui accompagne le programme ne peut pas être écrit dans le dossier de travail
 
+en Previous program
+fr Programme précédent
+
+en Next program
+fr Programme suivant
+
+en Previous licence
+fr Licence précédente
+
+en Next licence
+fr Licence suivante
+
+en Previous page
+fr Page précédente
+
+en Next page
+fr Page suivante
+
+en Read-only catalogue
+fr Catalogue en lecture seule
+
+en Reading macOS catalogue…
+fr Lecture du catalogue macOS…
+
+en Cannot load the macOS catalogue.
+fr Impossible de charger le catalogue macOS.
+
+en Program {} of {}
+fr Programme {} sur {}
+
+en Licence {} of {}
+fr Licence {} sur {}
+
+en Page {} of {}
+fr Page {} sur {}
+
 en this system names no cache folder
 fr ce système n'indique aucun dossier de cache
 

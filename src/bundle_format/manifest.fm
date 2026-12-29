@@ -1,0 +1,173 @@
+#module bundle_format
+
+#import "std:encoding/json"
+#import "std:strings"
+#import "std:text/utf8"
+
+// Where the manifest is in the zip.
+MANIFEST :: "atelier/bundle.json"
+
+// The schema of the manifest this atelier reads.
+SCHEMA :: 1
+
+// Atelier is not a carried program. Its slug is reserved by the installer.
+RESERVED_PROGRAM_SLUG :: "atelier"
+
+CATALOGUE_PLATFORM :: "darwin-arm64"
+CATALOGUE_RESOURCE :: "bundle-" + CATALOGUE_PLATFORM + ".zip"
+
+// Match the existing suite's overall size budget. Image reads use whole buffers in Trame.
+CATALOGUE_ZIP\ _LIMIT :: 1 << 30
+CATALOGUE_IMAGE_LIMIT :: 128 << 20
+// The current suite has nine programs.
+CATALOGUE_PROGRAM\     _LIMIT :: 16
+CATALOGUE_LICENCE_COUNT_LIMIT :: 16
+// Leave room for redistribution notices, including the current 513,588-byte notice.
+CATALOGUE_LICENCE_LIMIT :: 1 << 20
+// Bound the text of one program and the text retained in the whole snapshot independently.
+CATALOGUE_PROGRAM_LICENCE_LIMIT :: 2 << 20
+CATALOGUE_TOTAL_LICENCE\ _LIMIT :: 8 << 20
+// The row headings contain short display strings, even for an external development catalogue.
+CATALOGUE_LABEL_LIMIT :: 256
+
+// Account for uncompressed bytes before allocating a buffer for the licence.
+catalogue_reserve_licence :: proc(size: i64, program_remaining, catalogue_remaining: ^i64) -> bool {
+	if size <= 0 || size > CATALOGUE_LICENCE_LIMIT || size > program_remaining^ || size > catalogue_remaining^ {
+		return false
+	}
+	program_remaining^   -= size
+	catalogue_remaining^ -= size
+	return true
+}
+
+// What bundle.json says (src/md/README.md): the names are the JSON's.
+Bundle_Licence :: struct {
+	title: string,
+	file:  string,
+}
+
+Bundle_Program :: struct {
+	slug:       string,
+	name:       string,
+	tagline:    string,
+	version:    string,
+	repository: string,
+	site:       string,
+	file:       string,
+	size:       i64,
+	sha256:     string,
+	logo:       string,
+	licences:   []Bundle_Licence,
+	// what goes beside the program in its folder (Windows: the toolkit's trame_webp.dll, the console launcher <slug>.com):
+	// its install copies them with it, and the program loads them from there
+	beside: []Bundle_Beside,
+}
+
+// A file beside a program: its path in the zip, its size and SHA-256 (checked when it is taken out).
+Bundle_Beside :: struct {
+	file:   string,
+	size:   i64,
+	sha256: string,
+}
+
+Bundle_Manifest :: struct {
+	schema:   int,
+	platform: string,
+	made:     string,
+	programs: []Bundle_Program,
+}
+
+marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
+	// Match the indentation of the published Linux and Windows manifests.
+	MANIFEST_INDENT :: 2
+	b := strings.builder_make(0, allocator)
+	w := json.writer_make(&b, MANIFEST_INDENT)
+	_  = json.write_object_begin(&w)
+	_ = json.write_key(&w, "schema"); _ = json.write_int(&w, i64(m.schema))
+	_ = json.write_key(&w, "platform"); _ = json.write_string(&w, m.platform)
+	_ = json.write_key(&w, "made"); _ = json.write_string(&w, m.made)
+	_ = json.write_key(&w, "programs")
+	_ = json.write_array_begin(&w)
+
+	for p in m.programs {
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "slug"); _ = json.write_string(&w, p.slug)
+		_ = json.write_key(&w, "name"); _ = json.write_string(&w, p.name)
+		_ = json.write_key(&w, "tagline"); _ = json.write_string(&w, p.tagline)
+		_ = json.write_key(&w, "version"); _ = json.write_string(&w, p.version)
+		_ = json.write_key(&w, "repository"); _ = json.write_string(&w, p.repository)
+		_ = json.write_key(&w, "site"); _ = json.write_string(&w, p.site)
+		_ = json.write_key(&w, "file"); _ = json.write_string(&w, p.file)
+		_ = json.write_key(&w, "size"); _ = json.write_int(&w, p.size)
+		_ = json.write_key(&w, "sha256"); _ = json.write_string(&w, p.sha256)
+		_ = json.write_key(&w, "logo"); _ = json.write_string(&w, p.logo)
+		_ = json.write_key(&w, "licences")
+		_ = json.write_array_begin(&w)
+
+		for l in p.licences {
+			_ = json.write_object_begin(&w)
+			_ = json.write_key(&w, "title"); _ = json.write_string(&w, l.title)
+			_ = json.write_key(&w, "file"); _ = json.write_string(&w, l.file)
+			_ = json.write_object_end(&w)
+		}
+
+		_ = json.write_array_end(&w)
+		_ = json.write_key(&w, "beside")
+		_ = json.write_array_begin(&w)
+
+		for bes in p.beside {
+			_ = json.write_object_begin(&w)
+			_ = json.write_key(&w, "file"); _ = json.write_string(&w, bes.file)
+			_ = json.write_key(&w, "size"); _ = json.write_int(&w, bes.size)
+			_ = json.write_key(&w, "sha256"); _ = json.write_string(&w, bes.sha256)
+			_ = json.write_object_end(&w)
+		}
+
+		_ = json.write_array_end(&w)
+		_ = json.write_object_end(&w)
+	}
+
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
+	return strings.to_string(&b)
+}
+
+// A slug names a folder of the scratch space: letters, digits, '-' and '_' only.
+slug_ok :: proc(s: string) -> bool {
+	for c in transmute([]u8) s {
+		switch c {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_':
+		case: return false
+		}
+	}
+
+	return true
+}
+
+// 64 lower-case hexadecimal digits, as update.sha256_hex writes them.
+sha256_ok :: proc(s: string) -> bool {
+	// Each byte of a SHA-256 digest uses two hexadecimal digits.
+	SHA256_HEX_DIGITS :: 64
+	return lower_hex_ok(s, SHA256_HEX_DIGITS)
+}
+
+lower_hex_ok :: proc(s: string, digits: int) -> bool {
+	if len(s) != digits do return false
+
+	for c in transmute([]u8) s {
+		switch c {
+		case '0'..='9', 'a'..='f':
+		case: return false
+		}
+	}
+
+	return true
+}
+
+catalogue_label_ok :: proc(text: string) -> bool {
+	return text != "" && len(text) <= CATALOGUE_LABEL_LIMIT && utf8.is_valid_string(text, reject_controls = true)
+}
+
+catalogue_licence_ok :: proc(text: string) -> bool {
+	return strings.trim_space(text) != "" && utf8.is_valid_string(text) && strings.index_byte(text, 0) < 0
+}

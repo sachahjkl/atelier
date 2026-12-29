@@ -1,0 +1,202 @@
+#module atelier
+
+zip :: #import "std:archive/zip"
+bundle_format :: #import "bundle_format"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "std:testing"
+#import "std:text/utf8"
+archive :: #import "trame:archive"
+testkit :: #import "trame:testkit"
+update :: #import "trame:update"
+
+CATALOGUE_FIXTURE_IMAGE :: "opaque disk image bytes for the catalogue reader test"
+
+Catalogue_Budget_Case :: struct {
+	name:     string,
+	programs: [][]int,
+	accepted: bool,
+}
+
+// Two full licences reach the program limit. Four such programs reach the catalogue limit.
+CATALOGUE_FULL_PROGRAM := []int {CATALOGUE_LICENCE_LIMIT, CATALOGUE_LICENCE_LIMIT}
+CATALOGUE_BUDGET_CASES := []Catalogue_Budget_Case {
+	{"at all limits", {CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM}, true},
+	{"one byte over the file limit", {{CATALOGUE_LICENCE_LIMIT + 1}}, false},
+	{"one byte over the program limit", {{CATALOGUE_LICENCE_LIMIT, CATALOGUE_LICENCE_LIMIT, 1}}, false},
+	{"one byte over the catalogue limit", {CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM, CATALOGUE_FULL_PROGRAM, {1}}, false},
+}
+
+// The fixture only exercises catalogue consistency. It cannot certify provenance or produce a release image.
+catalogue_fixture :: proc(t: ^testing.T, file, platform, second_slug, second_digest, licence: string, prefix: string = "") {
+	data         := transmute([]u8) CATALOGUE_FIXTURE_IMAGE
+	first_digest := update.sha256_hex(data, context.temp_allocator)
+	manifest := fmt.temp(`{{"schema": {}, "platform": "{}", "programs": [
+	  {{"slug": "one", "name": "First", "version": "1.0.0", "repository": "https://example.org/one",
+	    "file": "one/First.dmg", "size": {}, "sha256": "{}",
+	    "licences": [{{"title": "First licence", "file": "one/LICENSE"}}]}},
+	  {{"slug": "{}", "name": "Second", "version": "2.0.0", "repository": "https://example.org/two",
+	    "file": "{}/Second.dmg", "size": {}, "sha256": "{}",
+	    "licences": [{{"title": "Second licence", "file": "{}/NOTICE"}}]}}
+	]}}`, SCHEMA, platform, len(data), first_digest, second_slug, second_slug, len(data), second_digest, second_slug)
+
+	writer: archive.Zip_Writer
+	archive.zip_begin(&writer, file, after = prefix)
+	archive.zip_add(&writer, MANIFEST, transmute([]u8) manifest)
+	archive.zip_add(&writer, "one/First.dmg", data)
+	archive.zip_add(&writer, "one/LICENSE", transmute([]u8) string("First notice\n"))
+	archive.zip_add(&writer, fmt.temp("{}/Second.dmg", second_slug), data)
+	if licence != "" { archive.zip_add(&writer, fmt.temp("{}/NOTICE", second_slug), transmute([]u8) licence) }
+	testing.expect_value(t, archive.zip_end(&writer), archive.Error.None)
+}
+
+@(test)
+catalogue_loads_and_selects_verified_programs :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-catalogue")
+	file   := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	digest := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	// Split inside the multibyte character. All bytes must remain in the two displayed pages.
+	prefix := strings.repeat("a", CATALOGUE_PAGE_BYTES - 1, context.temp_allocator) or_else ""
+	notice := fmt.temp("{}é\nSecond notice\n", prefix)
+	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, notice)
+	catalogue, problem := catalogue_open(file)
+	defer catalogue_destroy(&catalogue)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, len(catalogue.programs), 2)
+	testing.expect(t, catalogue_select(&catalogue, -1) == nil)
+	testing.expect(t, catalogue_select(&catalogue, len(catalogue.programs)) == nil)
+	first  := catalogue_select(&catalogue, 0)
+	second := catalogue_select(&catalogue, 1)
+	if first == nil || second == nil do return
+	testing.expect_value(t, first.program.name, "First")
+	testing.expect_value(t, second.program.version, "2.0.0")
+	testing.expect_value(t, second.licences[0].title, "Second licence")
+	pages := second.licences[0].pages
+	testing.expect_value(t, len(pages), 2)
+	if len(pages) == 2 {
+		testing.expect_value(t, pages[0], prefix)
+		testing.expect_value(t, pages[1], "é\nSecond notice\n")
+	}
+}
+
+@(test)
+catalogue_rejects_mismatched_images_missing_licences_and_duplicate_programs :: proc(t: ^testing.T) {
+	folder       := testkit.temp_folder(t, "atelier-catalogue-errors")
+	data         := transmute([]u8) CATALOGUE_FIXTURE_IMAGE
+	digest       := update.sha256_hex(data, context.temp_allocator)
+	other_digest := update.sha256_hex(transmute([]u8) string("different bytes"), context.temp_allocator)
+	Cases :: struct { platform, slug, sha256, notice: string }
+	cases := []Cases {
+		{"linux-x64", "two", digest, "Second notice"},
+		{CATALOGUE_PLATFORM, "two", other_digest, "Second notice"},
+		{CATALOGUE_PLATFORM, "two", digest, ""},
+		{CATALOGUE_PLATFORM, "one", digest, "Second notice"},
+	}
+
+	for example, index in cases {
+		file := path.join(folder, fmt.temp("invalid-{}.zip", index), allocator = context.temp_allocator)
+		catalogue_fixture(t, file, example.platform, example.slug, example.sha256, example.notice)
+		catalogue, problem := catalogue_open(file)
+		testing.expect(t, problem != "" && len(catalogue.programs) == 0)
+		catalogue_destroy(&catalogue)
+	}
+}
+
+@(test)
+catalogue_rejects_an_archive_after_a_prefix :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-catalogue-prefix")
+	prefix := path.join(folder, "prefix-bytes", allocator = context.temp_allocator)
+	file   := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	testing.expect_value(t, os.write_entire_file(prefix, transmute([]u8) string("bytes before ZIP")), os.Error.None)
+	digest := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, "Second notice", prefix)
+	catalogue, problem := catalogue_open(file)
+	defer catalogue_destroy(&catalogue)
+	testing.expect(t, problem != "" && len(catalogue.programs) == 0)
+}
+
+@(test)
+catalogue_reader_preserves_large_utf8_notice :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-catalogue-pagination")
+	file   := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	digest := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	// Match the scale of the largest notice with synthetic text.
+	NOTICE_MIN_BYTES :: 513_588
+	LINE :: "A synthetic notice with é and 🐱.\n"
+	lines := strings.repeat(LINE, NOTICE_MIN_BYTES / len(LINE) + 1, context.temp_allocator) or_else ""
+	// Put CR at the end of a full page so a hard split would separate it from LF.
+	prefix := strings.repeat("a", CATALOGUE_PAGE_BYTES - 1, context.temp_allocator) or_else ""
+	notice := strings.concatenate({prefix, "\r\n", lines}, context.temp_allocator) or_else ""
+	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, notice)
+	catalogue, problem := catalogue_open(file)
+	defer catalogue_destroy(&catalogue)
+	if !testing.expect_value(t, problem, "") do return
+	pages := catalogue.programs[1].licences[0].pages
+	if !testing.expect(t, len(pages) > 1) do return
+	testing.expect_value(t, pages[0], prefix)
+	testing.expect(t, strings.has_prefix(pages[1], "\r\n"))
+	offset := 0
+
+	for page in pages {
+		if !testing.expect(t, len(page) > 0 && len(page) <= CATALOGUE_PAGE_BYTES && utf8.is_valid_string(page)) do return
+		if !testing.expect(t, len(page) <= len(notice) - offset) do return
+		testing.expect_value(t, page, notice[offset:offset + len(page)])
+		offset += len(page)
+	}
+
+	testing.expect_value(t, offset, len(notice))
+}
+
+@(private = "file")
+catalogue_budget_archive :: proc(t: ^testing.T, file: string, example: Catalogue_Budget_Case, text: string) -> bool {
+	writer := zip.zip_writer_init()
+	defer zip.zip_writer_destroy(&writer)
+	image    := transmute([]u8) CATALOGUE_FIXTURE_IMAGE
+	digest   := update.sha256_hex(image, context.temp_allocator)
+	programs := memory.make_slice(bundle_format.Bundle_Program, len(example.programs), context.temp_allocator) or_else nil
+
+	for sizes, program_index in example.programs {
+		slug       := fmt.temp("fixture-{}", program_index)
+		image_name := fmt.temp("{}/Fixture.dmg", slug)
+		if !testing.expect_value(t, zip.zip_write_entry(&writer, image_name, image, .Stored), zip.Zip_Error.None) do return false
+		licences := memory.make_slice(bundle_format.Bundle_Licence, len(sizes), context.temp_allocator) or_else nil
+
+		for size, index in sizes {
+			licence_name := fmt.temp("{}/notice-{}.txt", slug, index)
+			// Compression keeps packed sizes below the file limit, even for an oversized licence.
+			error := zip.zip_write_entry(&writer, licence_name, transmute([]u8) text[:size], .Deflated)
+			if !testing.expect_value(t, error, zip.Zip_Error.None) do return false
+			licences[index] = {title = "Synthetic notice", file = licence_name}
+		}
+
+		programs[program_index] = {
+			.slug, name = "Fixture", version = "1.0.0", repository = "https://example.org/fixture",
+			file = image_name, size = i64(len(image)), sha256 = digest, .licences,
+		}
+	}
+
+	manifest := bundle_format.marshal_manifest({schema = SCHEMA, platform = CATALOGUE_PLATFORM, .programs}, context.temp_allocator)
+	if !testing.expect_value(t, zip.zip_write_entry(&writer, MANIFEST, transmute([]u8) manifest, .Stored), zip.Zip_Error.None) do return false
+	output, error := zip.zip_writer_finish(&writer)
+	defer memory.free(output)
+	return testing.expect_value(t, error, zip.Zip_Error.None) && testing.expect_value(t, os.write_entire_file(file, output), os.Error.None)
+}
+
+@(test)
+catalogue_reader_enforces_licence_budgets :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-catalogue-budget")
+	text   := strings.repeat("a", CATALOGUE_LICENCE_LIMIT + 1, context.temp_allocator) or_else ""
+
+	for example, index in CATALOGUE_BUDGET_CASES {
+		file := path.join(folder, fmt.temp("fixture-{}.zip", index), allocator = context.temp_allocator)
+		if !catalogue_budget_archive(t, file, example, text) do return
+		catalogue, problem := catalogue_open(file)
+		defer catalogue_destroy(&catalogue)
+		testing.expectf(t, (problem == "") == example.accepted, "{}: {}", example.name, problem)
+		expected_programs := example.accepted ?len(example.programs): 0
+		testing.expect_value(t, len(catalogue.programs), expected_programs)
+	}
+}

@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The window and its loop. The loop sleeps in the toolkit's wait until input, a worker's answer (ui.task posts it) or

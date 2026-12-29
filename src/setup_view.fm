@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // atelier installs itself, as every program of the suite (Trame's setup, through prefs_page.Install): the program in

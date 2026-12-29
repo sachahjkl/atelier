@@ -1,0 +1,115 @@
+#module atelier
+
+fmt :: #import "std:format"
+#import "std:os"
+filepath :: #import "std:path"
+#import "trame:i18n"
+#import "trame:platform"
+process :: #import "trame:process"
+
+@(private = "file")
+DARWIN_CATALOGUES := [1]i18n.Catalog {{"fr", #load("../i18n/fr.txt", string)}}
+
+DARWIN_USAGE :: `Atelier on macOS is a read-only catalogue.
+
+  atelier [--bundle <zip>]             browse and select programs in a window
+  atelier [--bundle <zip>] list        list the programs and their versions
+  atelier [--bundle <zip>] show <slug> show the program's version, source and licences
+  atelier --version
+  atelier --help
+
+Installation, removal and updates are unavailable.
+`
+
+main :: proc() { os.exit(run_darwin(process.command_line_args())) }
+
+run_darwin :: proc(arguments: []string) -> int {
+	args := arguments
+	if len(args) == 1 {
+		switch args[0] {
+		case "version", "--version":
+			process.console_write(fmt.temp("{} {}\n", APP_NAME, APP_VERSION))
+			return 0
+		case "help", "--help", "-h":
+			process.console_write(DARWIN_USAGE)
+			return 0
+		case:
+		}
+	}
+	path := ""
+	if len(args) >= 2 && args[0] == "--bundle" && args[1] != "" {
+		path = args[1]
+		args = args[2:]
+	}
+	switch {
+	case len(args) == 0:
+		language := platform.system_language(context.temp_allocator)
+
+		// Trame's Darwin backend does not report a system language yet.
+		for variable in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+			if language != "" do break
+			language = os.get_env(variable, context.temp_allocator)
+		}
+
+		translation, _ := i18n.load(language, DARWIN_CATALOGUES, allocator = os.heap_allocator())
+		// Workers can still hold translated text when the window closes.
+		i18n.use(translation)
+		return catalogue_window(path)
+	case len(args) == 1 && args[0] == "list":
+		return catalogue_command(path)
+	case len(args) == 2 && args[0] == "show" && args[1] != "":
+		return catalogue_command(path, args[1])
+	case:
+		process.console_error(DARWIN_USAGE)
+		return 2
+	}
+}
+
+// A standalone development executable has no implicit catalogue. An application bundle
+// finds the catalogue beside its code directory, even when Finder sets another working directory.
+darwin_catalogue_path :: proc(executable: string) -> string {
+	executables := filepath.parent(executable)
+	contents    := filepath.parent(executables)
+	if filepath.base_name(executables) != "MacOS" || filepath.base_name(contents) != "Contents" ||
+	filepath.extension(filepath.parent(contents)) != ".app" {
+		return ""
+	}
+	return filepath.join(contents, "Resources", CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+}
+
+darwin_catalogue_open :: proc(path: string) -> (Catalogue, string) {
+	source := path
+	if source == "" { source = darwin_catalogue_path(process.executable_path()) }
+	return catalogue_open(source)
+}
+
+@(private = "file")
+catalogue_command :: proc(path: string, slug: string = "") -> int {
+	catalogue, problem := darwin_catalogue_open(path)
+	if problem != "" { process.console_error(fmt.temp("{}\n", problem)); return 1 }
+	defer catalogue_destroy(&catalogue)
+
+	for index in 0..<len(catalogue.programs) {
+		entry   := catalogue_select(&catalogue, index)
+		program := entry.program
+		if slug == "" {
+			process.console_write(fmt.temp("{}\t{}\t{}\n", program.slug, program.version, program.name))
+		} else if program.slug == slug {
+			process.console_write(fmt.temp("{} {}\n{}\n", program.name, program.version, program.repository))
+
+			for licence in entry.licences {
+				process.console_write(fmt.temp("\n{}\n", licence.title))
+
+				for page in licence.pages { process.console_write(page) }
+
+				process.console_write("\n")
+			}
+
+			return 0
+		}
+	}
+
+	if slug == "" do return 0
+	process.console_error("No program with that slug is in the macOS catalogue.\n")
+	return 1
+}

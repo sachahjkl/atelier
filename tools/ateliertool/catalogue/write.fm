@@ -1,0 +1,209 @@
+#module catalogue
+
+zip :: #import "std:archive/zip"
+project :: #import "std:devenv/project"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:strings"
+#import "std:text/ascii"
+bundle_format :: #import "../../../src/bundle_format"
+fsx :: #import "trame:fsx"
+update :: #import "trame:update"
+
+Program_Pin :: struct {
+	slug, name, version, repository, commit: string,
+	file, sha256: string,
+	licences:     []Licence_Pin,
+}
+
+Licence_Pin :: struct {
+	title, file, sha256: string,
+}
+
+// Every current release repository uses a full Git SHA-1 object ID.
+GIT_COMMIT_HEX_DIGITS :: 40
+// Keep each local filename within the common Linux and macOS component limit.
+FILENAME_BYTE_LIMIT :: 255
+// This is the repository form used by the suite's release metadata.
+REPOSITORY_PREFIX :: "https://github.com/"
+
+@(private = "file")
+Program_Sizes :: struct {
+	image:    i64,
+	licences: [bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT]i64,
+}
+
+write :: proc(inputs, resources: string, pins: []Program_Pin) -> (problem: string) {
+	if len(pins) == 0 do return "No Darwin releases are pinned in tools/ateliertool/catalogue/pins.fm."
+	if len(pins) > bundle_format.CATALOGUE_PROGRAM_LIMIT do return "Too many programs in the Darwin catalogue."
+
+	for pin, index in pins {
+		if reason := check_pin(pin); reason != "" do return reason
+
+		for previous in pins[:index] {
+			if ascii.equal_fold(previous.slug, pin.slug) do return fmt.temp("{}: duplicate program slug.", pin.slug)
+		}
+	}
+
+	sizes: [bundle_format.CATALOGUE_PROGRAM_LIMIT]Program_Sizes
+	licence_remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+
+	for pin, index in pins {
+		program_sizes, reason := check_sizes(inputs, pin, &licence_remaining)
+		if reason != "" do return reason
+		sizes[index] = program_sizes
+	}
+
+	writer := zip.zip_writer_init()
+	defer zip.zip_writer_destroy(&writer)
+	programs := memory.make_slice(bundle_format.Bundle_Program, len(pins), context.temp_allocator) or {
+		return "Cannot allocate the Darwin catalogue manifest."
+	}
+
+	for pin, index in pins {
+		program, reason := add_program(&writer, inputs, pin, &sizes[index])
+		if reason != "" do return reason
+		programs[index] = program
+	}
+
+	manifest := bundle_format.marshal_manifest({
+			schema = bundle_format.SCHEMA, platform = bundle_format.CATALOGUE_PLATFORM, .programs,
+		}, context.temp_allocator)
+	if error := zip.zip_write_entry(&writer, bundle_format.MANIFEST, transmute([]u8) manifest, .Stored); error != .None {
+		return fmt.temp("Cannot add the Darwin catalogue manifest: {}.", error)
+	}
+	output, error := zip.zip_writer_finish(&writer)
+	defer memory.free(output)
+	if error != .None do return fmt.temp("Cannot finish the Darwin catalogue ZIP: {}.", error)
+	if len(output) > bundle_format.CATALOGUE_ZIP_LIMIT do return "The Darwin catalogue exceeds the ZIP size limit."
+
+	path := fsx.path_join(resources, bundle_format.CATALOGUE_RESOURCE)
+	if !fsx.write_atomic(path, output) do return fmt.temp("Cannot write {}.", path)
+	return ""
+}
+
+@(private = "file")
+check_pin :: proc(pin: Program_Pin) -> string {
+	if !bundle_format.slug_ok(pin.slug) || !bundle_format.catalogue_label_ok(pin.slug) ||
+	ascii.equal_fold(pin.slug, bundle_format.RESERVED_PROGRAM_SLUG) {
+		return fmt.temp("Invalid Darwin program slug: {}.", pin.slug)
+	}
+	_, version_ok := project.version_parse(pin.version)
+	repository    := strings.trim_prefix(pin.repository, REPOSITORY_PREFIX)
+	separator     := strings.index_byte(repository, '/')
+	if !bundle_format.catalogue_label_ok(pin.name) || strings.trim_space(pin.name) == "" ||
+	!bundle_format.catalogue_label_ok(pin.version) || !version_ok ||
+	!bundle_format.catalogue_label_ok(pin.repository) || repository == pin.repository ||
+	separator <= 0 || !bundle_format.slug_ok(repository[:separator]) ||
+	!component_ok(repository[separator + 1:]) || strings.index_byte(repository, ' ') >= 0 {
+		return fmt.temp("{}: invalid name, version or repository.", pin.slug)
+	}
+	if !bundle_format.lower_hex_ok(pin.commit, GIT_COMMIT_HEX_DIGITS) {
+		return fmt.temp("{}: expected a full Git commit ID.", pin.slug)
+	}
+	if !component_ok(pin.file) || !strings.has_suffix(pin.file, ".dmg") || !bundle_format.sha256_ok(pin.sha256) {
+		return fmt.temp("{}: invalid disk image filename or SHA-256 pin.", pin.slug)
+	}
+	if len(pin.licences) == 0 || len(pin.licences) > bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT {
+		return fmt.temp("{}: expected at least one licence and at most {}.", pin.slug, bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT)
+	}
+
+	for licence, index in pin.licences {
+		if !component_ok(licence.file) || !bundle_format.catalogue_label_ok(licence.title) ||
+		strings.trim_space(licence.title) == "" || !bundle_format.sha256_ok(licence.sha256) {
+			return fmt.temp("{}: invalid licence filename, title or SHA-256 pin.", pin.slug)
+		}
+		if ascii.equal_fold(pin.file, licence.file) do return fmt.temp("{}/{}: filename is also the disk image.", pin.slug, licence.file)
+
+		for previous in pin.licences[:index] {
+			if ascii.equal_fold(previous.file, licence.file) do return fmt.temp("{}/{}: duplicate licence filename.", pin.slug, licence.file)
+		}
+	}
+
+	return ""
+}
+
+// A pin names a file directly under its slug, using the same spelling on both hosts.
+@(private = "file")
+component_ok :: proc(text: string) -> bool {
+	if text == "" || len(text) > FILENAME_BYTE_LIMIT || strings.has_suffix(text, ".") ||
+	text != strings.trim_space(text) {
+		return false
+	}
+
+	for byte in transmute([]u8) text {
+		switch byte {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_', '.', ' ':
+		case: return false
+		}
+	}
+
+	return true
+}
+
+@(private = "file")
+check_sizes :: proc(inputs: string, pin: Program_Pin, catalogue_remaining: ^i64) -> (sizes: Program_Sizes, problem: string) {
+	folder     := fsx.path_join(inputs, pin.slug)
+	image_path := fsx.path_join(folder, pin.file)
+	image_size, _, image_regular := fsx.stat(image_path)
+	if !image_regular do return {}, fmt.temp("{}: expected a local regular file.", image_path)
+	if image_size <= 0 || image_size > bundle_format.CATALOGUE_IMAGE_LIMIT {
+		return {}, fmt.temp("{}: cannot read a nonempty file within the size limit.", image_path)
+	}
+	sizes.image = image_size
+
+	program_remaining := i64(bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT)
+
+	for licence, index in pin.licences {
+		path := fsx.path_join(folder, licence.file)
+		size, _, regular := fsx.stat(path)
+		if !regular do return {}, fmt.temp("{}: expected a local regular file.", path)
+		if !bundle_format.catalogue_reserve_licence(size, &program_remaining, catalogue_remaining) {
+			return {}, fmt.temp("{}: expected a nonempty licence within the file, program and catalogue size limits.", path)
+		}
+		sizes.licences[index] = size
+	}
+
+	return sizes, ""
+}
+
+@(private = "file")
+add_program :: proc(writer: ^zip.Zip_Writer, inputs: string, pin: Program_Pin, sizes: ^Program_Sizes) -> (bundle_format.Bundle_Program, string) {
+	folder     := fsx.path_join(inputs, pin.slug)
+	image_name := fmt.temp("{}/{}", pin.slug, pin.file)
+	if reason := add_file(writer, folder, pin.file, image_name, pin.sha256, sizes.image, licence = false); reason != "" {
+		return {}, reason
+	}
+
+	licences := memory.make_slice(bundle_format.Bundle_Licence, len(pin.licences), context.temp_allocator) or {
+		return {}, "Cannot allocate the Darwin catalogue licence entries."
+	}
+
+	for pin_licence, index in pin.licences {
+		name := fmt.temp("{}/{}", pin.slug, pin_licence.file)
+		if reason := add_file(writer, folder, pin_licence.file, name, pin_licence.sha256, sizes.licences[index], licence = true); reason != "" {
+			return {}, reason
+		}
+		licences[index] = {title = pin_licence.title, file = name}
+	}
+
+	return {
+		slug = pin.slug, name = pin.name, version = pin.version, repository = pin.repository,
+		file = image_name, size = sizes.image, sha256 = pin.sha256, .licences,
+	}, ""
+}
+
+@(private = "file")
+add_file :: proc(writer: ^zip.Zip_Writer, folder, file, entry, digest: string, size: i64, licence: bool) -> string {
+	path := fsx.path_join(folder, file)
+	if i64(writer.length) + size > bundle_format.CATALOGUE_ZIP_LIMIT do return "The Darwin catalogue exceeds the ZIP size limit."
+	data, ok := fsx.read_all(path, max_size = size)
+	defer memory.free(data)
+	if !ok || i64(len(data)) != size do return fmt.temp("{}: cannot read a file of the checked size.", path)
+	if update.sha256_hex(data, context.temp_allocator) != digest do return fmt.temp("{}: SHA-256 mismatch.", path)
+	if licence && !bundle_format.catalogue_licence_ok(transmute(string) data) do return fmt.temp("{}: invalid UTF-8 licence text.", path)
+	if error := zip.zip_write_entry(writer, entry, data, .Stored); error != .None {
+		return fmt.temp("{}: cannot add ZIP entry: {}.", entry, error)
+	}
+	return ""
+}

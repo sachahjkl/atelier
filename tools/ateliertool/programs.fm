@@ -1,3 +1,4 @@
+#+build !darwin
 #module ateliertool
 
 // The programs of the suite: what atelier carries. A program is here when its release has the single file that its
@@ -29,10 +30,11 @@ PROGRAMS := [9]Suite_Program {
 }
 
 // The platforms a bundle is made for, as the releases name them.
-PLATFORMS :: ["linux-x64", "windows-x64"]
+LINUX\ _PLATFORM :: "linux-x64"
+WINDOWS_PLATFORM :: "windows-x64"
 
 #if target.OS == .Windows {
-	THIS_PLATFORM :: "windows-x64"
+	THIS_PLATFORM :: WINDOWS_PLATFORM
 } else {
-	THIS_PLATFORM :: "linux-x64"
+	THIS_PLATFORM :: LINUX_PLATFORM
 }

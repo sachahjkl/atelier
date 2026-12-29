@@ -1,0 +1,162 @@
+#module atelier
+
+bundle_format :: #import "bundle_format"
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:text/utf8"
+archive :: #import "trame:archive"
+update :: #import "trame:update"
+
+CATALOGUE_PLATFORM :: bundle_format.CATALOGUE_PLATFORM
+CATALOGUE_RESOURCE :: bundle_format.CATALOGUE_RESOURCE
+CATALOGUE_ZIP\   _LIMIT :: bundle_format.CATALOGUE_ZIP_LIMIT
+CATALOGUE_IMAGE\ _LIMIT :: bundle_format.CATALOGUE_IMAGE_LIMIT
+CATALOGUE_PROGRAM_LIMIT :: bundle_format.CATALOGUE_PROGRAM_LIMIT
+CATALOGUE_LICENCE_COUNT_LIMIT :: bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT
+CATALOGUE_LICENCE\     _LIMIT :: bundle_format.CATALOGUE_LICENCE_LIMIT
+
+// A catalogue page sets a fixed upper bound on the amount of text built in a frame.
+CATALOGUE_PAGE_BYTES :: 2048
+
+Catalogue_Licence :: struct {
+	title: string,
+	pages: []string,
+}
+
+Catalogue_Program :: struct {
+	program:  Program,
+	licences: []Catalogue_Licence,
+}
+
+Catalogue :: struct {
+	backing:  ^Bundle,
+	programs: []Catalogue_Program,
+}
+
+// The archive is local and stays unchanged for the duration of this read. No archive handle
+// or payload is needed after the snapshot is made. A digest here checks the manifest, not the publisher.
+catalogue_open :: proc(path: string) -> (catalogue: Catalogue, problem: string) {
+	if path == "" do return {}, "No macOS catalogue is available."
+	info, stat_error := os.stat(path, context.temp_allocator)
+	if stat_error == .Not_Found do return {}, "No macOS catalogue is available."
+	if stat_error != .None || info.type != .Regular || info.size > CATALOGUE_ZIP_LIMIT {
+		return {}, "Cannot read the macOS catalogue file."
+	}
+
+	bundle, bundle_error := bundle_open(path, strict = true)
+	if bundle_error != .None do return {}, "Invalid macOS catalogue ZIP or manifest."
+	accepted := false
+	defer if !accepted { bundle_destroy(bundle) }
+	// The writer for this format produces standalone ZIP32 archives, without executable prefixes.
+	if archive.zip_check_rewrite(&bundle.index) != .None || bundle.platform != CATALOGUE_PLATFORM ||
+	len(bundle.programs) == 0 || len(bundle.programs) > CATALOGUE_PROGRAM_LIMIT {
+		return {}, "Invalid macOS catalogue ZIP or platform."
+	}
+
+	seen := collections.map_make(string, bool, len(bundle.programs), context.temp_allocator)
+	defer collections.destroy(&seen)
+
+	licence_remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+
+	for program in bundle.programs {
+		if collections.get(&seen, program.slug) or_else false do return {}, "Duplicate program in the macOS catalogue."
+		if collections.set(&seen, program.slug, true) != .None do return {}, "Cannot store the macOS catalogue."
+		if !catalogue_program_check(bundle, program, &licence_remaining) {
+			return {}, "Invalid program or licence in the macOS catalogue."
+		}
+	}
+
+	allocator := memory.allocator(&bundle.arena)
+	programs := memory.make_slice(Catalogue_Program, len(bundle.programs), allocator) or {
+		return {}, "Cannot store the macOS catalogue."
+	}
+
+	for program, index in bundle.programs {
+		entry, valid := catalogue_program_read(bundle, program, allocator)
+		if !valid do return {}, "Invalid program or licence in the macOS catalogue."
+		programs[index] = entry
+	}
+
+	archive.index_destroy(&bundle.index)
+	accepted = true
+	return {backing = bundle, .programs}, ""
+}
+
+@(private = "file")
+catalogue_program_check :: proc(bundle: ^Bundle, program: Program, catalogue_remaining: ^i64) -> bool {
+	prefix := (strings.concatenate({program.slug, "/"}, context.temp_allocator) or_else "")
+	if !bundle_format.catalogue_label_ok(program.slug) || !bundle_format.catalogue_label_ok(program.name) || !bundle_format.catalogue_label_ok(program.version) ||
+	!bundle_format.catalogue_label_ok(program.repository) ||
+	!strings.has_prefix(program.file, prefix) || !strings.has_suffix(program.file, ".dmg") ||
+	len(program.beside) != 0 || len(program.licences) == 0 || len(program.licences) > CATALOGUE_LICENCE_COUNT_LIMIT {
+		return false
+	}
+
+	image := archive.find(&bundle.index, program.file)
+	if image == nil || image.dir || image.size != program.size || image.size > CATALOGUE_IMAGE_LIMIT ||
+	image.packed > CATALOGUE_IMAGE_LIMIT {
+		return false
+	}
+
+	program_remaining := i64(bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT)
+
+	for licence in program.licences {
+		source := archive.find(&bundle.index, licence.file)
+		if !bundle_format.catalogue_label_ok(licence.title) || licence.file == program.file ||
+		!strings.has_prefix(licence.file, prefix) || source == nil || source.dir ||
+		source.packed > CATALOGUE_LICENCE_LIMIT ||
+		!bundle_format.catalogue_reserve_licence(source.size, &program_remaining, catalogue_remaining) {
+			return false
+		}
+	}
+
+	return true
+}
+
+@(private = "file")
+catalogue_program_read :: proc(bundle: ^Bundle, program: Program, allocator: Allocator) -> (Catalogue_Program, bool) {
+	{
+		bytes, err := archive.read(&bundle.index, program.file, CATALOGUE_IMAGE_LIMIT)
+		defer memory.free(bytes)
+		if err != .None || update.sha256_hex(bytes, context.temp_allocator) != program.sha256 do return {}, false
+	}
+
+	licences := memory.make_slice(Catalogue_Licence, len(program.licences), allocator) or { return {}, false }
+
+	for licence, index in program.licences {
+		bytes, err := archive.read(&bundle.index, licence.file, CATALOGUE_LICENCE_LIMIT, allocator)
+		text       := transmute(string) bytes
+		if err != .None || !bundle_format.catalogue_licence_ok(text) do return {}, false
+		pages := collections.array_make(string, 0, allocator)
+
+		for len(text) > CATALOGUE_PAGE_BYTES {
+			part := text[:CATALOGUE_PAGE_BYTES]
+			end  := strings.last_index_byte(part, '\n') + 1
+			if end == 0 {
+				end = utf8.validate_prefix(part)
+				// Keep CRLF together when the byte limit falls between its two bytes.
+				if end == len(part) && part[end - 1] == '\r' && text[end] == '\n' { end -= 1 }
+			}
+			if collections.append(&pages, text[:end]) != .None do return {}, false
+			text = text[end:]
+		}
+
+		if collections.append(&pages, text) != .None do return {}, false
+		licences[index] = {title = licence.title, pages = collections.to_slice(&pages)}
+	}
+
+	return {.program, .licences}, true
+}
+
+catalogue_destroy :: proc(catalogue: ^Catalogue) {
+	bundle_destroy(catalogue.backing)
+	catalogue^ = {}
+}
+
+// The view selects by index. The headless command selects by slug against the same snapshot.
+catalogue_select :: proc(catalogue: ^Catalogue, index: int) -> ^Catalogue_Program {
+	if index < 0 || index >= len(catalogue.programs) do return nil
+	return &catalogue.programs[index]
+}

@@ -1,3 +1,4 @@
+#+build !darwin
 #module ateliertool
 
 // bundle: the zip of the suite's programs for a platform (src/md/README.md, "The bundle"). For each program of
@@ -8,6 +9,7 @@
 #import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
+bundle_format :: #import "../../src/bundle_format"
 #import "std:memory"
 #import "std:os"
 filepath :: #import "std:path"
@@ -21,42 +23,10 @@ toolbox :: #import "trame:toolbox"
 
 DOWNLOADS :: "build/downloads"
 
-// What bundle.json says (src/md/README.md): the names are the JSON's.
-Bundle_Licence :: struct {
-	title: string,
-	file:  string,
-}
-
-Bundle_Program :: struct {
-	slug:       string,
-	name:       string,
-	tagline:    string,
-	version:    string,
-	repository: string,
-	site:       string,
-	file:       string,
-	size:       i64,
-	sha256:     string,
-	logo:       string,
-	licences:   []Bundle_Licence,
-	// what goes beside the program in its folder (Windows: the toolkit's trame_webp.dll, the console launcher <slug>.com):
-	// its install copies them with it, and the program loads them from there
-	beside: []Bundle_Beside,
-}
-
-// A file beside a program: its path in the zip, its size and SHA-256 (checked when it is taken out).
-Bundle_Beside :: struct {
-	file:   string,
-	size:   i64,
-	sha256: string,
-}
-
-Bundle_Manifest :: struct {
-	schema:   int,
-	platform: string,
-	made:     string,
-	programs: []Bundle_Program,
-}
+Bundle_Licence :: bundle_format.Bundle_Licence
+Bundle_Program :: bundle_format.Bundle_Program
+Bundle_Beside :: bundle_format.Bundle_Beside
+Bundle_Manifest :: bundle_format.Bundle_Manifest
 
 // A file the bundle will hold: its name in the zip and where it is on the disk.
 @(private = "file")
@@ -90,6 +60,10 @@ run_bundle :: proc(args: []string) -> cli.Exit {
 	}
 
 	if out == "" { out = fmt.temp("build/bundle-{}.zip", platform) }
+	if platform != LINUX_PLATFORM && platform != WINDOWS_PLATFORM {
+		fmt.eprintln("bundle: {} is unavailable; choose linux-x64 or windows-x64", platform)
+		return .Usage
+	}
 	return toolbox.ended(make_bundle(platform, out, ""))
 }
 
@@ -116,15 +90,15 @@ make_bundle :: proc(platform, out, host: string) -> bool {
 	y, mo, d := time.date(now)
 	h, mi, s := time.clock(now)
 	made     := fmt.temp("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, int(mo), d, h, mi, s)
-	manifest := Bundle_Manifest {schema = 1, .platform, .made, programs = collections.to_slice(&programs)}
-	text     := marshal_manifest(manifest, context.temp_allocator)
+	manifest := Bundle_Manifest {schema = bundle_format.SCHEMA, .platform, .made, programs = collections.to_slice(&programs)}
+	text     := bundle_format.marshal_manifest(manifest, context.temp_allocator)
 
 	w: archive.Zip_Writer
 	if err := archive.zip_begin(&w, out, after = host); err != .None {
 		fmt.eprintln("bundle: {}: {}", out, int(err))
 		return false
 	}
-	archive.zip_add(&w, "atelier/bundle.json", transmute([]u8) text)
+	archive.zip_add(&w, bundle_format.MANIFEST, transmute([]u8) text)
 
 	for f in collections.to_slice(&files) {
 		data, rok := fsx.read_all(f.path, context.allocator, max_size = 1 << 30)
@@ -143,60 +117,6 @@ make_bundle :: proc(platform, out, host: string) -> bool {
 	}
 	fmt.println("bundle: {}, {} programs", out, programs.count)
 	return true
-}
-
-@(private = "file")
-marshal_manifest :: proc(m: Bundle_Manifest, allocator: Allocator) -> string {
-	b := strings.builder_make(0, allocator)
-	w := json.writer_make(&b, 2)
-	_  = json.write_object_begin(&w)
-	_ = json.write_key(&w, "schema"); _ = json.write_int(&w, i64(m.schema))
-	_ = json.write_key(&w, "platform"); _ = json.write_string(&w, m.platform)
-	_ = json.write_key(&w, "made"); _ = json.write_string(&w, m.made)
-	_ = json.write_key(&w, "programs")
-	_ = json.write_array_begin(&w)
-
-	for p in m.programs {
-		_ = json.write_object_begin(&w)
-		_ = json.write_key(&w, "slug"); _ = json.write_string(&w, p.slug)
-		_ = json.write_key(&w, "name"); _ = json.write_string(&w, p.name)
-		_ = json.write_key(&w, "tagline"); _ = json.write_string(&w, p.tagline)
-		_ = json.write_key(&w, "version"); _ = json.write_string(&w, p.version)
-		_ = json.write_key(&w, "repository"); _ = json.write_string(&w, p.repository)
-		_ = json.write_key(&w, "site"); _ = json.write_string(&w, p.site)
-		_ = json.write_key(&w, "file"); _ = json.write_string(&w, p.file)
-		_ = json.write_key(&w, "size"); _ = json.write_int(&w, p.size)
-		_ = json.write_key(&w, "sha256"); _ = json.write_string(&w, p.sha256)
-		_ = json.write_key(&w, "logo"); _ = json.write_string(&w, p.logo)
-		_ = json.write_key(&w, "licences")
-		_ = json.write_array_begin(&w)
-
-		for l in p.licences {
-			_ = json.write_object_begin(&w)
-			_ = json.write_key(&w, "title"); _ = json.write_string(&w, l.title)
-			_ = json.write_key(&w, "file"); _ = json.write_string(&w, l.file)
-			_ = json.write_object_end(&w)
-		}
-
-		_ = json.write_array_end(&w)
-		_ = json.write_key(&w, "beside")
-		_ = json.write_array_begin(&w)
-
-		for bes in p.beside {
-			_ = json.write_object_begin(&w)
-			_ = json.write_key(&w, "file"); _ = json.write_string(&w, bes.file)
-			_ = json.write_key(&w, "size"); _ = json.write_int(&w, bes.size)
-			_ = json.write_key(&w, "sha256"); _ = json.write_string(&w, bes.sha256)
-			_ = json.write_object_end(&w)
-		}
-
-		_ = json.write_array_end(&w)
-		_ = json.write_object_end(&w)
-	}
-
-	_ = json.write_array_end(&w)
-	_ = json.write_object_end(&w)
-	return strings.to_string(&b)
 }
 
 // Parses a Bundle_Manifest JSON document (for `behind`).

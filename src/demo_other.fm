@@ -1,4 +1,4 @@
-#+build !windows
+#+build linux
 #module atelier
 
 fmt :: #import "std:format"

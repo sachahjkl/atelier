@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The suite's updates (src/md/README.md, "The suite's updates, from atelier"): what a newer atelier carries that this

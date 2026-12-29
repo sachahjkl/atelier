@@ -1,8 +1,9 @@
 #module atelier
 
-// The bundle: a zip written after atelier's own bytes (src/md/README.md, "The bundle"). Its manifest, atelier/bundle.json,
-// names each program, its file, its logo and its licences; the files stay in the zip until a worker takes one out.
+// The bundle manifest names each program, its file, its logo and its licences. Linux and Windows can append the ZIP
+// to Atelier's executable. The macOS catalogue uses a standalone ZIP in the application bundle's resources.
 
+bundle_format :: #import "bundle_format"
 #import "std:collections"
 #import "std:encoding/json"
 #import "std:memory"
@@ -10,14 +11,12 @@
 #import "std:strings"
 time :: #import "std:temporal"
 archive :: #import "trame:archive"
+fsx :: #import "trame:fsx"
 i18n :: #import "trame:i18n"
 update :: #import "trame:update"
 
-// Where the manifest is in the zip.
-MANIFEST :: "atelier/bundle.json"
-
-// The schema of the manifest this atelier reads.
-SCHEMA :: 1
+MANIFEST :: bundle_format.MANIFEST
+SCHEMA :: bundle_format.SCHEMA
 
 // The most bytes of a manifest, a logo or a licence: none is near it, and a damaged zip cannot make atelier read
 // gigabytes into memory.
@@ -72,13 +71,12 @@ Bundle_Error :: enum u8 {
 	Bad_Manifest, // a manifest this atelier cannot read
 }
 
-// Opens the bundle at `path` (atelier's own executable, or --bundle's file): its index and its manifest. Reads a few
-// kilobytes at the end of the file, then the manifest.
-bundle_open :: proc(path: string) -> (b: ^Bundle, err: Bundle_Error) {
+// Opens the ZIP at path and reads its manifest. The macOS reader requests strict ZIP checks before it uses the entries.
+bundle_open :: proc(path: string, strict: bool = false) -> (b: ^Bundle, err: Bundle_Error) {
 	b, _    = memory.new(Bundle)
 	b.arena = memory.growing_arena_make(context.allocator)
 	ierr: archive.Error
-	b.index, ierr = archive.open_as(path, .Zip)
+	b.index, ierr = archive.open_as(path, .Zip, strict = strict)
 	if ierr != .None {
 		memory.free(b)
 		return nil, .No_Bundle
@@ -139,7 +137,7 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 				sha256 = json.text(x, "sha256"),
 			}
 			name := item.file[strings.last_index_byte(item.file, '/') + 1:]
-			if item.size < 0 || !sha256_ok(item.sha256) || !slug_ok(strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(name, ".dll"), ".com"), ".exe")) { return false }
+			if item.size < 0 || !bundle_format.sha256_ok(item.sha256) || !bundle_format.slug_ok(strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(name, ".dll"), ".com"), ".exe")) { return false }
 			_ = collections.append(&bes, item)
 		}
 
@@ -160,7 +158,7 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 		}
 		// (a file without its size and SHA-256 cannot be checked once taken out: such a manifest is refused whole. The
 		// slug atelier is atelier's own row, on the command line too)
-		if p.slug == "" || p.name == "" || p.version == "" || p.file == "" || p.size <= 0 || !slug_ok(p.slug) || !sha256_ok(p.sha256) || p.slug == APP_NAME { return false }
+		if p.slug == "" || p.name == "" || p.version == "" || p.file == "" || p.size <= 0 || !bundle_format.slug_ok(p.slug) || !bundle_format.sha256_ok(p.sha256) || p.slug == bundle_format.RESERVED_PROGRAM_SLUG { return false }
 		_ = collections.append(&progs, p)
 	}
 
@@ -169,19 +167,6 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 		sec, nsec := time.instant_to_unix_seconds(inst)
 		b.made_ms  = sec * 1000 + i64(nsec / 1_000_000)
 	}
-	return true
-}
-
-// A slug names a folder of the scratch space: letters, digits, '-' and '_' only.
-@(private = "file")
-slug_ok :: proc(s: string) -> bool {
-	for c in transmute([]u8) s {
-		switch c {
-		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_':
-		case: return false
-		}
-	}
-
 	return true
 }
 
@@ -195,7 +180,7 @@ take_out_beside :: proc(b: ^Bundle, p: Program, folder: string) -> (why: string)
 		if i64(len(data)) != x.size || update.sha256_hex(data, context.temp_allocator) != x.sha256 {
 			return i18n.tr("a file that goes beside the program is damaged in the bundle")
 		}
-		out := join(folder, x.file[strings.last_index_byte(x.file, '/') + 1:], context.temp_allocator)
+		out := fsx.path_join(folder, x.file[strings.last_index_byte(x.file, '/') + 1:])
 		if os.write_entire_file(out, data) != .None { return i18n.tr("a file that goes beside the program cannot be written to the scratch folder") }
 	}
 
@@ -206,21 +191,6 @@ take_out_beside :: proc(b: ^Bundle, p: Program, folder: string) -> (why: string)
 bundle_read :: proc(b: ^Bundle, name: string, allocator: Allocator = context.allocator) -> (data: []u8, failed: bool) {
 	d, err := archive.read(&b.index, name, SMALL_FILE_LIMIT, allocator)
 	return d, err != .None
-}
-
-// 64 lower-case hexadecimal digits, as update.sha256_hex writes them.
-@(private = "file")
-sha256_ok :: proc(s: string) -> bool {
-	if len(s) != 64 do return false
-
-	for c in transmute([]u8) s {
-		switch c {
-		case '0'..='9', 'a'..='f':
-		case: return false
-		}
-	}
-
-	return true
 }
 
 // The program of that slug, or nil.

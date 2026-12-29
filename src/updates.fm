@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // Updates: Trame's Updater (trame:update) checks atelier's latest release a while after the start and then every day,

@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The debug panels (trame:debug, Ctrl+Alt+Shift+D in a build with the devtools): atelier's own state, and acts that run

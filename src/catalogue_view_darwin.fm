@@ -1,0 +1,291 @@
+#module atelier
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "trame:host"
+#import "trame:i18n"
+#import "trame:platform"
+#import "trame:ui"
+
+// Default size in logical pixels, with room for a scrollable licence page.
+CATALOGUE_WINDOW_SIZE :: [760, 560]
+
+// In font sizes. Leave room for AppKit's buttons and their hover area.
+CATALOGUE_TITLE_HEIGHT :: 2.5
+// Headings leave room for navigation even when long names wrap on a narrow window.
+CATALOGUE_HEADING_LINES :: 2
+
+Catalogue_Action :: enum {
+	Previous_Program, Next_Program,
+	Previous_Licence, Next_Licence,
+	Previous_Page, Next_Page,
+}
+
+@(private = "file")
+CATALOGUE_ACTIONS := [Catalogue_Action]ui.Command {
+	.Previous_Program = {id = "previous-program", label = i18n.later("Previous program")},
+	.Next_Program = {id = "next-program", label = i18n.later("Next program")},
+	.Previous_Licence = {id = "previous-licence", label = i18n.later("Previous licence")},
+	.Next_Licence = {id = "next-licence", label = i18n.later("Next licence")},
+	.Previous_Page = {id = "previous-page", label = i18n.later("Previous page")},
+	.Next_Page = {id = "next-page", label = i18n.later("Next page")},
+}
+
+Catalogue_Menu_State :: struct {
+	enabled: bit_set[Catalogue_Action],
+	program_revision, licence_revision: u64,
+	language: u32,
+}
+
+Catalogue_Window :: struct {
+	shared:    host.Shared,
+	main:      host.Host,
+	catalogue: Catalogue,
+	problem:   string,
+	pending:   bool,
+	program, licence, page: int,
+	program_revision, licence_revision, page_revision, shown_revision: u64,
+	menu: Maybe(Catalogue_Menu_State),
+}
+
+@(private = "file")
+Catalogue_Load :: struct {
+	window:    ^Catalogue_Window,
+	path:      string, // borrowed from the process's arguments
+	catalogue: Catalogue,
+	problem:   string,
+}
+
+catalogue_window :: proc(path: string) -> int {
+	window := Catalogue_Window {pending = true}
+	if !host.host_open(&window.main, &window.shared, {
+			title = APP_TITLE, size = CATALOGUE_WINDOW_SIZE, integrated_title = true,
+		}, catalogue_view, &window) {
+		return 1
+	}
+	defer catalogue_destroy(&window.catalogue)
+	defer host.host_close(&window.main)
+
+	window.main.input       = catalogue_input
+	window.main.after_frame = catalogue_update_menu
+	catalogue_update_menu(&window.main)
+
+	job := memory.new_clone(Catalogue_Load { .path, window = &window }, os.heap_allocator()) or {
+		return 1
+	}
+	if !ui.task(&window.main.state, catalogue_load_work, catalogue_load_done, job, catalogue_load_lost) {
+		window.pending = false
+		window.problem = "Cannot start the macOS catalogue reader."
+	}
+	window.main.background = ui.theme_lookup(&window.shared.theme, {}, "background")
+	host.host_show(&window.main)
+
+	for !platform.is_closed(window.main.win) {
+		host.host_frame(&window.main)
+		if !platform.is_closed(window.main.win) { host.hosts_wait({ &window.main }) }
+	}
+
+	return 0
+}
+
+@(private = "file")
+catalogue_load_work :: proc(data: rawptr) {
+	job := (^Catalogue_Load)(data)
+	job.catalogue, job.problem = darwin_catalogue_open(job.path)
+}
+
+@(private = "file")
+catalogue_load_done :: proc(data: rawptr, _: u64) {
+	job    := (^Catalogue_Load)(data)
+	window := job.window
+	window.catalogue, window.problem, window.pending = job.catalogue, job.problem, false
+	memory.free(job, os.heap_allocator())
+}
+
+@(private = "file")
+catalogue_load_lost :: proc(data: rawptr) {
+	job := (^Catalogue_Load)(data)
+	catalogue_destroy(&job.catalogue)
+	memory.free(job, os.heap_allocator())
+}
+
+catalogue_menu_state :: proc(window: ^Catalogue_Window) -> (state: Catalogue_Menu_State) {
+	state.language = i18n.version()
+	if window.pending || window.problem != "" || platform.is_closed(window.main.win) do return
+	entry := catalogue_select(&window.catalogue, window.program)
+	if entry == nil do return
+
+	if window.program > 0 { state.enabled += { .Previous_Program } }
+	if window.program + 1 < len(window.catalogue.programs) { state.enabled += { .Next_Program } }
+	if window.licence > 0 { state.enabled += { .Previous_Licence } }
+	if window.licence + 1 < len(entry.licences) { state.enabled += { .Next_Licence } }
+	if window.page > 0 { state.enabled += { .Previous_Page } }
+	if window.page + 1 < len(entry.licences[window.licence].pages) { state.enabled += { .Next_Page } }
+	// A revision only matters while a command tied to that selection is available.
+	if .Previous_Licence in state.enabled || .Next_Licence in state.enabled { state.program_revision = window.program_revision }
+	if .Previous_Page in state.enabled || .Next_Page in state.enabled { state.licence_revision = window.licence_revision }
+	return
+}
+
+@(private = "file")
+catalogue_act :: proc(window: ^Catalogue_Window, action: Catalogue_Action) -> bool {
+	if action not_in catalogue_menu_state(window).enabled do return false
+	switch action {
+	case .Previous_Program, .Next_Program:
+		window.program += action == .Next_Program ?1: -1
+		window.licence, window.page = 0, 0
+		window.program_revision    += 1
+		window.licence_revision    += 1
+	case .Previous_Licence, .Next_Licence:
+		window.licence += action == .Next_Licence ?1: -1
+		window.page     = 0
+		window.licence_revision += 1
+	case .Previous_Page, .Next_Page:
+		window.page += action == .Next_Page ?1: -1
+	}
+	window.page_revision += 1
+	return true
+}
+
+catalogue_menu_items :: proc(state: Catalogue_Menu_State) -> (items: [Catalogue_Action]platform.Menu_Command) {
+	for action in Catalogue_Action {
+		command := CATALOGUE_ACTIONS[action]
+		item    := platform.Menu_Command {title = i18n.tr(command.label), disabled = action not_in state.enabled}
+		switch action {
+		case .Previous_Program, .Next_Program:
+			item.menu, item.command = .Go, command.id
+		case .Previous_Licence, .Next_Licence:
+			item.menu, item.command = .View, fmt.temp("{}:{}", command.id, state.program_revision)
+		case .Previous_Page, .Next_Page:
+			item.menu, item.command = .View, fmt.temp("{}:{}", command.id, state.licence_revision)
+		}
+		item.key, item.mods = ui.command_menu_key(command, nil)
+		items[action]       = item
+	}
+
+	return
+}
+
+@(private = "file")
+catalogue_update_menu :: proc(h: ^host.Host) {
+	if platform.is_closed(h.win) || platform.is_offscreen(h.win) do return
+	window := (^Catalogue_Window)(h.user)
+	state  := catalogue_menu_state(window)
+	if previous, installed := window.menu.?; installed && previous == state do return
+	items := catalogue_menu_items(state)
+	if platform.set_menu_commands(h.win, items[:]) { window.menu = state }
+}
+
+catalogue_menu_apply :: proc(window: ^Catalogue_Window, command: string) -> bool {
+	// AppKit can queue a command before the next menu model is installed.
+	items := catalogue_menu_items(catalogue_menu_state(window))
+
+	for item, index in items {
+		if !item.disabled && item.command == command do return catalogue_act(window, Catalogue_Action(index))
+	}
+
+	return false
+}
+
+@(private = "file")
+catalogue_input :: proc(h: ^host.Host, events: []platform.Event) -> []platform.Event {
+	window := (^Catalogue_Window)(h.user)
+
+	for {
+		command := platform.take_menu_command(h.win, context.temp_allocator)
+		if command == "" do break
+		_ = catalogue_menu_apply(window, command)
+	}
+
+	return events
+}
+
+catalogue_view :: proc(h: ^host.Host, _: host.Vec2) {
+	window := (^Catalogue_Window)(h.user)
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.column() {
+		if !platform.is_offscreen(h.win) {
+			ui.next({width = ui.fill(), height = ui.px(CATALOGUE_TITLE_HEIGHT * ui.font_size())})
+			if ui.title_bar("###catalogue-title-bar") {
+				ui.space(ui.SPACE_2)
+				ui.next({width = ui.fill()})
+				ui.label(APP_TITLE)
+				ui.window_buttons()
+			}
+			ui.hline(ui.fill())
+		}
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.row() {
+			ui.space(ui.PAGE_MARGIN)
+			ui.next({width = ui.fill(), height = ui.fill()})
+			if ui.scroll_y("###catalogue-content") {
+				if window.shown_revision != window.page_revision {
+					view := ui.parent_box()
+					view.view_off.y, view.view_target.y = 0, 0
+					window.shown_revision = window.page_revision
+				}
+				ui.space(ui.PAGE_MARGIN)
+				catalogue_content(window)
+				ui.space(ui.PAGE_MARGIN)
+			}
+			ui.space(ui.PAGE_MARGIN)
+		}
+	}
+}
+
+@(private = "file")
+catalogue_content :: proc(window: ^Catalogue_Window) {
+	_ = ui.rich_paragraph("catalogue-read-only", {{text = i18n.tr("Read-only catalogue")}})
+	ui.space(ui.ITEM_GAP)
+	if window.pending {
+		_ = ui.rich_paragraph("catalogue-loading", {{text = i18n.tr("Reading macOS catalogue…")}})
+		return
+	}
+	entry := catalogue_select(&window.catalogue, window.program)
+	if window.problem != "" || entry == nil {
+		_ = ui.rich_paragraph("catalogue-error", {{text = i18n.tr("Cannot load the macOS catalogue.")}})
+		return
+	}
+
+	state   := catalogue_menu_state(window)
+	licence := entry.licences[window.licence]
+	// Commit button input after drawing one consistent selection.
+	action := catalogue_navigation(.Previous_Program, .Next_Program, state.enabled,
+		fmt.temp(i18n.tr("Program {} of {}"), window.program + 1, len(window.catalogue.programs)))
+	_ = ui.rich_paragraph("program-name", {{text = fmt.temp("{} {}", entry.program.name, entry.program.version)}}, max_lines = CATALOGUE_HEADING_LINES)
+	_ = ui.rich_paragraph("program-source", {{text = entry.program.repository}}, max_lines = CATALOGUE_HEADING_LINES)
+	ui.space(ui.ITEM_GAP)
+	if selected, clicked := catalogue_navigation(.Previous_Licence, .Next_Licence, state.enabled,
+		fmt.temp(i18n.tr("Licence {} of {}"), window.licence + 1, len(entry.licences))).?; clicked {
+		action = selected
+	}
+	_ = ui.rich_paragraph("licence-title", {{text = licence.title}}, max_lines = CATALOGUE_HEADING_LINES)
+	if len(licence.pages) > 1 {
+		if selected, clicked := catalogue_navigation(.Previous_Page, .Next_Page, state.enabled,
+			fmt.temp(i18n.tr("Page {} of {}"), window.page + 1, len(licence.pages))).?; clicked {
+			action = selected
+		}
+	}
+	_ = ui.rich_paragraph("licence-text", {{text = licence.pages[window.page]}}, version = window.page_revision + 1)
+	if selected, clicked := action.?; clicked { _ = catalogue_act(window, selected) }
+}
+
+@(private = "file")
+catalogue_navigation :: proc(previous, next: Catalogue_Action, enabled: bit_set[Catalogue_Action], position: string) -> (action: Maybe(Catalogue_Action)) {
+	before, after := CATALOGUE_ACTIONS[previous], CATALOGUE_ACTIONS[next]
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = before.id) {
+		title := i18n.tr(before.label)
+		ui.a11y({name = title})
+		if ui.button(before.id, "‹", o = { tip = title, disabled = previous not_in enabled }).clicked { action = previous }
+		ui.space(ui.ICON_GAP)
+		ui.next({width = ui.fill()})
+		ui.label(fmt.temp("{}###position", position))
+		ui.space(ui.ICON_GAP)
+		title = i18n.tr(after.label)
+		ui.a11y({name = title})
+		if ui.button(after.id, "›", o = { tip = title, disabled = next not_in enabled }).clicked { action = next }
+	}
+	return
+}

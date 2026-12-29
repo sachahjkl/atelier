@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The preferences: one registry (trame:config). The user's file is <config>/FromentSoftware/Atelier/prefs (`atelier set <name> <value>`

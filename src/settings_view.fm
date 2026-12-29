@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The settings: Trame's page of the preferences (trame:prefs_page), in place of the steps. The gear of the title bar,

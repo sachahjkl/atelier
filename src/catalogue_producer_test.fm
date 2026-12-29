@@ -1,0 +1,236 @@
+#module atelier
+
+fmt :: #import "std:format"
+time :: #import "std:temporal"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "base:target"
+catalogue_producer :: #import "../tools/ateliertool/catalogue"
+archive :: #import "trame:archive"
+fsx :: #import "trame:fsx"
+testkit :: #import "trame:testkit"
+update :: #import "trame:update"
+
+// These names and bytes exercise the format only. They are never release pins.
+PRODUCER_FIXTURE_SLUG :: "fixture"
+PRODUCER_FIXTURE_NAME :: "Fixture"
+PRODUCER_FIXTURE_IMAGE :: "opaque image bytes for the producer test"
+PRODUCER_FIXTURE_DMG :: "Fixture.dmg"
+PRODUCER_FIXTURE_VERSION :: "1.0.0"
+PRODUCER_FIXTURE_REPOSITORY :: "https://github.com/example/fixture"
+PRODUCER_FIXTURE_COMMIT :: "0123456789abcdef0123456789abcdef01234567"
+PRODUCER_FIXTURE_LICENCE_TITLE :: "Fixture licence"
+PRODUCER_FIXTURE_LICENCE_NAME :: "LICENSE.txt"
+PRODUCER_FIXTURE_LICENCE :: "First line\r\nNotice: é\n"
+
+@(private = "file")
+producer_fixture :: proc(t: ^testing.T) -> (string, catalogue_producer.Program_Pin) {
+	root    := testkit.temp_folder(t, "atelier-catalogue-producer")
+	program := fsx.path_join(root, PRODUCER_FIXTURE_SLUG)
+	image   := transmute([]u8) PRODUCER_FIXTURE_IMAGE
+	licence := transmute([]u8) PRODUCER_FIXTURE_LICENCE
+	testing.expect_value(t, os.make_directory_all(program), os.Error.None)
+	testing.expect_value(t, os.write_entire_file(fsx.path_join(program, PRODUCER_FIXTURE_DMG), image), os.Error.None)
+	testing.expect_value(t, os.write_entire_file(fsx.path_join(program, PRODUCER_FIXTURE_LICENCE_NAME), licence), os.Error.None)
+	licences := memory.make_slice(catalogue_producer.Licence_Pin, 1, context.temp_allocator) or_else nil
+	licences[0] = {
+		title = PRODUCER_FIXTURE_LICENCE_TITLE, file = PRODUCER_FIXTURE_LICENCE_NAME,
+		sha256 = update.sha256_hex(licence, context.temp_allocator),
+	}
+	return root, {
+		slug = PRODUCER_FIXTURE_SLUG, name = PRODUCER_FIXTURE_NAME, version = PRODUCER_FIXTURE_VERSION,
+		repository = PRODUCER_FIXTURE_REPOSITORY, commit = PRODUCER_FIXTURE_COMMIT, file = PRODUCER_FIXTURE_DMG,
+		sha256 = update.sha256_hex(image, context.temp_allocator), .licences,
+	}
+}
+
+@(test)
+catalogue_producer_round_trips_locally :: proc(t: ^testing.T) {
+	root, pin := producer_fixture(t)
+	problem   := catalogue_producer.write(root, root, {pin})
+	if !testing.expect_value(t, problem, "") do return
+	file := fsx.path_join(root, CATALOGUE_RESOURCE)
+	catalogue, open_problem := catalogue_open(file)
+	defer catalogue_destroy(&catalogue)
+	if !testing.expect_value(t, open_problem, "") do return
+	testing.expect_value(t, catalogue.backing.made, "")
+	if !testing.expect_value(t, len(catalogue.programs), 1) do return
+	entry := catalogue.programs[0]
+	testing.expect_value(t, entry.program.slug, pin.slug)
+	testing.expect_value(t, entry.program.name, pin.name)
+	testing.expect_value(t, entry.program.version, pin.version)
+	testing.expect_value(t, entry.program.repository, pin.repository)
+	testing.expect_value(t, entry.program.sha256, pin.sha256)
+	if !testing.expect_value(t, len(entry.licences), 1) do return
+	testing.expect_value(t, entry.licences[0].title, PRODUCER_FIXTURE_LICENCE_TITLE)
+	if !testing.expect_value(t, len(entry.licences[0].pages), 1) do return
+	testing.expect_value(t, entry.licences[0].pages[0], PRODUCER_FIXTURE_LICENCE)
+
+	index, error := archive.open_as(file, .Zip, strict = true)
+	defer archive.index_destroy(&index)
+	if !testing.expect_value(t, error, archive.Error.None) do return
+	// ZIP uses the first DOS date, independent of the file and host clocks.
+	ZIP_EPOCH :: "1980-01-01T00:00:00Z"
+	instant, valid := time.parse_instant(ZIP_EPOCH)
+	if !testing.expect(t, valid) do return
+
+	for member in index.entries.data[:index.entries.count] {
+		testing.expect_value(t, member.mtime, i64(time.instant_to_unix_nanoseconds(instant)))
+	}
+
+	bytes, read_error := archive.read(&index, entry.program.file, CATALOGUE_IMAGE_LIMIT, context.temp_allocator)
+	testing.expect_value(t, read_error, archive.Error.None)
+	testing.expect_value(t, transmute(string) bytes, PRODUCER_FIXTURE_IMAGE)
+	#if target.OS == .Darwin {
+		testing.expect_value(t, run_darwin({"--bundle", file, "list"}), 0)
+		testing.expect_value(t, run_darwin({"--bundle", file, "show", pin.slug}), 0)
+		// The package test needs a fresh resource folder outside this test's temporary tree.
+		resources := os.get_env("ATELIER_TEST_RESOURCES", context.temp_allocator)
+		if resources != "" {
+			if !testing.expect_value(t, os.make_directory(resources), os.Error.None) do return
+			testing.expect_value(t, catalogue_producer.write(root, resources, {pin}), "")
+		}
+	}
+}
+
+@(test)
+catalogue_producer_repeats_bytes :: proc(t: ^testing.T) {
+	root, pin := producer_fixture(t)
+	other     := testkit.temp_folder(t, "atelier-catalogue-repeat")
+	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return
+	if !testing.expect_value(t, catalogue_producer.write(root, other, { pin }), "") do return
+	first  := os.read_entire_file(fsx.path_join(root, CATALOGUE_RESOURCE), context.temp_allocator) or_else nil
+	second := os.read_entire_file(fsx.path_join(other, CATALOGUE_RESOURCE), context.temp_allocator) or_else nil
+	testing.expect(t, len(first) != 0 && transmute(string) first == transmute(string) second)
+}
+
+@(test)
+catalogue_producer_rejects_altered_files_and_keeps_previous_output :: proc(t: ^testing.T) {
+	root, pin := producer_fixture(t)
+	file      := fsx.path_join(root, CATALOGUE_RESOURCE)
+	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return
+	before := os.read_entire_file(file, context.temp_allocator) or_else nil
+	// Simulate damaged staging inputs while keeping the reviewed pins fixed.
+	changed := transmute([]u8) "different file bytes"
+	program := fsx.path_join(root, pin.slug)
+	image   := fsx.path_join(program, pin.file)
+	testing.expect_value(t, os.write_entire_file(image, changed), os.Error.None)
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "SHA-256 mismatch"))
+	testing.expect_value(t, os.write_entire_file(image, transmute([]u8) PRODUCER_FIXTURE_IMAGE), os.Error.None)
+	licence := fsx.path_join(program, pin.licences[0].file)
+	testing.expect_value(t, os.write_entire_file(licence, changed), os.Error.None)
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "SHA-256 mismatch"))
+	after := os.read_entire_file(file, context.temp_allocator) or_else nil
+	testing.expect(t, len(before) != 0 && transmute(string) before == transmute(string) after)
+}
+
+@(test)
+catalogue_producer_requires_a_local_valid_licence :: proc(t: ^testing.T) {
+	root, pin   := producer_fixture(t)
+	licences    := pin.licences
+	pin.licences = nil
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "at least one licence"))
+
+	pin.licences = licences
+	file        := fsx.path_join(fsx.path_join(root, pin.slug), licences[0].file)
+	testing.expect_value(t, os.remove(file), os.Error.None)
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "expected a local regular file"))
+	// Pin the invalid bytes so the content check, rather than the digest check, rejects them.
+	invalid_texts := []string {" \r\n", "license\x00text", "invalid\xffUTF-8"}
+
+	for invalid in invalid_texts {
+		data := transmute([]u8) invalid
+		testing.expect_value(t, os.write_entire_file(file, data), os.Error.None)
+		licences[0].sha256 = update.sha256_hex(data, context.temp_allocator)
+		testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "invalid UTF-8 licence text"))
+	}
+
+	testing.expect(t, !os.exists(fsx.path_join(root, CATALOGUE_RESOURCE)))
+}
+
+@(test)
+catalogue_producer_rejects_invalid_entries :: proc(t: ^testing.T) {
+	root, pin := producer_fixture(t)
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, nil), "No Darwin releases are pinned"))
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin, pin}), "duplicate program slug"))
+
+	bad     := pin
+	bad.slug = "../fixture"
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {bad}), "Invalid Darwin program slug"))
+	bad      = pin
+	bad.file = "../Fixture.dmg"
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {bad}), "invalid disk image filename"))
+	bad        = pin
+	bad.commit = "HEAD"
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {bad}), "expected a full Git commit ID"))
+	bad = pin
+	bad.repository = fmt.temp("{}/releases/latest", pin.repository)
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {bad}), "invalid name, version or repository"))
+	bad        = pin
+	licence   := pin.licences[0]
+	duplicate := licence
+	duplicate.file = "license.txt" // The names also collide on a case-insensitive macOS volume.
+	bad.licences   = {licence, duplicate}
+	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {bad}), "duplicate licence filename"))
+	testing.expect(t, !os.exists(fsx.path_join(root, CATALOGUE_RESOURCE)))
+}
+
+@(private = "file")
+producer_budget_inputs :: proc(t: ^testing.T, root: string, pin: catalogue_producer.Program_Pin, example: Catalogue_Budget_Case, text: string) -> []catalogue_producer.Program_Pin {
+	pins := memory.make_slice(catalogue_producer.Program_Pin, len(example.programs), context.temp_allocator) or_else nil
+
+	for sizes, program_index in example.programs {
+		program     := pin
+		program.slug = fmt.temp("fixture-{}", program_index)
+		folder      := fsx.path_join(root, program.slug)
+		if !testing.expect_value(t, os.make_directory_all(folder), os.Error.None) do return nil
+		image := transmute([]u8) PRODUCER_FIXTURE_IMAGE
+		if !testing.expect_value(t, os.write_entire_file(fsx.path_join(folder, program.file), image), os.Error.None) do return nil
+		program.licences = memory.make_slice(catalogue_producer.Licence_Pin, len(sizes), context.temp_allocator) or_else nil
+
+		for size, index in sizes {
+			name := fmt.temp("notice-{}.txt", index)
+			data := transmute([]u8) text[:size]
+			if !testing.expect_value(t, os.write_entire_file(fsx.path_join(folder, name), data), os.Error.None) do return nil
+			program.licences[index] = {
+				title = PRODUCER_FIXTURE_LICENCE_TITLE, file = name, sha256 = update.sha256_hex(data, context.temp_allocator),
+			}
+		}
+
+		pins[program_index] = program
+	}
+
+	return pins
+}
+
+@(test)
+catalogue_producer_enforces_licence_budgets_and_keeps_previous_output :: proc(t: ^testing.T) {
+	root, pin := producer_fixture(t)
+	file      := fsx.path_join(root, CATALOGUE_RESOURCE)
+	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return
+	before := os.read_entire_file(file, context.temp_allocator) or_else nil
+	if !testing.expect(t, len(before) > 0) do return
+	text := strings.repeat("a", CATALOGUE_LICENCE_LIMIT + 1, context.temp_allocator) or_else ""
+
+	for example in CATALOGUE_BUDGET_CASES {
+		inputs := testkit.temp_folder(t, "atelier-catalogue-producer-budget")
+		pins   := producer_budget_inputs(t, inputs, pin, example, text)
+		if pins == nil do return
+		if example.accepted {
+			if !testing.expect_value(t, catalogue_producer.write(inputs, inputs, pins), "") do return
+			catalogue, problem := catalogue_open(fsx.path_join(inputs, CATALOGUE_RESOURCE))
+			defer catalogue_destroy(&catalogue)
+			testing.expect_value(t, problem, "")
+			testing.expect_value(t, len(catalogue.programs), len(pins))
+			continue
+		}
+		// If production reads the first image before checking all licence sizes, its digest fails first.
+		pins[0].sha256 = pin.licences[0].sha256
+		problem       := catalogue_producer.write(inputs, root, pins)
+		testing.expectf(t, strings.contains(problem, "licence within the file, program and catalogue size limits"), "{}: {}", example.name, problem)
+		after := os.read_entire_file(file, context.temp_allocator) or_else nil
+		testing.expect_value(t, transmute(string) after, transmute(string) before)
+	}
+}

@@ -1,0 +1,28 @@
+#module catalogue
+
+// Both source revisions use the same MIT text. Keep each program's third-party notices with its image.
+@(private = "file")
+MIT_TEXT_SHA256 :: "a99edbd84d02b3f00fab11431d5bd6fd27af9d6732fbb93e24368d48671aa3c7"
+
+// These ad hoc signed development builds are for local review. A version alone does not identify a build.
+@(rodata)
+PINS := []Program_Pin {
+	{
+		slug = "galerie", name = "Galerie", version = "0.6.0",
+		repository = "https://github.com/sachahjkl/galerie", commit = "6d4d3ca9a4f95b6e78b0cb02f69e0e0ea816ec86",
+		file = "Galerie.dmg", sha256 = "a305d766fb790997cd9d58824167e98101b2cc7f9c207a47ee145736d73f9b1c",
+		licences = {
+			{"MIT licence", "LICENSE", MIT_TEXT_SHA256},
+			{"Third-party notices", "THIRD-PARTY-NOTICES", "4afb3c137094766e6ee1232e2018cda63078c71f747dfb051cda16ba53f3d95e"},
+		},
+	},
+	{
+		slug = "feuille", name = "Feuille", version = "0.23.0",
+		repository = "https://github.com/sachahjkl/feuille", commit = "66b7146f0cd3191f451ad15fc19de0b8e55e5678",
+		file = "Feuille.dmg", sha256 = "83dab75c3b8ab1b02eb3f843b70875d5adb7ad7e4c7ea67deb45fa65c84d6205",
+		licences = {
+			{"MIT licence", "LICENSE", MIT_TEXT_SHA256},
+			{"Third-party notices", "THIRD-PARTY-NOTICES", "2482463d443a15f01a33ba2ee1cd0bf15d1859394c73a5ae57232c3765934b8b"},
+		},
+	},
+}

@@ -17,7 +17,7 @@ The Windows runtime belongs to Atelier's build directory. Its toolkit checkout i
    the suite itself: its title bar, its settings, its command palette, its install and its updates are the toolkit's,
    made the way papier makes them (below, "A program like the others").
 
-## The bundle: a zip after the program
+## The Linux and Windows bundle: a zip after the program
 
 The release of atelier is the atelier program with a zip written after its own bytes
 ([trame:archive](https://github.com/sachahjkl/trame/blob/master/docs/archive.md), `zip_begin(after = ...)`). The zip's
@@ -502,4 +502,4 @@ The scheduled bundle refresh runs its own checks because its token does not trig
 
 ## File Index
 
-This folder has no other file yet.
+- [macos-catalogue.md](macos-catalogue.md): the read-only catalogue and the macOS distribution boundary.

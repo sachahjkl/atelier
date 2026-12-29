@@ -1,3 +1,4 @@
+#+build !darwin
 #module atelier
 
 // The window's build: a header (atelier's logo, its name, the steps), the step's view in a scroll view, the step's
@@ -195,7 +196,7 @@ small_icon :: proc(em: f32, glyph: string, fg: ui.Color) {
 }
 
 // The width of an icon's cell, and the height of a line of text, in font sizes: the icons beside the words have it.
-ICON_EM :: 1.2
+ICON\    _EM :: 1.2
 ICON_LINE_EM :: 1.45
 
 // A paragraph with an icon before its words, in the tone `tone` ("": the text's), its icon on its first line.
