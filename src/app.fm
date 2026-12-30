@@ -465,10 +465,10 @@ app_instance_name :: proc() -> string {
 }
 
 // Whether an atelier runs and answers (--status: setup.Setup_Options.running).
-app_running :: proc() -> bool { return instance.running({ name = app_instance_name() }) }
+app_running :: proc(_: rawptr) -> bool { return instance.running({ name = app_instance_name() }) }
 
 // Asks the running atelier to end, as its Quit does (--quit: setup.Setup_Options.quit).
-app_quit_ask :: proc() -> bool { return instance.quit({ name = app_instance_name() }) }
+app_quit_ask :: proc(_: rawptr) -> bool { return instance.quit({ name = app_instance_name() }) }
 
 ////////////////////////////////
 // The steps
