@@ -308,16 +308,16 @@ first_reason_line :: proc(output: string) -> string {
 failure_reason :: proc(output: string, phase: Install_Phase, exit_code: Maybe(int)) -> string {
 	if l := first_reason_line(output); l != "" { return l }
 	code, ran := exit_code.?
-	if !ran { return fmt.temp(i18n.tr("The {} phase failed: Atelier has no reason for it."), phase_words(phase)) }
-	return fmt.temp(i18n.tr("The install did not finish: the program gave no reason. Its exit code: {}"), exit_code_words(code))
+	if !ran { return fmt.temp(i18n.tr("{} failed. No reason given."), phase_words(phase)) }
+	return fmt.temp(i18n.tr("Install failed. No reason given. Exit code: {}"), exit_code_words(code))
 }
 
 // Why an uninstall failed, in one line. In the temporary memory.
 uninstall_failure_reason :: proc(output: string, exit_code: Maybe(int)) -> string {
 	if l := first_reason_line(output); l != "" { return l }
 	code, ran := exit_code.?
-	if !ran { return i18n.tr("The uninstall did not finish: the program gave no reason.") }
-	return fmt.temp(i18n.tr("The uninstall did not finish: the program gave no reason. Its exit code: {}"), exit_code_words(code))
+	if !ran { return i18n.tr("Uninstall failed. No reason given.") }
+	return fmt.temp(i18n.tr("Uninstall failed. No reason given. Exit code: {}"), exit_code_words(code))
 }
 
 // A phase's name, as its stepper's node says it.

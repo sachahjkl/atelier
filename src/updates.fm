@@ -81,8 +81,8 @@ update_action_label :: proc() -> string {
 // (offline); the rest is update.notice's.
 suite_notice :: proc(st: update.Status) -> (words: string, bad: bool) {
 	if st.asked && !st.install && st.phase == .Idle {
-		if st.failed { return fmt.temp(i18n.tr("The updates cannot be checked: {}."), st.result), true }
-		return i18n.tr("Everything is up to date."), false
+		if st.failed { return fmt.temp(i18n.tr("Cannot check for updates: {}"), st.result), true }
+		return i18n.tr("Atelier is up to date."), false
 	}
 	return update.notice(st)
 }

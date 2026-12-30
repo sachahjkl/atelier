@@ -10,20 +10,20 @@ fr Étapes
 en Previous step
 fr Étape précédente
 
-en Select every program
-fr Cocher tous les programmes
+en Select all
+fr Tout cocher
 
 en Programs
 fr Programmes
 
-en Select no program
-fr Ne cocher aucun programme
+en Select none
+fr Tout décocher
 
 en Accept the licences and install
 fr Accepter les licences et installer
 
-en Retry the failed installs
-fr Relancer les installations échouées
+en Retry failed installs
+fr Relancer les installations en échec
 
 en Settings
 fr Réglages
@@ -37,8 +37,8 @@ fr Voir les versions
 en Check for updates
 fr Rechercher des mises à jour
 
-en Update Atelier and the programs
-fr Mettre à jour Atelier et les programmes
+en Update Atelier
+fr Mettre à jour Atelier
 
 en Install Atelier…
 fr Installer Atelier…
@@ -61,29 +61,25 @@ fr Les touches d'Atelier
 en Open {}
 fr Ouvrir {}
 
-en The preferences cannot be written
-fr Les réglages ne peuvent pas être enregistrés
+en Cannot save settings
+fr Impossible d’enregistrer les réglages
 
 en Atelier could not start the status check.
 fr Atelier n’a pas pu lancer la vérification de l’état.
 
-en Atelier could not start the pre-install check.
-fr Atelier n’a pas pu lancer la vérification avant l’installation.
+en Cannot start the pre-install check. Try again.
+fr Impossible de lancer la vérification avant l’installation. Réessayez.
 
 en This program is open: {}.
 en+ These programs are open: {}.
 fr Ce programme est ouvert : {}.
 fr+ Ces programmes sont ouverts : {}.
 
-en Atelier closes it before it installs it. It keeps your data.
-en+ Atelier closes them before it installs them. They keep your data.
-fr Atelier le ferme avant de l'installer. Il garde vos données.
-fr+ Atelier les ferme avant de les installer. Ils gardent vos données.
+en Your data stays.
+fr Vos données restent en place.
 
-en Close it and install
-en+ Close them and install
-fr Le fermer et installer
-fr+ Les fermer et installer
+en Close and install
+fr Fermer et installer
 
 en Back
 fr Retour
@@ -91,11 +87,11 @@ fr Retour
 en {} (Enter)
 fr {} (Entrée)
 
-en Atelier could not start the install.
-fr Atelier n’a pas pu lancer l’installation.
+en Cannot start the install.
+fr Impossible de lancer l’installation.
 
-en After its install, the program says: {}
-fr Après son installation, le programme indique : {}
+en Status after installation: {}
+fr État après l’installation : {}
 
 en Atelier could not start the removal check.
 fr Atelier n’a pas pu lancer la vérification avant la désinstallation.
@@ -103,17 +99,14 @@ fr Atelier n’a pas pu lancer la vérification avant la désinstallation.
 en Uninstall
 fr Désinstaller
 
-en Atelier moves {} to Trash. Your settings and data stay.
-fr Atelier place {} dans la corbeille. Vous conservez vos réglages et vos données.
+en The app moves to Trash. Your settings and data stay.
+fr L’application est placée dans la corbeille. Vous conservez vos réglages et vos données.
 
-en Atelier removes itself from your computer. Your settings and data stay.
-fr Atelier se supprime de votre ordinateur. Vos réglages et vos données restent.
+en Your settings and data stay.
+fr Vous conservez vos réglages et vos données.
 
-en Atelier removes {} from your computer. Your settings and data stay.
-fr Atelier supprime {} de votre ordinateur. Vos réglages et vos données restent.
-
-en {} is open. Atelier closes it and removes it from your computer. Your settings and data stay.
-fr {} est ouvert. Atelier le ferme et le supprime de votre ordinateur. Vos réglages et vos données restent.
+en The program is open. Your settings and data stay.
+fr Le programme est ouvert. Vous conservez vos réglages et vos données.
 
 en Close and uninstall
 fr Fermer et désinstaller
@@ -175,17 +168,17 @@ fr le fichier du programme reste utilisé
 en The program does not start on this system.
 fr Le programme ne démarre pas sur ce système.
 
-en The {} phase failed: Atelier has no reason for it.
-fr L'étape {} a échoué : Atelier n'en connaît pas la raison.
+en {} failed. No reason given.
+fr Échec de l’étape « {} ». Aucune raison indiquée.
 
-en The install did not finish: the program gave no reason. Its exit code: {}
-fr L'installation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : {}
+en Install failed. No reason given. Exit code: {}
+fr Échec de l’installation. Aucune raison indiquée. Code de sortie : {}
 
-en The uninstall did not finish: the program gave no reason.
-fr La désinstallation n'a pas abouti : le programme n'a donné aucune raison.
+en Uninstall failed. No reason given.
+fr Échec de la désinstallation. Aucune raison indiquée.
 
-en The uninstall did not finish: the program gave no reason. Its exit code: {}
-fr La désinstallation n'a pas abouti : le programme n'a donné aucune raison. Son code de sortie : {}
+en Uninstall failed. No reason given. Exit code: {}
+fr Échec de la désinstallation. Aucune raison indiquée. Code de sortie : {}
 
 en Close
 fr Fermer
@@ -307,11 +300,11 @@ fr Gestionnaire d'applications
 en Atelier cannot install itself on this system
 fr Atelier ne peut pas s'installer sur ce système
 
-en Ticked at first
-fr Cochés d'emblée
+en Preselect programs
+fr Présélectionner les programmes
 
-en Tick the programs that are not installed, older or to repair as soon as their state is read. Off: every box starts empty.
-fr Cocher les programmes absents, plus anciens ou à réparer dès que leur état est lu. Désactivé : toutes les cases sont vides au départ.
+en Select missing or outdated programs, and programs that need repair. If off, all boxes start unchecked.
+fr Coche les programmes absents, anciens ou à réparer. Si l’option est désactivée, toutes les cases sont décochées au départ.
 
 en General
 fr Général
@@ -340,25 +333,25 @@ fr Mises à jour
 en Rendering
 fr Rendu
 
-en This desktop draws no title bar for Atelier's window (GNOME): Atelier keeps its own.
-fr Ce bureau ne dessine pas de barre de titre pour la fenêtre d'Atelier (GNOME) : Atelier garde la sienne.
+en Atelier keeps its own title bar on GNOME.
+fr Sous GNOME, Atelier utilise sa propre barre de titre.
 
 en Atelier in the terminal (on the PATH)
 fr Atelier dans le terminal (sur le PATH)
 
-en A newer suite is available (Atelier {}).
-fr Une suite plus récente est disponible (Atelier {}).
+en Atelier {} available.
+fr Atelier {} est disponible.
 
-en A newer suite is available (Atelier {}): {} is newer than what this copy carries.
-en+ A newer suite is available (Atelier {}): {} are newer than what this copy carries.
-fr Une suite plus récente est disponible (Atelier {}) : {} est plus récent que ce que cette copie contient.
-fr+ Une suite plus récente est disponible (Atelier {}) : {} sont plus récents que ce que cette copie contient.
+en Atelier {} available. Newer program: {}.
+en+ Atelier {} available. Newer programs: {}.
+fr Atelier {} est disponible. Programme plus récent : {}.
+fr+ Atelier {} est disponible. Programmes plus récents : {}.
 
-en The updates cannot be checked: {}.
-fr Les mises à jour ne peuvent pas être recherchées : {}.
+en Cannot check for updates: {}
+fr Impossible de rechercher les mises à jour : {}
 
-en Everything is up to date.
-fr Tout est à jour.
+en Atelier is up to date.
+fr Atelier est à jour.
 
 en Back to the steps
 fr Retour aux étapes
@@ -369,36 +362,30 @@ fr Licences
 en Reading the programs and licences…
 fr Lecture des programmes et des licences…
 
-en The list of programs this copy of Atelier carries cannot be read: download Atelier again.
-fr La liste des programmes de cette copie d'Atelier ne peut pas être lue : téléchargez Atelier à nouveau.
+en Cannot read the program list. Download Atelier again.
+fr Impossible de lire la liste des programmes. Téléchargez Atelier à nouveau.
 
-en This copy of Atelier carries no programs: build it with ateliertool package.
-fr Cette copie d'Atelier ne contient aucun programme : construisez-la avec ateliertool package.
+en No programs in this copy. Build it with ateliertool package.
+fr Cette copie ne contient aucun programme. Compilez-la avec ateliertool package.
 
 en By
 fr Par
 
-en This copy carries {} program, made {}.
-en+ This copy carries {} programs, made {}.
-fr Cette copie contient {} programme, assemblée {}.
-fr+ Cette copie contient {} programmes, assemblée {}.
+en {} program · Built {}
+en+ {} programs · Built {}
+fr {} programme · Assemblage : {}
+fr+ {} programmes · Assemblage : {}
 
-en This copy carries {} program.
-en+ This copy carries {} programs.
-fr Cette copie contient {} programme.
-fr+ Cette copie contient {} programmes.
+en {} program
+en+ {} programs
+fr {} programme
+fr+ {} programmes
 
-en Atelier is up to date: choose what to update.
-fr Atelier est à jour : choisissez ce qu'il faut mettre à jour.
+en Atelier updated. Install program updates from this list.
+fr Atelier est à jour. Installez les mises à jour des programmes depuis cette liste.
 
-en Select all
-fr Tout cocher
-
-en Select none
-fr Tout décocher
-
-en This system is NixOS: Nix is the better install, it updates the programs with the system. Add each one with Nix, or install them from here:
-fr Ce système est NixOS : Nix est la meilleure installation, il met les programmes à jour avec le système. Ajoutez chacun avec Nix, ou installez-les d'ici :
+en Use Nix to update programs with your system. You can also install them here.
+fr Utilisez Nix pour mettre les programmes à jour avec le système. Vous pouvez aussi les installer ici.
 
 en Copied
 fr Copié
@@ -415,8 +402,8 @@ fr Désinstallation…
 en Uninstall {}
 fr Désinstaller {}
 
-en Cannot be read here
-fr Illisible ici
+en Status unavailable
+fr État indisponible
 
 en Reading the licences…
 fr Lecture des licences…
@@ -439,28 +426,25 @@ fr Page suivante
 en Installing: {} of {} done
 fr Installation : {} sur {} terminés
 
-en If you close the window, the installs under way finish first.
-fr Si vous fermez la fenêtre, les installations en cours se terminent d'abord.
+en Installs in progress continue after you close this window.
+fr Si vous fermez cette fenêtre, les installations en cours continuent.
 
-en {} installed, {} installing again.
+en {} installed, {} retrying.
 fr {} installés, {} en cours de réinstallation.
 
-en Each one is in the applications menu, and updates itself.
-fr Chacun est dans le menu des applications, et se met à jour de lui-même.
-
-en Done: {} program is installed.
-en+ Done: {} programs are installed.
-fr Terminé : {} programme est installé.
-fr+ Terminé : {} programmes sont installés.
+en {} program installed.
+en+ {} programs installed.
+fr {} programme installé.
+fr+ {} programmes installés.
 
 en {} installed, {} failed.
 fr {} installés, {} en échec.
 
-en The installed apps are in the Froment Software folder in your Applications folder.
-fr Les applications installées se trouvent dans le sous-dossier Froment Software de votre dossier Applications.
+en Find installed apps in Applications → Froment Software.
+fr Retrouvez les applications installées dans Applications → Froment Software.
 
-en Retry the failed ones
-fr Réessayer celles qui ont échoué
+en Open installed programs from the applications menu. They update automatically.
+fr Ouvrez les programmes installés depuis le menu des applications. Ils se mettent à jour automatiquement.
 
 en Retry
 fr Réessayer
@@ -477,7 +461,7 @@ fr Détails
 en Exit code: {}
 fr Code de sortie : {}
 
-en Choose the programs
+en Choose programs
 fr Choisir les programmes
 
 en Next
@@ -504,17 +488,17 @@ fr {} installé
 en Repair
 fr À réparer
 
-en Cannot be read here: {}
-fr Illisible ici : {}
+en Status unavailable: {}
+fr État indisponible : {}
 
-en Atelier could not check the installed application.
-fr Atelier n’a pas pu vérifier l’application installée.
+en Cannot check the installed app.
+fr Impossible de vérifier l’application installée.
 
-en Atelier could not open the approved application at its installed path.
-fr Atelier n’a pas pu ouvrir l’application approuvée à son emplacement d’installation.
+en Cannot open the approved app from its install location.
+fr Impossible d’ouvrir l’application approuvée depuis son emplacement d’installation.
 
-en Install Atelier by dragging Atelier.app from its signed disk image into Applications.
-fr Pour installer Atelier, faites glisser Atelier.app depuis son image disque signée vers le dossier Applications.
+en Drag Atelier.app from its signed disk image to Applications.
+fr Faites glisser Atelier.app de son image disque signée vers le dossier Applications.
 
-en Atelier installs approved programs in the Froment Software folder in your Applications folder. Get a newer Atelier package to update the catalogue.
-fr Atelier installe les programmes approuvés dans le sous-dossier Froment Software de votre dossier Applications. Pour actualiser le catalogue, téléchargez une version plus récente d’Atelier.
+en Atelier installs approved programs in Applications → Froment Software. Download a newer Atelier package to update the catalogue.
+fr Atelier installe les programmes approuvés dans Applications → Froment Software. Téléchargez une version plus récente d’Atelier pour actualiser le catalogue.

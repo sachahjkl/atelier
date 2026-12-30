@@ -75,11 +75,11 @@ suite_available :: proc(newer: []Newer_Program, slug: string) -> string {
 
 // The banner's words: atelier's new version, and the programs newer than this copy's (temp memory).
 suite_banner :: proc(version: string, newer: []Newer_Program) -> string {
-	if len(newer) == 0 { return fmt.temp(i18n.tr("A newer suite is available (Atelier {})."), version) }
+	if len(newer) == 0 { return fmt.temp(i18n.tr("Atelier {} available."), version) }
 	names := collections.array_make(string, len(newer), context.temp_allocator)
 
 	for n in newer { _ = collections.append(&names, fmt.temp("{} {}", n.name, n.version)) }
 
 	list, _ := strings.join(collections.to_slice(&names), ", ", context.temp_allocator)
-	return fmt.temp(i18n.tr(len(newer), "A newer suite is available (Atelier {}): {} is newer than what this copy carries.", "A newer suite is available (Atelier {}): {} are newer than what this copy carries."), version, list)
+	return fmt.temp(i18n.tr(len(newer), "Atelier {} available. Newer program: {}.", "Atelier {} available. Newer programs: {}."), version, list)
 }

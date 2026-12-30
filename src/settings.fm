@@ -26,7 +26,7 @@ TICKED_TAGS := ["select", "check", "boxes", "default"]
 // atelier's own preferences. Their words are registered in English, before the language is known: the settings page
 // translates them where it shows them (i18n.later marks them for the catalogue).
 PREF_DEFS := [1]config.Def {
-	{name = TICKED_PREF, title = i18n.later("Ticked at first"), description = i18n.later("Tick the programs that are not installed, older or to repair as soon as their state is read. Off: every box starts empty."), kind = .Bool, default = {b = true}, tags = TICKED_TAGS[:]},
+	{name = TICKED_PREF, title = i18n.later("Preselect programs"), description = i18n.later("Select missing or outdated programs, and programs that need repair. If off, all boxes start unchecked."), kind = .Bool, default = {b = true}, tags = TICKED_TAGS[:]},
 }
 
 // The values the program reads, copied out of the registry (prefs_read).

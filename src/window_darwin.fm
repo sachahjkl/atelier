@@ -231,11 +231,11 @@ Darwin_Open_Job :: struct {
 open_bundle_program :: proc(app: ^App, index: int, reveal: bool) {
 	job := memory.new_clone(Darwin_Open_Job {.app, bundle = app.bundle, program = app.programs[index],
 			path = strings.clone(app.rows[index].status.program) or_else "", .reveal }) or {
-		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not check the installed application."))
+		ui.announce(&app.announcer, .Bad, i18n.tr("Cannot check the installed app."))
 		return
 	}
 	if !ui.task(&app.main.state, darwin_open_work, darwin_open_done, job, darwin_open_lost) {
-		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not check the installed application."))
+		ui.announce(&app.announcer, .Bad, i18n.tr("Cannot check the installed app."))
 	}
 }
 
@@ -253,7 +253,7 @@ darwin_open_done :: proc(data: rawptr, _: u64) {
 	job := (^Darwin_Open_Job)(data)
 	defer darwin_open_lost(job)
 	if !job.ok && !job.app.closing {
-		ui.announce(&job.app.announcer, .Bad, i18n.tr("Atelier could not open the approved application at its installed path."))
+		ui.announce(&job.app.announcer, .Bad, i18n.tr("Cannot open the approved app from its install location."))
 	}
 }
 
@@ -267,10 +267,10 @@ darwin_open_lost :: proc(data: rawptr) {
 @(private = "file")
 darwin_install_page :: proc(_: rawptr, _: f32) {
 	ui.next({width = ui.fill(), text_pad = 0})
-	ui.paragraph(i18n.tr("Install Atelier by dragging Atelier.app from its signed disk image into Applications."))
+	ui.paragraph(i18n.tr("Drag Atelier.app from its signed disk image to Applications."))
 	ui.space(ui.LINE_GAP)
 	ui.next({width = ui.fill(), text_pad = 0})
-	ui.paragraph(i18n.tr("Atelier installs approved programs in the Froment Software folder in your Applications folder. Get a newer Atelier package to update the catalogue."))
+	ui.paragraph(i18n.tr("Atelier installs approved programs in Applications → Froment Software. Download a newer Atelier package to update the catalogue."))
 	ui.space(ui.LINE_GAP)
 	if ui.button("###releases", update_action_label()).clicked { ui.open("https://atelier.froment.software/changelog/", .Url) }
 }

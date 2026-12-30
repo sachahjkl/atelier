@@ -282,7 +282,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 			prefs_page.placement_track(&app.placement, &app.prefs, h.win, ui.now_ms())
 			if app.save_prefs {
 				config.user_writer_save(&app.prefs_writer, &app.prefs)
-				if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences cannot be written")) }
+				if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("Cannot save settings")) }
 			}
 		}
 		if !platform.is_closed(h.win) { host.host_frame(h) }
@@ -805,7 +805,7 @@ look_start :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 
 		collections.clear(&app.batch)
 		install_finished(app)
-		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not start the pre-install check."))
+		ui.announce(&app.announcer, .Bad, i18n.tr("Cannot start the pre-install check. Try again."))
 	}
 }
 
@@ -896,8 +896,8 @@ ask_build :: proc(app: ^App) {
 		list, _ := strings.join(collections.to_slice(&names), ", ", context.temp_allocator)
 		ui.confirm_open(ASK_VIEW, {
 				title      = fmt.temp(i18n.tr(n, "This program is open: {}.", "These programs are open: {}."), list),
-				note       = i18n.tr(n, "Atelier closes it before it installs it. It keeps your data.", "Atelier closes them before it installs them. They keep your data."),
-				act        = i18n.tr(n, "Close it and install", "Close them and install"),
+				note       = i18n.tr("Your data stays."),
+				act        = i18n.tr("Close and install"),
 				act_intent = ui.Intent.Success,
 				labels     = {cancel = i18n.tr("Back"), enter = i18n.tr("{} (Enter)")},
 			})
@@ -992,7 +992,7 @@ install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 		if app.fail_next && !p.own { j.fail, app.fail_next = true, false }
 		if !ui.task(&app.main.state, install_work, install_done, j, install_lost) {
 			r.result    = result_next(r.result, .Fail)
-			r.output, _ = strings.clone(i18n.tr("Atelier could not start the install."))
+			r.output, _ = strings.clone(i18n.tr("Cannot start the install."))
 		}
 	}
 
@@ -1107,7 +1107,7 @@ install_work :: proc(data: rawptr) {
 	if j.status.state != .Current {
 		j.ok = false
 		memory.free(j.output)
-		j.output = fmt.to_string(i18n.tr("After its install, the program says: {}"), state_words(j.status), allocator = context.allocator)
+		j.output = fmt.to_string(i18n.tr("Status after installation: {}"), state_words(j.status), allocator = context.allocator)
 	}
 }
 
@@ -1124,7 +1124,7 @@ own_install_work :: proc(j: ^Install_Job) {
 	if j.status.state != .Current || j.status.installed != APP_VERSION {
 		j.ok = false
 		memory.free(j.output)
-		j.output = fmt.to_string(i18n.tr("After its install, the program says: {}"), state_words(j.status), allocator = context.allocator)
+		j.output = fmt.to_string(i18n.tr("Status after installation: {}"), state_words(j.status), allocator = context.allocator)
 	}
 }
 
@@ -1290,11 +1290,11 @@ uninstall_build :: proc(app: ^App) {
 		p := app.programs[app.uninstall_row]
 		note: string
 		act := i18n.tr("Uninstall")
-		#if MACOS { note = fmt.temp(i18n.tr("Atelier moves {} to Trash. Your settings and data stay."), p.name) }
+		#if MACOS { note = i18n.tr("The app moves to Trash. Your settings and data stay.") }
 		else {
-			note = p.own ?i18n.tr("Atelier removes itself from your computer. Your settings and data stay."): fmt.temp(i18n.tr("Atelier removes {} from your computer. Your settings and data stay."), p.name)
+			note = i18n.tr("Your settings and data stay.")
 			if app.uninstall_running {
-				note = fmt.temp(i18n.tr("{} is open. Atelier closes it and removes it from your computer. Your settings and data stay."), p.name)
+				note = i18n.tr("The program is open. Your settings and data stay.")
 				act  = i18n.tr("Close and uninstall")
 			}
 		}
