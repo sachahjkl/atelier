@@ -1,13 +1,79 @@
-#+build !darwin
 #module atelier
 
 #import "std:collections"
 #import "std:memory"
 #import "std:slice"
+#import "std:strings"
 #import "std:testing"
 config :: #import "trame:config"
+#import "trame:host"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
+
+@(test)
+palette_publishes_late_and_replaced_catalogues :: proc(t: ^testing.T) {
+	first       := [1]Program {{slug = "first", name = "First fixture"}}
+	second      := [1]Program {{slug = "second", name = "Second fixture"}}
+	initial     := Bundle {programs = first[:]}
+	replacement := Bundle {programs = second[:]}
+	app         := App {bundle_loading = true, demo = true}
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{ title = APP_TITLE, size = WINDOW_SIZE, headless = true }, proc(h: ^host.Host, _: host.Vec2) {
+				app := (^App)(h.user)
+				if ui.views_frame(&app.views) {
+					actions_keys(app)
+					actions_build(app)
+				}
+			}, &app)) do return
+	defer {
+		app_stop(&app)
+		memory.free(app.rows)
+		memory.free(app.programs)
+	}
+	ui.set_views(&app.main.state, &app.views)
+	palette_init(&app)
+
+	size := host.Vec2 {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}
+	host.host_build(&app.main, size, {}, 0)
+	if !testing.expect_value(t, app.palette_state.table.count, len(Action)) do return
+	app.bundle, app.bundle_loading, app.known = &initial, false, true
+	app_bundle_rows(&app)
+	action_run(&app, .Next)
+	// Row zero belongs to Atelier. The synthetic program uses the next command slot.
+	program_row :: 1
+	command_index :: len(Action) + program_row
+	app.rows[program_row].status = {state = .Current, program = strings.clone("fixture path") or_else ""}
+	// Shortcut setup can publish the new commands before the palette opens.
+	host.host_build(&app.main, size, {}, 0)
+	palette_show(&app)
+	host.host_build(&app.main, size, {}, 0)
+	ps := &app.palette_state
+	if !testing.expect_value(t, ps.table.count, len(Action) + len(app.rows)) do return
+	if !testing.expect_value(t, ps.disabled.count, ps.table.count) do return
+	testing.expect_value(t, ps.table.data[command_index].id, "open.first")
+	testing.expect(t, ps.disabled.data[len(Action)] && !ps.disabled.data[command_index])
+	testing.expect_value(t, app.palette.commands.disabled.count, ps.table.count)
+	version := ps.version
+
+	// Keep the first snapshot alive as the second is published. Both have the same size.
+	old_rows, old_programs := app.rows, app.programs
+	defer {
+		status_destroy(&old_rows[program_row].status)
+		memory.free(old_rows)
+		memory.free(old_programs)
+	}
+	app.bundle = &replacement
+	app_bundle_rows(&app)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect_value(t, ps.table.count, ps.disabled.count)
+	testing.expect_value(t, ps.table.data[command_index].id, "open.second")
+	testing.expect_value(t, ps.table.data[command_index].label, "Open Second fixture")
+	testing.expect(t, ps.disabled.data[command_index] && ps.version > version)
+	testing.expect(t, app.palette.commands.disabled.data[command_index])
+	version = ps.version
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect_value(t, ps.version, version)
+}
 
 @(test)
 open_requires_a_usable_install :: proc(t: ^testing.T) {

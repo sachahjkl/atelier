@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The window's build: a header (atelier's logo, its name, the steps), the step's view in a scroll view, the step's
@@ -52,6 +51,7 @@ view_build :: proc(h: ^host.Host, _: host.Vec2) {
 // dialog), then the settings' or the steps'.
 @(private = "file")
 view_keys :: proc(app: ^App) {
+	#if MACOS { darwin_menu_read(app) }
 	window_keys(app)
 	if ui.views_hold_keys(&app.views) do return // (a dialog has the keyboard)
 	if app.settings_open { settings_keys(app); return }
@@ -80,7 +80,7 @@ build_page :: proc(app: ^App, em: f32) {
 			ui.space(ui.PAGE_MARGIN)
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 			if ui.column(id = "###step") {
-				if app.bundle == nil {
+				if app.bundle == nil && !MACOS {
 					no_bundle_view(app, em)
 				} else {
 					switch current_step(app) {
@@ -218,8 +218,13 @@ icon_paragraph :: proc(em: f32, id, glyph, text, tone: string) {
 
 @(private = "file")
 no_bundle_view :: proc(app: ^App, em: f32) {
+	if app.bundle_loading {
+		icon_paragraph(em, "###bundle_loading", lucide.PACKAGE, i18n.tr("Reading the programs and licences…"), "weak")
+		return
+	}
 	if ui.card("", id = "###nobundle") {
 		text := app.bundle_error == .Bad_Manifest ?i18n.tr("The list of programs this copy of Atelier carries cannot be read: download Atelier again."): i18n.tr("This copy of Atelier carries no programs: build it with ateliertool package.")
+		if app.bundle_problem != "" { text = i18n.tr(app.bundle_problem) }
 		icon_paragraph(em, "###nobundle_text", lucide.ALERT_TRIANGLE, text, "bad")
 	}
 }
@@ -263,6 +268,7 @@ welcome_view :: proc(app: ^App, em: f32) {
 	}
 	// (the head says what atelier is and who makes it; the steps show the rest: no paragraph says it again)
 	ui.space(ui.GROUP_GAP)
+	if app.bundle == nil { no_bundle_view(app, em); return }
 	// (the programs carried, under their count: atelier is this window)
 	n := len(app.bundle.programs)
 	// (when it was made, as a person says it, in local time: "today 18:42", "Nov 10, 18:42". The clock's offset is the
@@ -311,7 +317,7 @@ programs_view :: proc(app: ^App, em: f32) {
 		ui.spacer(ui.fill())
 		// (the updater checks on its own thread: the button turns meanwhile)
 		checking := app.update_phase == .Checking
-		if ui.button("###check", i18n.tr("Check for updates"), lucide.REFRESH_CW, { icon_font = ui.lucide_icons(), quiet = true, disabled = !action_enabled(app, .Check_Updates) && !checking, busy = checking }).clicked { update_check_asked(app) }
+		if ui.button("###check", update_action_label(), lucide.REFRESH_CW, { icon_font = ui.lucide_icons(), quiet = true, disabled = !action_enabled(app, .Check_Updates) && !checking, busy = checking }).clicked { update_check_asked(app) }
 		ui.space(ui.CONTROL_GAP)
 		can := app.known
 		if ui.button("###all", i18n.tr("Select all"), lucide.CHECK, { icon_font = ui.lucide_icons(), quiet = true, disabled = !can }).clicked { select_all(app, true) }
@@ -385,7 +391,12 @@ nixos_notice :: proc(app: ^App, em: f32) {
 program_row :: proc(app: ^App, p: Program, r: ^Row, index: int, em: f32) {
 	if ui.card_row(fmt.temp("###program_{}", p.slug)) {
 		ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 2))})
-		if ui.disabled(!row_choosable(app, r^)) { ui.checkbox("###box", "", &r.ticked) }
+		if ui.disabled(!row_choosable(app, r^)) {
+			ui.a11y({name = fmt.temp(i18n.tr("Select {}"), p.name)})
+			was_ticked := r.ticked
+			ui.checkbox("###box", "", &r.ticked)
+			if r.ticked != was_ticked { app.palette_state.dirty = true }
+		}
 		ui.space(ui.ICON_GAP)
 		program_mark(r, em * MARK_EM, "###mark")
 		ui.space(ui.SPACE_3)
@@ -483,7 +494,7 @@ licences_view :: proc(app: ^App, em: f32) {
 		first = false
 		section_head(em, fmt.temp("###licences_{}", p.slug), fmt.temp("{} {}", p.name, p.version))
 		ui.space(ui.LINE_GAP)
-		if r.licences == nil {
+		if r.licences == nil && (!MACOS || i == 0) {
 			line_next()
 			if ui.row(.Center, id = fmt.temp("###licences_reading_{}", p.slug)) {
 				ui.spinner("###spin")
@@ -501,20 +512,28 @@ licences_view :: proc(app: ^App, em: f32) {
 		}
 
 		for l, k in p.licences {
-			if k >= len(r.licences) do break
+			if (!MACOS || i == 0) && k >= len(r.licences) do break
 			if k > 0 { ui.space(ui.ITEM_GAP) }
 			line_next()
-			if ui.row(.Center, id = fmt.temp("###licence_title_{}_{}", p.slug, k)) {
-				if ui.tags("weak") {
-					small_icon(em, lucide.FILE_TEXT, ui.color("text"))
-					ui.space(ui.ICON_GAP)
-					ui.next({width = ui.fill(), height = ui.px(math.round(em * ICON_LINE_EM)), text_pad = 0})
-					ui.label(fmt.temp("{}###title", l.title))
+			#if MACOS {
+				if !darwin_licence_title(app, i, k, l.title, p.slug) do continue
+			} else {
+				if ui.row(.Center, id = fmt.temp("###licence_title_{}_{}", p.slug, k)) {
+					if ui.tags("weak") {
+						small_icon(em, lucide.FILE_TEXT, ui.color("text"))
+						ui.space(ui.ICON_GAP)
+						ui.next({width = ui.fill(), height = ui.px(math.round(em * ICON_LINE_EM)), text_pad = 0})
+						ui.label(fmt.temp("{}###title", l.title))
+					}
 				}
 			}
 			ui.space(ui.SPACE_1)
+			text: string
+			#if MACOS {
+				if ui.column(id = fmt.temp("###licence_controls_{}_{}", p.slug, k)) { text = darwin_licence_text(app, i, k) }
+			} else { text = r.licences[k] }
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * TEXT_VIEW_EM)), radius = math.round(em * ui.shape_of(.Card))}) // (a well's corners are the theme's cards')
-			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) { text_scroll(em, fmt.temp("###licence_{}_{}", p.slug, k), r.licences[k]) }
+			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) { text_scroll(em, fmt.temp("###licence_{}_{}_{}", p.slug, k, r.licence_page[k]), text) }
 		}
 	}
 }
@@ -576,6 +595,11 @@ install_panel :: proc(app: ^App, em: f32) {
 		}
 		note = i18n.tr("Each one is in the applications menu, and updates itself.")
 	}
+	#if MACOS {
+		if app.stage != .Running && installed > 0 {
+			note = i18n.tr("The installed apps are in the Froment Software folder in your Applications folder.")
+		} else if app.stage != .Running { note = "" }
+	}
 	if ui.card("", id = "###progress") {
 		line_next()
 		if ui.row(.Center, id = "###count_row") {
@@ -595,8 +619,10 @@ install_panel :: proc(app: ^App, em: f32) {
 		ui.space(ui.LINE_GAP)
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * ui.SPACE_2))})
 		ui.progress("###bar", install_fraction(app))
-		ui.space(ui.SPACE_3)
-		if ui.tags("weak") { icon_paragraph(em, "###note", lucide.INFO, note, "") }
+		if note != "" {
+			ui.space(ui.SPACE_3)
+			if ui.tags("weak") { icon_paragraph(em, "###note", lucide.INFO, note, "") }
+		}
 	}
 }
 
@@ -639,14 +665,14 @@ install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 					// (atelier is open: an Open would start a second one, which hands itself over to this window)
 					if !p.own {
 						if ui.button("###open", i18n.tr("Open"), lucide.PLAY, { icon_font = ui.lucide_icons(), intent = .Success, disabled = r.status.program == "" }).clicked {
-							open_program(app, r.status.program)
+							open_program(app, index)
 						}
 					}
 				}
 			}
 		}
 		#partial switch r.result {
-		case .Installed: installed_lines(p, r^, indent, em)
+		case .Installed: installed_lines(app, index, r^, indent, em)
 		case .Failed: failure_lines(app, index, r, indent, em)
 		}
 	}
@@ -655,7 +681,7 @@ install_row :: proc(app: ^App, p: Program, index: int, r: ^Row, em: f32) {
 // Under an installed program's stepper: where it is. (that it is installed, the stepper's checks say; that it is in the
 // menu, the summary says once for all)
 @(private = "file")
-installed_lines :: proc(_: Program, r: Row, indent, em: f32) {
+installed_lines :: proc(app: ^App, index: int, r: Row, indent, em: f32) {
 	if r.status.program == "" do return
 	ui.space(ui.SPACE_1)
 	{
@@ -668,6 +694,9 @@ installed_lines :: proc(_: Program, r: Row, indent, em: f32) {
 				ui.space(ui.ICON_GAP)
 				ui.next({width = ui.fill(), height = ui.px(math.round(em * ICON_LINE_EM)), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.86)})
 				ui.label(fmt.temp("{}###where", r.status.program))
+			}
+			#if MACOS {
+				if ui.button("###reveal", i18n.tr("Show in Finder"), o = { quiet = true }).clicked { open_program(app, index, reveal = true) }
 			}
 		}
 	}

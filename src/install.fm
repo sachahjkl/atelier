@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The install of one program, on a worker (src/md/README.md, "The install of one program"): its file taken out of the

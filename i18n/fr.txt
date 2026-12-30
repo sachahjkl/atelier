@@ -31,6 +31,9 @@ fr Réglages
 en Atelier
 fr Atelier
 
+en View releases
+fr Voir les versions
+
 en Check for updates
 fr Rechercher des mises à jour
 
@@ -64,6 +67,12 @@ fr Les réglages ne peuvent pas être enregistrés
 en This licence cannot be read from the bundle.
 fr Cette licence ne peut pas être lue dans le paquet.
 
+en Atelier could not start the status check.
+fr Atelier n’a pas pu lancer la vérification de l’état.
+
+en Atelier could not start the pre-install check.
+fr Atelier n’a pas pu lancer la vérification avant l’installation.
+
 en This program is open: {}.
 en+ These programs are open: {}.
 fr Ce programme est ouvert : {}.
@@ -85,17 +94,26 @@ fr Retour
 en {} (Enter)
 fr {} (Entrée)
 
+en Atelier could not start the install.
+fr Atelier n’a pas pu lancer l’installation.
+
 en After its install, the program says: {}
 fr Après son installation, le programme indique : {}
+
+en Atelier could not start the removal check.
+fr Atelier n’a pas pu lancer la vérification avant la désinstallation.
+
+en Uninstall
+fr Désinstaller
+
+en Atelier moves {} to Trash. Your settings and data stay.
+fr Atelier place {} dans la corbeille. Vous conservez vos réglages et vos données.
 
 en Atelier removes itself from your computer. Your settings and data stay.
 fr Atelier se supprime de votre ordinateur. Vos réglages et vos données restent.
 
 en Atelier removes {} from your computer. Your settings and data stay.
 fr Atelier supprime {} de votre ordinateur. Vos réglages et vos données restent.
-
-en Uninstall
-fr Désinstaller
 
 en {} is open. Atelier closes it and removes it from your computer. Your settings and data stay.
 fr {} est ouvert. Atelier le ferme et le supprime de votre ordinateur. Vos réglages et vos données restent.
@@ -112,6 +130,9 @@ fr Annuler
 en {} uninstalled.
 fr {} désinstallé.
 
+en Atelier could not start the removal.
+fr Atelier n’a pas pu lancer la désinstallation.
+
 en {} could not be uninstalled: {}
 fr Impossible de désinstaller {} : {}
 
@@ -123,42 +144,6 @@ fr un fichier qui accompagne le programme est endommagé dans le paquet
 
 en a file that goes beside the program cannot be written to the scratch folder
 fr un fichier qui accompagne le programme ne peut pas être écrit dans le dossier de travail
-
-en Previous program
-fr Programme précédent
-
-en Next program
-fr Programme suivant
-
-en Previous licence
-fr Licence précédente
-
-en Next licence
-fr Licence suivante
-
-en Previous page
-fr Page précédente
-
-en Next page
-fr Page suivante
-
-en Read-only catalogue
-fr Catalogue en lecture seule
-
-en Reading macOS catalogue…
-fr Lecture du catalogue macOS…
-
-en Cannot load the macOS catalogue.
-fr Impossible de charger le catalogue macOS.
-
-en Program {} of {}
-fr Programme {} sur {}
-
-en Licence {} of {}
-fr Licence {} sur {}
-
-en Page {} of {}
-fr Page {} sur {}
 
 en this system names no cache folder
 fr ce système n'indique aucun dossier de cache
@@ -235,6 +220,90 @@ fr le fichier extrait ne peut pas être lu
 en the file taken out changed: its size or its SHA-256 differs
 fr le fichier extrait a changé : sa taille ou son SHA-256 diffère
 
+en The destination changed. Atelier did not replace it.
+fr La destination a changé. Atelier ne l’a pas remplacée.
+
+en The existing application could not be replaced safely.
+fr Impossible de remplacer l’application existante en toute sécurité.
+
+en The destination changed. Atelier restored the previous application.
+fr La destination a changé. Atelier a rétabli l’application précédente.
+
+en The destination changed. Recover the previous application from {}.
+fr La destination a changé. Récupérez l’application précédente dans {}.
+
+en Atelier could not check whether the program is open.
+fr Atelier n’a pas pu vérifier si le programme est ouvert.
+
+en Atelier cannot create the private Applications folder.
+fr Atelier ne peut pas créer votre dossier Applications privé.
+
+en Atelier cannot create a private staging directory.
+fr Atelier ne peut pas créer de dossier de travail privé.
+
+en Atelier could not remove the staging directory at {}.
+fr Atelier n’a pas pu supprimer le dossier de travail {}.
+
+en The approved disk image could not be verified.
+fr Impossible de vérifier l’image disque approuvée.
+
+en Atelier cannot create a mount point for the disk image.
+fr Atelier ne peut pas créer de point de montage pour l’image disque.
+
+en macOS could not open the disk image read-only.
+fr macOS n’a pas pu ouvrir l’image disque en lecture seule.
+
+en The disk image does not contain the approved application and version.
+fr L’image disque ne contient pas la version approuvée de l’application.
+
+en macOS did not approve this application's signature for installation.
+fr macOS a refusé la signature de cette application pour l’installation.
+
+en Atelier could not copy the application with its metadata.
+fr Atelier n’a pas pu copier l’application avec ses métadonnées.
+
+en Atelier could not clear the mount point at {}. If the disk image is still mounted, eject it in Finder.
+fr Atelier n’a pas pu supprimer le point de montage {}. Si l’image disque reste montée, éjectez-la dans le Finder.
+
+en The staged application's signature or version changed.
+fr La signature ou la version de l’application a changé dans le dossier de travail.
+
+en A newer version is installed. Atelier left it in place.
+fr Une version plus récente est installée. Atelier l’a conservée.
+
+en This version is already installed. Atelier left it in place.
+fr Cette version est déjà installée. Atelier l’a conservée.
+
+en The previous application changed. Atelier kept the staging directory at {}.
+fr L’application précédente a changé. Atelier a conservé le dossier de travail {}.
+
+en The installed application failed verification and was removed.
+fr La vérification de l’application installée a échoué. Atelier a supprimé l’application.
+
+en The installed application failed verification. Atelier restored the previous application.
+fr La vérification de l’application installée a échoué. Atelier a rétabli l’application précédente.
+
+en The installed application failed verification. Atelier kept the staging directory at {}.
+fr La vérification de l’application installée a échoué. Atelier a conservé le dossier de travail {}.
+
+en Atelier cannot use the private Applications folder.
+fr Atelier ne peut pas utiliser votre dossier Applications privé.
+
+en The application is no longer installed.
+fr L’application n’est plus installée.
+
+en The destination changed. Atelier did not remove it.
+fr La destination a changé. Atelier ne l’a pas supprimée.
+
+en Atelier could not move the application.
+fr Atelier n’a pas pu déplacer l’application.
+
+en Atelier could not move the application to Trash. It restored the application.
+fr Atelier n’a pas pu placer l’application dans la corbeille. Il l’a remise à sa place.
+
+en Atelier could not restore the application. Recover it from {}.
+fr Atelier n’a pas pu rétablir l’application. Récupérez-la dans {}.
+
 en App manager
 fr Gestionnaire d'applications
 
@@ -300,6 +369,9 @@ fr Retour aux étapes
 en Licences
 fr Licences
 
+en Reading the programs and licences…
+fr Lecture des programmes et des licences…
+
 en The list of programs this copy of Atelier carries cannot be read: download Atelier again.
 fr La liste des programmes de cette copie d'Atelier ne peut pas être lue : téléchargez Atelier à nouveau.
 
@@ -333,6 +405,9 @@ fr Ce système est NixOS : Nix est la meilleure installation, il met les program
 
 en Copied
 fr Copié
+
+en Select {}
+fr Sélectionner {}
 
 en {} available
 fr {} disponible
@@ -372,6 +447,9 @@ fr+ Terminé : {} programmes sont installés.
 en {} installed, {} failed.
 fr {} installés, {} en échec.
 
+en The installed apps are in the Froment Software folder in your Applications folder.
+fr Les applications installées se trouvent dans le sous-dossier Froment Software de votre dossier Applications.
+
 en Retry the failed ones
 fr Réessayer celles qui ont échoué
 
@@ -380,6 +458,9 @@ fr Réessayer
 
 en Open
 fr Ouvrir
+
+en Show in Finder
+fr Afficher dans le Finder
 
 en Details
 fr Détails
@@ -416,3 +497,24 @@ fr À réparer
 
 en Cannot be read here: {}
 fr Illisible ici : {}
+
+en Previous page
+fr Page précédente
+
+en Page {} of {}
+fr Page {} sur {}
+
+en Next page
+fr Page suivante
+
+en Atelier could not check the installed application.
+fr Atelier n’a pas pu vérifier l’application installée.
+
+en Atelier could not open the approved application at its installed path.
+fr Atelier n’a pas pu ouvrir l’application approuvée à son emplacement d’installation.
+
+en Install Atelier by dragging Atelier.app from its signed disk image into Applications.
+fr Pour installer Atelier, faites glisser Atelier.app depuis son image disque signée vers le dossier Applications.
+
+en Atelier installs approved programs in the Froment Software folder in your Applications folder. Get a newer Atelier package to update the catalogue.
+fr Atelier installe les programmes approuvés dans le sous-dossier Froment Software de votre dossier Applications. Pour actualiser le catalogue, téléchargez une version plus récente d’Atelier.

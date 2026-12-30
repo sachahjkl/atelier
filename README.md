@@ -73,6 +73,10 @@ Atelier is one more program of the suite: its own title bar, its settings (Ctrl+
 
 ## Download
 
+On Apple Silicon, a development build uses the same wizard to browse a local catalogue and review notices. The macOS
+installer needs an approved catalogue embedded in the application bundle. The approval list is empty, and the release
+workflow publishes no macOS download. See [macOS development](docs/development.md#the-macos-catalogue).
+
 From the [releases](https://github.com/sachahjkl/atelier/releases/latest):
 
 - **Windows** 10 and 11 (x64): `atelier-<version>-windows-x64.exe`. Start it.

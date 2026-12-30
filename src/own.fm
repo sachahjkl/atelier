@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // atelier's own row (src/md/README.md, "atelier's own row"): atelier is the first program of the list, so that the

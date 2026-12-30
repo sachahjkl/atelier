@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The demo (--demo): made-up states for the programs of a real bundle, for the pictures of the site. Nothing of the

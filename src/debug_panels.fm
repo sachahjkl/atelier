@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The debug panels (trame:debug, Ctrl+Alt+Shift+D in a build with the devtools): atelier's own state, and acts that run
@@ -59,12 +58,14 @@ programs_debug :: proc(app: ^App) {
 		// (the section's end is deferred to its block: the block form, never an early continue)
 		if debug.section(p.name, open = false) {
 			watch_val("carried", p.version)
+			state, ticked := r.status.state, r.ticked
 			debug.choice("state", &r.status.state)
 			watch_val("installed", r.status.installed)
 			watch_val("program", r.status.program)
 			watch_val("running", r.status.running)
 			watch_val("by nix", r.status.by_nix)
 			debug.toggle("ticked", &r.ticked)
+			if state != r.status.state || ticked != r.ticked { app.palette_state.dirty = true }
 			watch_val("uninstalling", r.uninstalling)
 			watch_val("result", r.result)
 			watch_val("phase", r.phase)
@@ -85,7 +86,7 @@ bundle_debug :: proc(app: ^App) {
 	watch_val("made", b.made)
 	watch_val("schema", b.schema)
 	watch_val("programs", len(b.programs))
-	if debug.act("Delete the files taken out") { scratch_drop(app) }
+	#if !MACOS { if debug.act("Delete the files taken out") { scratch_drop(app) } }
 }
 
 @(private = "file")

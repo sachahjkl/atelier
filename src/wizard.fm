@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 #import "std:memory"
@@ -176,6 +175,7 @@ uninstall_ask_next :: proc(u: Uninstall_Ask, event: Uninstall_Event) -> Uninstal
 
 // One program of the bundle in the window: its box, its state, its logo, its licences' texts and its install.
 Row :: struct {
+	licence_page: [CATALOGUE_LICENCE_COUNT_LIMIT]int,
 	ticked:       bool,
 	uninstalling: bool, // Programs: an uninstall worker is running for this row
 	status:       Status, // its strings owned

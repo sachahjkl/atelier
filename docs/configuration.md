@@ -1,6 +1,6 @@
 # Configuration
 
-Every setting of Atelier is a preference: a name, a type, a default value and limits. Read them all with their values:
+Every setting of Atelier is a preference: a name, a type, a default value and limits. On Linux and Windows, read their values:
 
 ```sh
 atelier prefs
@@ -41,6 +41,10 @@ saved.
 `update.auto` applies to the installed Atelier only: it downloads the new release, with the new versions of the programs
 it carries. `general.menu` and `general.autostart` are the install's (its dialog, the Installation page,
 `atelier --install`).
+
+On macOS, use the Settings window or the command palette. The Installation page explains how to install Atelier
+from its disk image and find a newer release. The executable installer and automatic updater settings apply to Linux and Windows.
+Changes in a window opened with `--bundle` do not overwrite the usual window's preferences.
 
 ## Atelier's own
 

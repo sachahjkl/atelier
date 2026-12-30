@@ -101,6 +101,12 @@ manifest_beside :: proc(program: []u8, beside_size: int, beside_sha: string) -> 
 
 @(test)
 what_goes_beside_a_program_is_taken_out_checked :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, check_beside_files, t)
+}
+
+@(private = "file")
+check_beside_files :: proc(data: rawptr) {
+	t       := (^testing.T)(data)
 	dir     := testkit.temp_folder(t, "atelier") // (its cleanup frees it)
 	program := transmute([]u8) string("the program's bytes")
 	dll     := transmute([]u8) string("MZ the library's bytes")

@@ -200,3 +200,40 @@ catalogue_reader_enforces_licence_budgets :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(catalogue.programs), expected_programs)
 	}
 }
+
+@(test)
+catalogue_approval_requires_pinned_notices_and_embedded_source :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-approval")
+	file   := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	digest := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, "Second notice")
+	catalogue, problem := catalogue_open(file)
+	if !testing.expect_value(t, problem, "") do return
+	defer catalogue_destroy(&catalogue)
+	bundle  := catalogue.backing
+	entry   := catalogue.programs[0]
+	program := entry.program
+	pins := []Darwin_Install_Pin {{
+			slug = program.slug, name = program.name, version = program.version, repository = program.repository,
+			image = program.file, sha256 = program.sha256, requirement = "fixture requirement",
+			app = "First.app", identifier = "org.example.first", executable = "first",
+			notices = {{program.licences[0].file, program.licences[0].title, entry.licences[0].sha256}},
+		}}
+	_, reason := darwin_install_pin(bundle, program, pins)
+	testing.expect_value(t, reason, DARWIN_EXTERNAL_REFUSAL)
+	bundle.embedded = true
+	_, reason       = darwin_install_pin(bundle, program)
+	testing.expect_value(t, reason, DARWIN_APPROVAL_REFUSAL)
+	_, reason = darwin_install_pin(bundle, program, pins)
+	testing.expect_value(t, reason, "")
+	notice := pins[0].notices[0]
+	pins[0].notices[0].title = "A different notice title"
+	_, reason = darwin_install_pin(bundle, program, pins)
+	testing.expect_value(t, reason, DARWIN_APPROVAL_REFUSAL)
+	pins[0].notices[0]        = notice
+	pins[0].notices[0].sha256 = digest
+	_, reason = darwin_install_pin(bundle, program, pins)
+	testing.expect_value(t, reason, DARWIN_APPROVAL_REFUSAL)
+	_, reason = darwin_install_pin(bundle, own_program(), pins)
+	testing.expect_value(t, reason, DARWIN_SELF_REFUSAL)
+}

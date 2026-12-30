@@ -1,0 +1,372 @@
+#module atelier
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "std:testing"
+time :: #import "std:temporal"
+config :: #import "trame:config"
+crash :: #import "trame:crash"
+#import "trame:host"
+fsx :: #import "trame:fsx"
+prefs_page :: #import "trame:prefs_page"
+tasks :: #import "trame:tasks"
+#import "trame:ui"
+testkit :: #import "trame:testkit"
+update :: #import "trame:update"
+
+@(test)
+catalogue_uses_the_app_resources_without_reading_the_executable :: proc(t: ^testing.T) {
+	root      := testkit.temp_folder(t, "atelier-app")
+	contents  := path.join(root, "Atelier.app", "Contents", allocator = context.temp_allocator)
+	resources := path.join(contents, "Resources", allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory_all(resources), os.Error.None)
+	executable := path.join(contents, "MacOS", APP_NAME, allocator = context.temp_allocator)
+	packaged   := path.join(resources, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	digest     := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	catalogue_fixture(t, packaged, CATALOGUE_PLATFORM, "two", digest, "Second notice")
+
+	resource_path := darwin_catalogue_path(executable)
+	// A backslash can occur in an executable name but cannot separate bundle directories.
+	native_executable := path.join(contents, "MacOS", `Atelier\preview`, allocator = context.temp_allocator, syntax = .Native)
+	foreign_layout    := path.join(contents, `other\MacOS`, APP_NAME, allocator = context.temp_allocator, syntax = .Native)
+	testing.expect_value(t, darwin_catalogue_path(native_executable), packaged)
+	testing.expect_value(t, darwin_catalogue_path(foreign_layout), "")
+	testing.expect_value(t, resource_path, packaged)
+	testing.expect_value(t, darwin_catalogue_path(path.join(root, APP_NAME, allocator = context.temp_allocator)), "")
+	catalogue, problem := catalogue_open(resource_path)
+	defer catalogue_destroy(&catalogue)
+	testing.expect_value(t, problem, "")
+	entry := catalogue_select(&catalogue, 1)
+	if testing.expect(t, entry != nil) { testing.expect_value(t, entry.program.slug, "two") }
+	testing.expect_value(t, run_darwin({"--bundle", packaged, "list"}), 0)
+	testing.expect_value(t, run_darwin({"--bundle", packaged, "show", "two"}), 0)
+}
+
+// Fit the normal wizard's controls and licence pane without requiring WindowServer.
+CATALOGUE_WIZARD_TEST_SIZE :: [820, 640]
+// The refusal performs no disk I/O. Allow time for both tasks on a busy test machine.
+CATALOGUE_WIZARD_TEST_WAIT :: 5 * time.Second
+
+@(test)
+inspection_does_not_open_the_normal_profile :: proc(t: ^testing.T) {
+	temp := context.temp_allocator
+	home := testkit.temp_folder(t, "atelier-profile")
+	saved_home, had_home := os.lookup_env("HOME", temp)
+	if !testing.expect_value(t, os.set_env("HOME", home), os.Error.None) do return
+	defer if had_home { _ = os.set_env("HOME", saved_home) } else { _ = os.unset_env("HOME") }
+
+	normal: Darwin_Startup
+	if !testkit.run_worker(t, proc(data: rawptr) { darwin_profile_open((^Darwin_Startup)(data)) }, &normal) do return
+	defer prefs_page.program_files_destroy(&normal.options.files)
+	defer config.prefs_destroy(&normal.prefs)
+	files       := normal.options.files
+	home_prefix := strings.concatenate({home, "/"}, temp) or_else ""
+	if !testing.expect(t, home_prefix != "" && strings.has_prefix(files.state_dir, home_prefix)) do return
+	crashes := crash.default_report_dir(APP_FOLDER, temp)
+	if !testing.expect(t, strings.has_prefix(crashes, home_prefix)) do return
+	if !testing.expect_value(t, os.make_directory_all(crashes), os.Error.None) do return
+	clean_end := path.join(crashes, crash.CLEAN_END_FILE, allocator = temp)
+	crash_marker :: "Fixture clean-end record"
+	if !testing.expect_value(t, os.write_entire_file(clean_end, transmute([]u8) crash_marker), os.Error.None) do return
+	previous_report_dir := strings.clone(crash.report_dir(), temp) or_else ""
+
+	if !profile_window_fixture(t, files, &normal.prefs, false) do return
+	history := testkit.read_fixture(t, files.palette_choices)
+	defer memory.free(history, os.heap_allocator())
+	testing.expect(t, strings.contains(transmute(string) history, "command:about"))
+	views := testkit.read_fixture(t, files.views)
+	defer memory.free(views, os.heap_allocator())
+
+	// Startup must select memory-only files without opening this dummy catalogue path.
+	{
+		inspection := Darwin_Startup {options = {bundle = "fixture.zip"}}
+		if !testkit.run_worker(t, darwin_startup, &inspection) do return
+		defer _ = testkit.run_worker(t, darwin_shutdown, &inspection)
+		testing.expect(t, !inspection.forwarded && inspection.problem == "" && !inspection.start.session)
+		testing.expect_value(t, crash.report_dir(), previous_report_dir)
+		testing.expect_value(t, inspection.options.files.palette_choices, "")
+		testing.expect_value(t, inspection.options.files.views, "")
+		if !profile_window_fixture(t, inspection.options.files, &inspection.prefs, false) do return
+	}
+
+	for fixture in ([]struct { path, before: string } {
+			{files.palette_choices, transmute(string) history},
+			{files.views, transmute(string) views},
+			{clean_end, crash_marker},
+		}) {
+		after := testkit.read_fixture(t, fixture.path)
+		testing.expect_value(t, transmute(string) after, fixture.before)
+		memory.free(after, os.heap_allocator())
+	}
+
+	_ = profile_window_fixture(t, files, &normal.prefs, true)
+}
+
+@(test)
+catalogue_darwin_uses_shared_wizard_and_refuses_unapproved_install :: proc(t: ^testing.T) {
+	first_program\ _row :: 1 // Atelier itself is row zero.
+	paged_notice\  _row :: first_program_row + 1
+	folder     := testkit.temp_folder(t, "atelier-wizard")
+	file       := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	digest     := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	first_page := strings.repeat("a", CATALOGUE_PAGE_BYTES, context.temp_allocator) or_else ""
+	notice     := strings.concatenate({first_page, "Second notice"}, context.temp_allocator) or_else ""
+	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, notice)
+	catalogue, problem := catalogue_open(file)
+	if !testing.expect_value(t, problem, "") do return
+	defer catalogue_destroy(&catalogue)
+	app := App {bundle = catalogue.backing, .catalogue, known = true}
+	prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL - {.Update},
+		standard_defaults(), {PREF_DEFS[:]}, nil)
+	defer config.prefs_destroy(&app.prefs)
+	previous_app := the_app
+	the_app       = &app
+	defer the_app = previous_app
+	app_bundle_rows(&app)
+	defer {
+		for &row in app.rows { row_destroy(&row) }
+
+		memory.free(app.rows)
+		memory.free(app.programs)
+	}
+	app.rows[0].licences = own_licence_texts()
+	app.rows[paged_notice_row].status = darwin_status(app.bundle, app.programs[paged_notice_row])
+	// With no write authority, the row can still be selected to read its notices.
+	// Exercise the real refusal before any per-user folder, process or mount is accessed.
+	status, refusal := darwin_install(app.bundle, app.programs[paged_notice_row], nil, nil)
+	defer status_destroy(&status)
+	defer memory.free(refusal)
+	testing.expect_value(t, refusal, DARWIN_EXTERNAL_REFUSAL)
+	testing.expect_value(t, app.rows[paged_notice_row].status.state, State.Unknown)
+	// Exercise the embedded path against the production table without adding an approval.
+	app.bundle.embedded = true
+	row := &app.rows[paged_notice_row]
+	status_destroy(&row.status)
+	row.status = darwin_status(app.bundle, app.programs[paged_notice_row])
+	testing.expect_value(t, row.status.state, State.Unknown)
+	testing.expect_value(t, row.status.reason, DARWIN_APPROVAL_REFUSAL)
+	testing.expect(t, !row_uninstallable(&app, row^))
+
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{title = APP_TITLE, size = CATALOGUE_WIZARD_TEST_SIZE, headless = true}, view_build, &app)) do return
+	defer host.host_close(&app.main)
+	defer prefs_page.destroy(&app.settings_page)
+	ui.views_init(&app.views, {})
+	ui.set_views(&app.main.state, &app.views)
+	defer ui.views_destroy(&app.views)
+	palette_init(&app)
+	defer palette_destroy(&app)
+	app.batch  = collections.array_make(int, len(app.rows), context.temp_allocator)
+	app.asking = collections.array_make(int, len(app.rows), context.temp_allocator)
+	size      := host.Vec2 {f32(CATALOGUE_WIZARD_TEST_SIZE[0]), f32(CATALOGUE_WIZARD_TEST_SIZE[1])}
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, ui.box_find(&app.main.state, "welcome_list") != nil)
+	action_run(&app, .Settings)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, app.settings_open)
+	options := settings_options(&app)
+	testing.expect(t, options.install == nil && options.updater == nil)
+	action_run(&app, .Install_Atelier)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, ui.box_find(&app.main.state, "releases") != nil)
+	testing.expect(t, !action_enabled(&app, .Update_Suite))
+	action_run(&app, .Settings)
+	palette_show(&app)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, ui.palette_is_open(&app.palette))
+	palette_show(&app)
+	welcome_next :: "next:0:0" // The first shared action belongs to the initial wizard page and serial.
+	testing.expect(t, darwin_menu_action(&app, welcome_next) == Action.Next)
+	action_run(&app, .Next)
+	testing.expect(t, darwin_menu_action(&app, welcome_next) == nil)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, ui.box_find(&app.main.state, "program_two") != nil)
+	testing.expect(t, row_choosable(&app, row^))
+	testing.expect(t, !program_openable(&app, paged_notice_row))
+	action_run(&app, .Select_All)
+	testing.expect(t, row.ticked)
+	action_run(&app, .Select_None)
+	testing.expect(t, !action_enabled(&app, .Next))
+	row.ticked = true
+	action_run(&app, .Next)
+	testing.expect_value(t, app.licence_row, paged_notice_row)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect(t, ui.box_find(&app.main.state, "licences_two") != nil)
+	testing.expect(t, ui.box_find(&app.main.state, "next_page") != nil)
+	testing.expect(t, action_enabled(&app, .Accept_Install))
+	action_run(&app, .Accept_Install)
+	testing.expect_value(t, current_step(&app), Step.Checking)
+	if !testing.expect(t, tasks.wait_rest(ui.chores(), CATALOGUE_WIZARD_TEST_WAIT)) do return
+	ui.drain_posts(&app.main.state)
+	if !testing.expect(t, tasks.wait_rest(ui.chores(), CATALOGUE_WIZARD_TEST_WAIT)) do return
+	ui.drain_posts(&app.main.state)
+	host.host_build(&app.main, size, {}, 0)
+	testing.expect_value(t, current_step(&app), Step.Installing)
+	testing.expect_value(t, row.result, Result.Failed)
+	testing.expect_value(t, row.output, DARWIN_APPROVAL_REFUSAL)
+	testing.expect_value(t, app.rows[first_program_row].result, Result.None)
+}
+
+@(test)
+catalogue_darwin_layout_refuses_a_link_in_an_application :: proc(t: ^testing.T) {
+	folder     := testkit.temp_folder(t, "atelier-layout")
+	executable := "fixture"
+	contents   := path.join(folder, "Contents", allocator = context.temp_allocator)
+	code       := path.join(contents, "MacOS", allocator = context.temp_allocator)
+	binary     := path.join(code, executable, allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory_all(code), os.Error.None)
+	testing.expect_value(t, os.write_entire_file(binary, {}), os.Error.None)
+	testing.expect_value(t, os.chmod(binary, os.Permissions_Default_Directory), os.Error.None)
+	testing.expect_value(t, os.write_entire_file(path.join(contents, "Info.plist", allocator = context.temp_allocator), {}), os.Error.None)
+	testing.expect(t, darwin_app_layout(folder, executable))
+	testing.expect_value(t, os.symlink(binary, path.join(contents, "link", allocator = context.temp_allocator)), os.Error.None)
+	testing.expect(t, !darwin_app_layout(folder, executable))
+}
+
+@(test)
+catalogue_darwin_publish_preserves_an_unrelated_destination :: proc(t: ^testing.T) {
+	folder      := testkit.temp_folder(t, "atelier-publish")
+	staged      := path.join(folder, "staged-fixture", allocator = context.temp_allocator)
+	destination := path.join(folder, "published-fixture", allocator = context.temp_allocator)
+	unrelated   := path.join(folder, "unrelated-fixture", allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory(staged), os.Error.None)
+	volume, index, present := fsx.entry_identity(staged)
+	if !testing.expect(t, present) do return
+	keep, problem := darwin_publish_app(staged, destination, nil)
+	testing.expect(t, !keep)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, os.make_directory(staged), os.Error.None)
+	keep, problem = darwin_publish_app(staged, destination, Darwin_Entry_Identity {volume, index})
+	testing.expect(t, !keep)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, os.rename_new(destination, unrelated), os.Error.None)
+	testing.expect_value(t, os.make_directory(destination), os.Error.None)
+	unrelated_volume, unrelated_index, unrelated_present := fsx.entry_identity(destination)
+	if !testing.expect(t, unrelated_present) do return
+	keep, problem = darwin_publish_app(staged, destination, Darwin_Entry_Identity {volume, index})
+	testing.expect(t, !keep && problem != "")
+	keep, problem = darwin_publish_app(staged, destination, nil)
+	testing.expect(t, !keep && problem != "")
+	final_volume, final_index, final_present := fsx.entry_identity(destination)
+	testing.expect(t, final_present && unrelated_volume == final_volume && unrelated_index == final_index)
+}
+
+@(test)
+catalogue_darwin_rollback_restores_only_verified_entries :: proc(t: ^testing.T) {
+	folder      := testkit.temp_folder(t, "atelier-rollback")
+	staged      := path.join(folder, "staged-fixture", allocator = context.temp_allocator)
+	destination := path.join(folder, "published-fixture", allocator = context.temp_allocator)
+	backup      := path.join(folder, "backup-fixture", allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory(staged), os.Error.None)
+	testing.expect_value(t, os.make_directory(destination), os.Error.None)
+	new_volume, new_index, new_present := fsx.entry_identity(staged)
+	old_volume, old_index, old_present := fsx.entry_identity(destination)
+	if !testing.expect(t, new_present && old_present) do return
+	installed     := Darwin_Entry_Identity {new_volume, new_index}
+	previous      := Darwin_Entry_Identity {old_volume, old_index}
+	keep, problem := darwin_publish_app(staged, destination, previous)
+	if !testing.expect(t, !keep && problem == "") do return
+
+	testing.expect_value(t, os.rename_new(staged, backup), os.Error.None)
+	testing.expect_value(t, os.make_directory(staged), os.Error.None)
+	testing.expect(t, !darwin_rollback_app(staged, destination, installed, previous))
+	testing.expect_value(t, os.remove(staged), os.Error.None)
+	testing.expect_value(t, os.rename_new(backup, staged), os.Error.None)
+	testing.expect(t, darwin_rollback_app(staged, destination, installed, previous))
+	volume, index, present := fsx.entry_identity(destination)
+	testing.expect(t, present && volume == old_volume && index == old_index)
+
+	testing.expect_value(t, os.rename_new(destination, backup), os.Error.None)
+	keep, problem = darwin_publish_app(staged, destination, nil)
+	if !testing.expect(t, !keep && problem == "") do return
+	testing.expect(t, darwin_rollback_app(staged, destination, installed, nil))
+	_, _, present = fsx.entry_identity(destination)
+	testing.expect(t, !present)
+}
+
+@(test)
+catalogue_darwin_removal_restores_on_trash_failure_without_replacing_a_collision :: proc(t: ^testing.T) {
+	published :: "published-fixture"
+	folder      := testkit.temp_folder(t, "atelier-remove")
+	staged      := path.join(folder, "staged-fixture", allocator = context.temp_allocator)
+	destination := path.join(folder, published, allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory(destination), os.Error.None)
+	volume, index, present := fsx.entry_identity(destination)
+	if !testing.expect(t, present) do return
+	expected := Darwin_Entry_Identity {volume, index}
+	failure  := darwin_remove_app(destination, staged, expected, proc(_: string) -> bool { return false })
+	testing.expect(t, failure != "")
+	actual_volume, actual_index, actual_present := fsx.entry_identity(destination)
+	testing.expect(t, actual_present && actual_volume == volume && actual_index == index)
+	_, _, present = fsx.entry_identity(staged)
+	testing.expect(t, !present)
+
+	failure = darwin_remove_app(destination, staged, expected, proc(staged: string) -> bool {
+			collision := path.join(path.parent(staged), published, allocator = context.temp_allocator)
+			_ = os.write_entire_file(collision, {})
+			return false
+		})
+	testing.expect(t, failure != "")
+	info, error := os.lstat(destination, context.temp_allocator)
+	testing.expect(t, error == .None && info.type == .Regular)
+	actual_volume, actual_index, actual_present = fsx.entry_identity(staged)
+	testing.expect(t, actual_present && actual_volume == volume && actual_index == index)
+}
+
+@(test)
+catalogue_darwin_copies_quarantine_without_replacing_existing_metadata :: proc(t: ^testing.T) {
+	folder      := testkit.temp_folder(t, "atelier-quarantine")
+	source      := path.join(folder, "source.txt", allocator = context.temp_allocator)
+	destination := path.join(folder, "destination.txt", allocator = context.temp_allocator)
+	testing.expect_value(t, os.write_entire_file(source, {}), os.Error.None)
+	testing.expect_value(t, os.write_entire_file(destination, {}), os.Error.None)
+	source\    _name := strings.clone_to_cstring(source, context.temp_allocator) or_else nil
+	destination_name := strings.clone_to_cstring(destination, context.temp_allocator) or_else nil
+	if !testing.expect(t, source_name != nil && destination_name != nil) do return
+	testing.expect(t, darwin_keep_quarantine(source, destination))
+	// Both values are inert four-field quarantine records for files that are never executed.
+	incoming :: "0081;00000000;AtelierFixture;"
+	retained :: "0081;00000000;ExistingFixture;"
+	set_record :: proc(file: cstring, record: string) -> i32 {
+		return darwin_set_extended_attribute(file, DARWIN_QUARANTINE_ATTRIBUTE, raw_data(record),
+			len(record), 0, DARWIN_ATTRIBUTE_NO_FOLLOW)
+	}
+
+	get_record :: proc(file: cstring) -> string {
+		bytes := memory.make_slice(u8, DARWIN_QUARANTINE_LIMIT, context.temp_allocator) or_else nil
+		count := darwin_get_extended_attribute(file, DARWIN_QUARANTINE_ATTRIBUTE, raw_data(bytes),
+			len(bytes), 0, DARWIN_ATTRIBUTE_NO_FOLLOW)
+		if count < 0 || count > len(bytes) do return ""
+		return transmute(string) bytes[:count]
+	}
+	if !testing.expect_value(t, set_record(source_name, incoming), 0) do return
+	incoming_record := get_record(source_name)
+	if !testing.expect(t, incoming_record != "") do return
+	testing.expect(t, darwin_keep_quarantine(source, destination))
+	testing.expect_value(t, get_record(destination_name), incoming_record)
+	if !testing.expect_value(t, set_record(destination_name, retained), 0) do return
+	expected := get_record(destination_name)
+	testing.expect(t, expected != "" && expected != incoming_record)
+	testing.expect(t, darwin_keep_quarantine(source, destination))
+	testing.expect_value(t, get_record(destination_name), expected)
+}
+
+@(test)
+catalogue_darwin_checks_packaging_link_and_clears_an_empty_mount_point :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-volume")
+	mount  := path.join(folder, "volume", allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory(mount), os.Error.None)
+	app :: "Fixture.app"
+	link := path.join(mount, "Applications", allocator = context.temp_allocator)
+	testing.expect_value(t, os.make_directory(path.join(mount, app, allocator = context.temp_allocator)), os.Error.None)
+	testing.expect(t, !darwin_mount_layout(mount, app))
+	testing.expect_value(t, os.symlink("/Applications", link), os.Error.None)
+	testing.expect(t, darwin_mount_layout(mount, app))
+	testing.expect_value(t, os.remove(link), os.Error.None)
+	testing.expect_value(t, os.remove(path.join(mount, app, allocator = context.temp_allocator)), os.Error.None)
+	testing.expect(t, darwin_clear_mount(mount, false))
+	testing.expect(t, darwin_clear_mount(mount, false))
+}

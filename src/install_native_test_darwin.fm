@@ -1,0 +1,213 @@
+#module atelier
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "std:testing"
+fsx :: #import "trame:fsx"
+process :: #import "trame:process"
+testkit :: #import "trame:testkit"
+
+#if #config(TRAME_DARWIN_DESKTOP_TEST, false) {
+	@(private = "file") NATIVE_FIXTURE_APP :: "Atelier Install Fixture.app"
+	@(private = "file") NATIVE_FIXTURE_EXECUTABLE :: "atelier-install-fixture"
+	@(private = "file") NATIVE_FIXTURE_IDENTIFIER :: "software.froment.atelier.install-fixture"
+	@(private = "file") NATIVE_FIXTURE_REQUIREMENT :: "identifier \"" + NATIVE_FIXTURE_IDENTIFIER + "\""
+	@(private = "file") NATIVE_FIXTURE_RESOURCE :: "Contents/Resources/marker.txt"
+	// Synthetic record with no source URL. The fixture is never opened.
+	@(private = "file") NATIVE_FIXTURE_QUARANTINE :: "0081;00000000;AtelierFixture;"
+	// Distinct modes expose a replacement or a rollback that changes the original permissions.
+	@(private = "file") NATIVE_FIXTURE_OLD_MODE :: u32(0o640)
+	@(private = "file") NATIVE_FIXTURE_NEW_MODE :: u32(0o644)
+
+	@(test)
+	darwin_native_install_copies_replaces_and_restores_a_private_app :: proc(t: ^testing.T) {
+		_ = testkit.run_worker(t, native_install_fixture, t)
+	}
+
+	@(private = "file")
+	native_install_fixture :: proc(data: rawptr) {
+		t := (^testing.T)(data)
+		first\  _version :: "1.0.0"
+		second\ _version :: "2.0.0"
+		rejected_version :: "3.0.0"
+		first\  _resource :: "original app resource"
+		second\ _resource :: "replacement app resource"
+		rejected_resource :: "resource before failed verification"
+
+		home := os.make_directory_temp("", "atelier-install-home-*", context.temp_allocator) or {
+			_ = testing.expect(t, false, "cannot create the private test home")
+			return
+		}
+		defer _ = os.remove_all(home)
+		root, ready := darwin_install_root(home, true)
+		if !testing.expect(t, ready && root != "") do return
+		canonical_home, canonical_error := os.canonical_path(home, context.temp_allocator)
+		if !testing.expect_value(t, canonical_error, os.Error.None) do return
+		applications := path.join(canonical_home, "Applications", allocator = context.temp_allocator)
+		if !testing.expect_value(t, root, path.join(applications, DARWIN_INSTALL_FOLDER, allocator = context.temp_allocator)) do return
+		info, info_error := os.lstat(root, context.temp_allocator)
+		if !testing.expect(t, info_error == .None) do return
+		testing.expect_value(t, info.mode, os.perm_number(u32(DARWIN_PRIVATE_DIRECTORY)))
+
+		source_directory := path.join(home, "source", allocator = context.temp_allocator)
+		source      := path.join(source_directory, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
+		destination := path.join(root, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
+		if !testing.expect_value(t, os.make_directory(source_directory), os.Error.None) ||
+		!testing.expect_value(t, os.symlink("/Applications", path.join(source_directory, "Applications",
+					allocator = context.temp_allocator)), os.Error.None) do return
+
+		versions  := [first_version, second_version, rejected_version]
+		resources := [first_resource, second_resource, rejected_resource]
+		modes     := [NATIVE_FIXTURE_OLD_MODE, NATIVE_FIXTURE_NEW_MODE, NATIVE_FIXTURE_OLD_MODE]
+		original: Darwin_Entry_Identity
+
+		for version, index in versions {
+			resource, mode := resources[index], modes[index]
+			if !native_make_app(t, source, version, resource, mode) do return
+			stage := os.make_directory_temp(root, DARWIN_STAGE_PATTERN, context.temp_allocator) or {
+				_ = testing.expect(t, false, "cannot create the private test staging directory")
+				return
+			}
+			copy := path.join(stage, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
+			if !native_copy_from_image(t, source_directory, copy) do return
+			native_expect_resource(t, copy, resource, mode)
+			pin := Darwin_Install_Pin {.version, app = NATIVE_FIXTURE_APP, identifier = NATIVE_FIXTURE_IDENTIFIER,
+				executable = NATIVE_FIXTURE_EXECUTABLE, requirement = NATIVE_FIXTURE_REQUIREMENT}
+			// A real ad hoc signature checks fixture integrity. No catalogue or trust approval enters this test.
+			Failure :: struct { destination: string, written: bool }
+			failure := Failure {.destination}
+			damage :: proc(data: rawptr, phase: Install_Phase) {
+				if phase != .Check do return
+				failure        := (^Failure)(data)
+				resource       := path.join(failure.destination, NATIVE_FIXTURE_RESOURCE, allocator = context.temp_allocator)
+				failure.written = os.write_entire_file(resource, transmute([]u8) string("changed after publication")) == .None
+			}
+			reject := version == rejected_version
+			status, keep, problem := darwin_commit_app(root, stage, pin, reject ?damage: nil, &failure)
+			defer status_destroy(&status)
+			if !testing.expect(t, !keep) do return
+			if reject {
+				testing.expect(t, failure.written)
+				testing.expect(t, problem != "")
+				testing.expect_value(t, status.state, State.Older)
+				testing.expect_value(t, status.installed, second_version)
+				testing.expect_value(t, status.program, destination)
+				testing.expect(t, darwin_same_entry(destination, original.volume, original.index))
+				native_expect_resource(t, destination, second_resource, NATIVE_FIXTURE_NEW_MODE)
+				_ = native_expect_quarantine(t, destination)
+				native_expect_resource(t, copy, "changed after publication", mode)
+				invalid, preserve, refusal := darwin_commit_app(root, stage, pin, nil, nil)
+				defer status_destroy(&invalid)
+				testing.expect(t, !preserve && refusal != "")
+				testing.expect(t, darwin_same_entry(destination, original.volume, original.index))
+			} else {
+				if !testing.expect_value(t, problem, "") do return
+				testing.expect_value(t, status.state, State.Current)
+				testing.expect_value(t, status.installed, version)
+				testing.expect_value(t, status.program, destination)
+				testing.expect(t, !status.running)
+				native_expect_resource(t, destination, resource, mode)
+				_ = native_expect_quarantine(t, destination)
+				if version == second_version {
+					testing.expect(t, darwin_same_entry(copy, original.volume, original.index))
+					native_expect_resource(t, copy, first_resource, NATIVE_FIXTURE_OLD_MODE)
+				}
+				volume, entry_index, present := fsx.entry_identity(destination)
+				if !testing.expect(t, present) do return
+				original = {volume, index = entry_index}
+			}
+			native_expect_resource(t, source, resource, mode)
+			if !testing.expect_value(t, os.remove_all(stage), os.Error.None) do return
+			if !testing.expect_value(t, os.remove_all(source), os.Error.None) do return
+		}
+	}
+
+	@(private = "file")
+	native_copy_from_image :: proc(t: ^testing.T, source_directory, copy: string) -> (copied: bool) {
+		folder := os.make_directory_temp("", "atelier-install-image-*", context.temp_allocator) or {
+			return testing.expect(t, false, "cannot create the private disk image directory")
+		}
+		image    := path.join(folder, "Fixture.dmg", allocator = context.temp_allocator)
+		mount    := path.join(folder, "volume", allocator = context.temp_allocator)
+		attached := false
+		defer {
+			if testing.expectf(t, darwin_clear_mount(mount, attached), "cannot clear the private mount at {}", mount) {
+				testing.expect_value(t, os.remove_all(folder), os.Error.None)
+			} else {
+				copied = false
+			}
+		}
+		// Match Trame's compressed, checksummed HFS+ release image.
+		if !testing.expect(t, darwin_tool({ DARWIN_DISK_IMAGE_TOOL, "create", "-format", "UDZO", "-fs", "HFS+",
+					"-srcfolder", source_directory, image}), "cannot create the synthetic disk image") ||
+		!testing.expect(t, darwin_tool({DARWIN_DISK_IMAGE_TOOL, "verify", image}), "cannot verify the synthetic disk image") ||
+		!testing.expect_value(t, os.make_directory(mount), os.Error.None) do return false
+		image_name := strings.clone_to_cstring(image, context.temp_allocator) or_else nil
+		if !testing.expect(t, image_name != nil) do return false
+		record := NATIVE_FIXTURE_QUARANTINE
+		if !testing.expect_value(t, darwin_set_extended_attribute(image_name, DARWIN_QUARANTINE_ATTRIBUTE,
+				raw_data(record), len(record), 0, DARWIN_ATTRIBUTE_NO_FOLLOW), 0) do return false
+		attached = darwin_tool({DARWIN_DISK_IMAGE_TOOL, "attach", "-readonly", "-nobrowse", "-noautoopen",
+				"-mountpoint", mount, image})
+		if !testing.expect(t, attached, "cannot mount the synthetic disk image") ||
+		!testing.expect(t, darwin_mount_layout(mount, NATIVE_FIXTURE_APP), "unexpected synthetic disk image layout") do return false
+		source := path.join(mount, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
+		if !testing.expect(t, darwin_copy_app(source, copy, image)) do return false
+		return native_expect_quarantine(t, copy)
+	}
+
+	@(private = "file")
+	native_expect_quarantine :: proc(t: ^testing.T, app: string) -> bool {
+		name := strings.clone_to_cstring(app, context.temp_allocator) or_else nil
+		if !testing.expect(t, name != nil) do return false
+		actual: [DARWIN_QUARANTINE_LIMIT]u8
+		count := darwin_get_extended_attribute(name, DARWIN_QUARANTINE_ATTRIBUTE,
+			&actual, len(actual), 0, DARWIN_ATTRIBUTE_NO_FOLLOW)
+		return testing.expect_value(t, count, len(NATIVE_FIXTURE_QUARANTINE)) &&
+		testing.expect_value(t, string(actual[:count]), NATIVE_FIXTURE_QUARANTINE)
+	}
+
+	@(private = "file")
+	native_make_app :: proc(t: ^testing.T, app, version, resource: string, mode: u32) -> bool {
+		code   := path.join(app, "Contents", "MacOS", allocator = context.temp_allocator)
+		marker := path.join(app, NATIVE_FIXTURE_RESOURCE, allocator = context.temp_allocator)
+		if !testing.expect_value(t, os.make_directory_all(code), os.Error.None) ||
+		!testing.expect_value(t, os.make_directory_all(path.parent(marker)), os.Error.None) ||
+		!testing.expect_value(t, os.write_entire_file(marker, transmute([]u8) resource), os.Error.None) ||
+		!testing.expect_value(t, os.chmod(marker, os.perm_number(mode)), os.Error.None) do return false
+		executable := path.join(code, NATIVE_FIXTURE_EXECUTABLE, allocator = context.temp_allocator)
+		if !testing.expect(t, darwin_tool({ "/usr/bin/ditto", process.executable_path(), executable })) do return false
+		plist := fmt.temp(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{}</string>
+<key>CFBundleExecutable</key><string>{}</string>
+<key>CFBundleShortVersionString</key><string>{}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+`, NATIVE_FIXTURE_IDENTIFIER, NATIVE_FIXTURE_EXECUTABLE, version)
+		info := path.join(app, "Contents", "Info.plist", allocator = context.temp_allocator)
+		if !testing.expect_value(t, os.write_entire_file(info, transmute([]u8) plist), os.Error.None) do return false
+		return testing.expect(t, darwin_tool({DARWIN_SIGNATURE_TOOL, "--force", "--sign", "-", "--timestamp=none", app}),
+			"could not ad hoc sign the fixture")
+	}
+
+	@(private = "file")
+	native_expect_resource :: proc(t: ^testing.T, app, resource: string, mode: u32) {
+		marker := path.join(app, NATIVE_FIXTURE_RESOURCE, allocator = context.temp_allocator)
+		info, stat_error := os.lstat(marker, context.temp_allocator)
+		if testing.expect_value(t, stat_error, os.Error.None) {
+			testing.expect_value(t, info.mode, os.perm_number(mode))
+		}
+		bytes, read_error := os.read_entire_file(marker, context.temp_allocator)
+		if testing.expect_value(t, read_error, os.Error.None) {
+			testing.expect_value(t, string(bytes), resource)
+		}
+	}
+
+	@(test)
+	darwin_native_shutdown_drains_chore_before_destroying_the_wizard :: proc(t: ^testing.T) {
+		wizard_shutdown_fixture(t)
+	}
+}

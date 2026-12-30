@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The window and its loop. The loop sleeps in the toolkit's wait until input, a worker's answer (ui.task posts it) or
@@ -23,6 +22,7 @@ fmt :: #import "std:format"
 #import "std:os"
 #import "std:slice"
 #import "std:strings"
+#import "std:threads"
 time :: #import "std:temporal"
 config :: #import "trame:config"
 crash_bar :: #import "trame:crash_bar"
@@ -35,8 +35,10 @@ instance :: #import "trame:instance"
 #import "trame:platform"
 png :: #import "trame:png"
 prefs_page :: #import "trame:prefs_page"
+#import "trame:process"
 #import "trame:render"
 setup :: #import "trame:setup"
+tasks :: #import "trame:tasks"
 #import "trame:ui"
 update :: #import "trame:update"
 
@@ -57,8 +59,18 @@ App :: struct {
 	main:         host.Host,
 	bundle:       ^Bundle, // nil: this copy carries no programs (bundle_error says why)
 	bundle_error: Bundle_Error,
-	started_ms:   i64, // the wall clock at atelier's start, in ms since 1970: the "now" of the bundle's age
-	programs:     []Program, // atelier's own first (own_program), then the bundle's in its order; empty without a bundle
+	bundle_problem: string,
+	catalogue:      Catalogue,
+	bundle_loading: bool,
+	licence_row, licence_number: int,
+	menu_ready:    bool,
+	menu_enabled:  bit_set[Action],
+	menu_language: u32,
+	menu_keymap:   u64,
+	menu_serial:   u64,
+	menu_step:     Step,
+	started_ms:    i64, // the wall clock at atelier's start, in ms since 1970: the "now" of the bundle's age
+	programs:      []Program, // atelier's own first (own_program), then the bundle's in its order; empty without a bundle
 	rows:         []Row, // one per program of `programs`, in its order
 	wizard:       ui.Wizard,
 	confirmation: ui.Wizard_Event, // The dialog must answer the request that opened it.
@@ -69,17 +81,20 @@ App :: struct {
 	uninstall_ask:     Uninstall_Ask, // Programs: the confirmation for one row's uninstall, one at a time
 	uninstall_row:     int, // the row being confirmed (-1: none)
 	uninstall_running: bool, // whether a copy of uninstall_row runs right now
-	demo:        bool, // made-up states, nothing runs (--demo)
-	demo_case:   Demo_Case, // what more the demo shows (--demo-case: the pictures of Retry, of a newer suite)
-	known:       bool, // the start's task answered: the logos and the licences are there, nixos is known
-	nixos:       bool, // Nix is the better install here: its lines are offered above the programs
-	logo:        render.Texture, // atelier's
-	logo_size:   [2]f32,
-	copied:      int, // the row whose Nix line was just copied (-1: none): a check until the pointer leaves
-	closing:     bool, // the window closed: what the workers post is freed, not shown
-	devtools:    ^devtools.Server,
-	theme_shown: ui.Theme_Shown,
-	crash_bar:   crash_bar.Bar, // the last run's crash, said in a bar at the top of the window
+	demo:       bool, // made-up states, nothing runs (--demo)
+	demo_case:  Demo_Case, // what more the demo shows (--demo-case: the pictures of Retry, of a newer suite)
+	known:      bool, // the start's task answered: the logos and the licences are there, nixos is known
+	nixos:      bool, // Nix is the better install here: its lines are offered above the programs
+	logo:       render.Texture, // atelier's
+	logo_size:  [2]f32,
+	copied:     int, // the row whose Nix line was just copied (-1: none): a check until the pointer leaves
+	closing:    bool, // the window closed: what the workers post is freed, not shown
+	save_prefs: bool,
+	devtools:   ^devtools.Server,
+	instance_owner:    instance.Owner, // Shutdown releases it if the service never takes ownership.
+	connection_failed: bool,
+	theme_shown:       ui.Theme_Shown,
+	crash_bar:         crash_bar.Bar, // the last run's crash, said in a bar at the top of the window
 
 	// the preferences and the settings
 	files:        prefs_page.Program_Files, // the program's config and state files (owned by run)
@@ -105,6 +120,7 @@ App :: struct {
 
 	// atelier's own install and updates
 	install:      prefs_page.Install,
+	setup_due:    bool, // Only the window's build can bind the dialog to its state.
 	updates:      prefs_page.Updates, // its updater nil in the demo
 	update_phase: update.Phase, // the updater's phase last said, for the builds (they never ask the updater)
 	start:        ^host.Program_Start, // its restart_after_exit starts this program again once it has ended
@@ -123,6 +139,36 @@ App :: struct {
 // The App of the process: a worker's answer finds it.
 the_app: ^App
 
+@(private = "file")
+App_Startup :: struct {
+	app:    ^App,
+	bundle: string,
+	ready:  bool,
+}
+
+@(private = "file")
+app_start_work :: proc(data: rawptr) {
+	startup := (^App_Startup)(data)
+	app     := startup.app
+	if ui.chores() == nil {
+		process.console_error("Atelier could not start its task pool.\n")
+		return
+	}
+	server, phase := devtools.start_prepare(APP_NAME)
+	app.devtools   = server
+	if phase == .Refused { process.console_error("Atelier could not prepare DevTools.\n") }
+	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES)
+	app.started_ms = i64(time.instant_to_unix_nanoseconds(time.instant_now()) / i128(time.Millisecond))
+	if app.save_prefs { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
+	#if !MACOS {
+		app.bundle, app.bundle_error = bundle_open(startup.bundle)
+		if app.bundle != nil { app_bundle_rows(app) }
+		else if app.bundle_error == .Bad_Manifest { log.errorf("the list of programs in {} cannot be read", startup.bundle) }
+	}
+	app_views_open(app)
+	startup.ready = true
+}
+
 // app_run takes the registry: it is the App's from now on (`prefs` is left empty).
 app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> int {
 	app, _ := memory.new(App)
@@ -132,51 +178,41 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	app.batch  = collections.array_make(int, 8, context.allocator)
 	app.asking = collections.array_make(int, 8, context.allocator)
 	app.demo, app.demo_case, app.after_update, app.copied, app.uninstall_row = opts.demo, opts.demo_case, opts.after_update, -1, -1
-	app.files = opts.files
-	// (read once, before the window: no frame reads the clock)
-	sec, nsec     := time.instant_to_unix_seconds(time.instant_now())
-	app.started_ms = sec * 1000 + i64(nsec / 1_000_000)
+	app.files      = opts.files
+	app.save_prefs = !app.demo && (!MACOS || opts.bundle == "")
+	app.instance_owner = opts.owner
+	app.setup_due      = setup_asked
 	// (host.program_start said it in the log)
 	app.start = opts.start
-	if opts.start.last_crash != "" { crash_bar.init(&app.crash_bar, opts.start.last_crash) }
-	app.prefs    = prefs^
-	prefs^       = {}
-	app.settings = prefs_read(&app.prefs)
-	// (the announcer is filled once the window is open: the install says through it what it changed)
+	if opts.start != nil && opts.start.last_crash != "" { crash_bar.init(&app.crash_bar, opts.start.last_crash) }
+	app.prefs     = prefs^
+	prefs^        = {}
+	app.settings  = prefs_read(&app.prefs)
 	app.changelog = {english = #load("../CHANGELOG.md", string)}
-	prefs_page.install_init(&app.install, &app.prefs, setup_options(), &app.announcer)
-	// (general.language is in the registry, and nothing is shown yet: every text from here on is in its language)
-	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES)
-	// (the demo writes nothing: its pictures come from a run that leaves no trace)
-	if !app.demo { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
 	// (no file read here: the user's themes come at the first builds, read by a task)
 	prefs_page.themes_file_init(&app.themes_file, app.files.themes, themes())
-	// (a start-up read, before the window: the end of the file, then the manifest; no frame waits for it)
-	app.bundle, app.bundle_error = bundle_open(opts.bundle)
-	if app.bundle != nil {
-		app.programs, _ = memory.make_slice(Program, len(app.bundle.programs) + 1)
-		app.programs[0] = own_program()
-		copy(app.programs[1:], app.bundle.programs)
-		app.rows, _ = memory.make_slice(Row, len(app.programs))
-	} else if app.bundle_error == .Bad_Manifest {
-		log.errorf("the list of programs in {} cannot be read", opts.bundle)
+	startup := App_Startup {.app, bundle = opts.bundle}
+	if !tasks.run_startup(app_start_work, &startup) || !startup.ready {
+		app_shutdown_wait(app, nil)
+		app_free(app)
+		return 1
 	}
 
 	platform.set_app_id(APP_NAME)
 	if !host.host_open(&app.main, &app.shared, { title = APP_TITLE, size = WINDOW_SIZE, integrated_title = !app.settings.system_title }, view_build, app) {
 		log.error("no window")
+		app_shutdown_wait(app, nil)
 		app_free(app)
 		return 1
 	}
 	h := &app.main
-	// (the views' memory read here, before the loop; written on its own thread from now on)
-	ui.views_init(&app.views, {path = app.files.views})
 	ui.set_views(&h.state, &app.views)
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
 	// the programs' "Open" lines are known when their table is made, action handling)
 	ui.keymap_known(&app.keymap, slice.enumerated_array(&ACTIONS))
 	ui.keymap_use(&h.state, &app.keymap)
 	app.announcer = {mode = app.settings.messages, window = h.win, state = &h.state}
+	#if !MACOS { prefs_page.install_init(&app.install, &app.prefs, setup_options(), &app.announcer) }
 	// (the zoom, the density, the scrolling, the delays, the text's rendering, the person's keys...: applied now, then
 	// each as it changes)
 	prefs_page.standard_watch(&app.standard, &app.prefs, &h.state, {renderer = &app.shared.r, fonts = &app.shared.fonts, partial_redraw = &h.partial_redraw, keymap = &app.keymap})
@@ -186,7 +222,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	h.params     = app_params
 	h.background = ui.theme_lookup(&app.shared.theme, {}, "background")
 	// (TRAME_DEVTOOLS=<port>: the window driven and captured over the DevTools protocol, for ateliertool shots and live)
-	app.devtools   = devtools.start_from_env(h.win, APP_NAME)
+	_ = devtools.start_from_env_async(app.devtools, h.win)
 	h.before_input = proc(h: ^host.Host) { app := (^App)(h.user); devtools.service(app.devtools, &h.state, &app.shared.r) }
 	// (the window where it was, at its size: the toolkit's window.placement; Wayland places it itself)
 	if !app.demo { prefs_page.placement_restore(&app.placement, &app.prefs, h.win) }
@@ -194,33 +230,46 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	ui.set_logo(&h.state, {ICON_PNGS[1].png, ICON_PNGS[2].png, ICON_PNGS[3].png})
 	if logo, ok := setup.logo_make(&app.shared.r, LOGO_PNG); ok {
 		app.logo, app.logo_size = logo.texture, logo.size
-		app.install.logo        = logo
+		#if !MACOS { app.install.logo = logo }
 		// (atelier's own row shows the same texture: app_run destroys it once)
 		if len(app.rows) > 0 { app.rows[0].logo, app.rows[0].logo_size = app.logo, app.logo_size }
 	}
 	// (the vendor's mark in the "By" line of the install's dialog and of the Installation page: made before either opens)
-	prefs_page.install_vendor_mark(&app.install, &app.shared.r, VENDOR_MARK_PNG)
-	if app.bundle != nil { start_ask(app) }
-	if app.demo { demo_step(app, opts.step, opts.finished) }
-	else if opts.step == .Programs { app_next(app) }
+	#if !MACOS { prefs_page.install_vendor_mark(&app.install, &app.shared.r, VENDOR_MARK_PNG) }
+	#if MACOS { darwin_window_start(app, opts.bundle) }
+	else {
+		if app.bundle != nil { start_ask(app) }
+		if app.demo { demo_step(app, opts.step, opts.finished) }
+		else if opts.step == .Programs { app_next(app) }
+	}
 	// (the demo reaches no network and reads no install: the pictures show the steps alone)
 	if !app.demo {
 		updates_start(app)
 		// (the install read on a task: updates_follow applies update.auto once it is known. Never offered at the start: atelier's own row of the Programs step
 		// installs it, src/md/README.md "atelier's own row")
-		prefs_page.install_offer(&app.install, &h.state, offer = false)
+		#if !MACOS { prefs_page.install_offer(&app.install, &h.state, offer = false) }
 		prefs_page.changelog_after_update(&app.changelog, &app.prefs, APP_VERSION, &app.announcer, proc(user: rawptr) { open_whats_new((^App)(user)) }, app)
 	}
 	palette_init(app)
 	debug_panels(&h.state, app)
 	// (a second start hands its launcher's token: this window comes to the front; --quit closes it)
-	if opts.owner.state == .Claimed {
-		_ = host.instance_serve(&app.instance_service, h, opts.owner, nil)
+	if app.instance_owner.state == .Claimed {
+		#if MACOS { darwin_connect_app(app) }
+		else {
+			owner := app.instance_owner
+			app.instance_owner = {}
+			if !host.instance_serve(&app.instance_service, h, owner, nil) {
+				app.connection_failed = true
+				platform.request_close(h.win)
+			}
+		}
 	}
 
-	platform.show_window(h.win)
-	if setup_asked { prefs_page.install_open(&app.install) }
-	host.host_frame(h)
+	if !platform.is_closed(h.win) {
+		#if MACOS { host.host_show(h) }
+		else { platform.show_window(h.win) }
+	}
+	if !platform.is_closed(h.win) { host.host_frame(h) }
 	hosts := [1]^host.Host {h}
 
 	for !platform.is_closed(h.win) {
@@ -228,44 +277,122 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 		updates_follow(app)
 		if !app.demo {
 			prefs_page.placement_track(&app.placement, &app.prefs, h.win, ui.now_ms())
-			config.user_writer_save(&app.prefs_writer, &app.prefs)
-			if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences cannot be written")) }
+			if app.save_prefs {
+				config.user_writer_save(&app.prefs_writer, &app.prefs)
+				if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences cannot be written")) }
+			}
 		}
 		if !platform.is_closed(h.win) { host.host_frame(h) }
 	}
 
-	// (an install under way ends first: each program's own install writes atomically, and the next one is not started.
-	// What the workers posted is taken, so that it is freed with the rest)
-	app.closing = true
-	if !app.demo { prefs_page.placement_keep(&app.placement, &app.prefs, h.win) }
-	updates_stop(app)
-	devtools.stop(app.devtools)
-	ui.chores_stop(0)
-	prefs_page.install_end(&app.install) // (its thread waited for, before the window's State goes)
-	// (the files taken out stay until atelier ends: a second look at a state needs no second copy of 30 MB)
-	if app.bundle != nil && !app.demo {
-		for p in app.bundle.programs { scratch_remove(p) }
+	app_stop(app)
+	app_free(app)
+	return app.connection_failed ?1: 0
+}
 
-		scratch_end()
-	}
-	// (before host_close: the service posts to the window's State; the instance is let go before the installed or
-	// updated copy starts)
-	host.instance_serve_stop(&app.instance_service)
-	ui.drain_posts(&h.state)
+// Read the view state before a host marks the interface thread.
+app_views_open :: proc(app: ^App) {
+	ui.views_init(&app.views, {path = app.files.views})
+}
+
+app_stop :: proc(app: ^App) {
+	h := &app.main
+	app.closing    = true
+	h.win.on_frame = nil
+	if !app.demo { prefs_page.placement_keep(&app.placement, &app.prefs, h.win) }
+	// Release producers waiting for queue space before closing any view.
+	ui.post_close(&h.state)
+	devtools.stop_begin(app.devtools, &h.state)
+	#if !MACOS { prefs_page.install_end_begin(&app.install) }
+	storage: ui.Storage_Close
+	ui.views_destroy_begin(&app.views, &storage)
+	ui.file_pickers_destroy_begin(&h.state, &storage)
+	palette_destroy(app, &storage)
+	prefs_page.standard_unwatch(&app.standard)
+
+	app_shutdown_wait(app, &storage)
 
 	for &r, i in app.rows {
 		if r.logo_size != {} && !app.programs[i].own { render.destroy_texture(&app.shared.r, r.logo) }
 		row_destroy(&r)
 	}
 
-	// (app.logo is the install's logo: freed once, with it)
-	setup.logo_destroy(&app.shared.r, &app.install.logo)
-	// (after the last build, while the window's State is there: which views were open is written)
-	ui.views_destroy(&app.views)
+	if app.logo_size != {} { render.destroy_texture(&app.shared.r, app.logo) }
 	host.host_close(h)
-	prefs_page.install_launch(&app.install)
-	app_free(app)
-	return 0
+}
+
+@(private = "file")
+App_Shutdown :: struct {
+	app:     ^App,
+	storage: ^ui.Storage_Close, // nil if startup failed before a window opened
+}
+
+@(private)
+app_shutdown_wait :: proc(app: ^App, storage: ^ui.Storage_Close) {
+	if storage == nil { devtools.stop_begin(app.devtools) }
+	shutdown := App_Shutdown {.app, .storage}
+	#if MACOS {
+		if darwin_stop_app(app_shutdown_work, &shutdown) do return
+	} else {
+		if worker := threads.create_and_start_with_data(&shutdown, app_shutdown_work); worker != nil {
+			if !threads.join(worker) {
+				process.console_error("Atelier could not join its shutdown worker.\n")
+				os.exit(1)
+			}
+			threads.destroy(worker)
+			return
+		}
+	}
+	// An unstarted worker leaves the caller responsible for live producers and all borrowed data.
+	process.console_error("Atelier could not start its shutdown worker.\n")
+	os.exit(1)
+}
+
+@(private = "file")
+app_shutdown_work :: proc(data: rawptr) {
+	shutdown := (^App_Shutdown)(data)
+	app      := shutdown.app
+	devtools.stop_finish(app.devtools)
+	app.devtools = nil
+	#if !MACOS { if shutdown.storage != nil { updates_stop(app) } }
+	// Drain all accepted installs and the instance handover before releasing their owners.
+	if !ui.chores_stop(0) {
+		process.console_error("Atelier could not join its chores.\n")
+		os.exit(1)
+	}
+	if shutdown.storage != nil {
+		#if !MACOS {
+			prefs_page.install_end_finish(&app.install)
+			// A later status read reuses the extracted files until all jobs are done.
+			if app.bundle != nil && !app.demo {
+				for program in app.bundle.programs { scratch_remove(program) }
+
+				scratch_end()
+			}
+		}
+		ui.storage_close_finish(shutdown.storage)
+	} else {
+		ui.views_destroy(&app.views)
+	}
+	if app.save_prefs { config.user_writer_stop(&app.prefs_writer, &app.prefs) }
+	host.instance_serve_stop(&app.instance_service)
+	instance.owner_stop(&app.instance_owner)
+	if shutdown.storage != nil && !ui.post_discard_closed(&app.main.state) {
+		process.console_error("Atelier did not close its post queue.\n")
+		os.exit(1)
+	}
+	#if !MACOS {
+		if shutdown.storage != nil { prefs_page.install_launch(&app.install) }
+	}
+}
+
+app_bundle_rows :: proc(app: ^App) {
+	app.programs, _ = memory.make_slice(Program, len(app.bundle.programs) + 1)
+	app.programs[0] = own_program()
+	copy(app.programs[1:], app.bundle.programs)
+	app.rows, _ = memory.make_slice(Row, len(app.programs))
+	app.rows[0].logo, app.rows[0].logo_size = app.logo, app.logo_size
+	app.palette_state.made = false
 }
 
 @(private = "file")
@@ -279,14 +406,11 @@ app_free :: proc(app: ^App) {
 	bundle_destroy(app.bundle)
 	crash_bar.destroy(&app.crash_bar)
 	prefs_page.themes_file_destroy(&app.themes_file)
-	palette_destroy(app)
 	ui.shortcuts_sheet_destroy(&app.sheet)
 	prefs_page.changelog_destroy(&app.changelog)
 	prefs_page.destroy(&app.settings_page)
 	settings_free(&app.settings)
-	prefs_page.standard_unwatch(&app.standard)
 	ui.keymap_destroy(&app.keymap) // (after standard_unwatch: its changes no longer reach the keymap)
-	if !app.demo { config.user_writer_stop(&app.prefs_writer, &app.prefs) } // (the last change written)
 	prefs_page.placement_keeper_destroy(&app.placement)
 	config.prefs_destroy(&app.prefs)
 }
@@ -360,6 +484,15 @@ app_next :: proc(app: ^App) {
 	app.copied = -1
 	if request.page != int(Step.Licences) {
 		ui.wizard_reply(&app.wizard, request, true, WIZARD_PAGES)
+		#if MACOS {
+			if current_step(app) == .Licences {
+				for r, index in app.rows {
+					if !r.ticked do continue
+					app.licence_row, app.licence_number = index, 0
+					break
+				}
+			}
+		}
 		return
 	}
 	collections.clear(&app.batch)
@@ -388,11 +521,15 @@ chosen_count :: proc(app: ^App) -> (n: int) {
 // Ticks every box that can be ticked (true), or none (false).
 select_all :: proc(app: ^App, on: bool) {
 	for &r in app.rows { r.ticked = on && row_choosable(app, r) }
+
+	app.palette_state.dirty = true
 }
 
 // Whether the person can tick the row's box.
 row_choosable :: proc(app: ^App, r: Row) -> bool {
-	return app.known && state_choosable(r.status.state) && !r.status.by_nix && !r.uninstalling
+	// A validated inspection catalogue can be selected to read its notices even without install authority.
+	return app.known && (state_choosable(r.status.state) || (MACOS && r.status.state == .Unknown)) &&
+	!r.status.by_nix && !r.uninstalling
 }
 
 // Whether the person can uninstall this row from the Programs step.
@@ -411,7 +548,17 @@ uninstall_busy :: proc(app: ^App) -> bool {
 
 // Whether every licence of the programs chosen is read: "Accept and install" waits for it.
 licences_ready :: proc(app: ^App) -> bool {
-	for r in app.rows { if r.ticked && r.licences == nil do return false }
+	for r, index in app.rows {
+		if !r.ticked do continue
+		#if MACOS {
+			if app.catalogue.backing != nil && index > 0 {
+				entry := catalogue_select(&app.catalogue, index - 1)
+				if entry == nil || len(entry.licences) != len(app.programs[index].licences) do return false
+				continue
+			}
+		}
+		if r.licences == nil do return false
+	}
 
 	return true
 }
@@ -496,7 +643,8 @@ start_done :: proc(data: rawptr, _: u64) {
 		app.rows[i].licences, t = t, nil
 	}
 
-	app.known, app.nixos = true, j.nixos
+	app.known, app.nixos    = true, j.nixos
+	app.palette_state.dirty = true
 	if app.demo do return
 
 	// (every program asked at once: each reads its own file and runs its own process)
@@ -537,13 +685,21 @@ status_ask :: proc(app: ^App, index: int) {
 	if index >= len(app.rows) do return
 	j, _ := memory.new(Status_Job)
 	j.bundle, j.program, j.index = app.bundle, app.programs[index], index
-	ui.task(&app.main.state, status_work, status_done, j, status_lost)
+	if !ui.task(&app.main.state, status_work, status_done, j, status_lost) {
+		reason, _ := strings.clone(i18n.tr("Atelier could not start the status check."))
+		row_status(&app.rows[index], {state = .Unknown, .reason})
+		app.palette_state.dirty = true
+	}
 }
 
 @(private = "file")
 status_work :: proc(data: rawptr) {
 	j := (^Status_Job)(data)
 	p := j.program
+	#if MACOS {
+		j.status = darwin_status(j.bundle, p)
+		return
+	}
 	if p.own {
 		j.status = own_status()
 		memory.free_all(context.temp_allocator) // (trame:setup's facts)
@@ -572,6 +728,7 @@ status_done :: proc(data: rawptr, _: u64) {
 	r := &app.rows[j.index]
 	// (programs.ticked off: every box starts empty, the person ticks what they want)
 	row_status(r, j.status, tick = current_step(app) <= .Programs, ticked = app.settings.ticked)
+	app.palette_state.dirty = true
 	memory.free(r.scratch)
 	r.scratch = j.scratch
 }
@@ -623,7 +780,16 @@ look_start :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 		j.rows[k]     = {index = i, program = app.programs[i], scratch = scratch_c}
 	}
 
-	ui.task(&app.main.state, look_work, look_done, j, look_lost)
+	if !ui.task(&app.main.state, look_work, look_done, j, look_lost) {
+		app.look = .Idle
+		if request.kind == .Validate { _ = ui.wizard_reply(&app.wizard, request, false, WIZARD_PAGES) }
+
+		for i in batch { app.rows[i].result = result_next(app.rows[i].result, .Give_Up) }
+
+		collections.clear(&app.batch)
+		install_finished(app)
+		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not start the pre-install check."))
+	}
 }
 
 @(private = "file")
@@ -631,6 +797,10 @@ look_work :: proc(data: rawptr) {
 	j := (^Look_Job)(data)
 
 	for &r in j.rows {
+		#if MACOS {
+			r.status, r.read = darwin_status(j.bundle, r.program), true
+			continue
+		}
 		// (one atelier at a time: no other atelier runs beside this one)
 		if r.program.own do continue
 		if r.scratch == "" {
@@ -666,8 +836,9 @@ look_apply :: proc(app: ^App, request: ui.Wizard_Event, rows: []Look_Row) {
 		// (a status that could not be read says nothing of a copy that runs: the row keeps the one it had)
 		if !lr.read || lr.status.state == .Unknown do continue
 		row_status(r, lr.status, tick = false)
+		app.palette_state.dirty = true
 		lr.status = {}
-		if r.status.running { _ = collections.append(&app.asking, lr.index) }
+		#if !MACOS { if r.status.running { _ = collections.append(&app.asking, lr.index) } }
 	}
 
 	if app.asking.count == 0 {
@@ -737,6 +908,8 @@ ask_answer :: proc(app: ^App, close: bool) {
 
 	for i in collections.to_slice(&app.batch) { app.rows[i].result = result_next(app.rows[i].result, .Give_Up) }
 
+	app.palette_state.dirty = true
+
 	collections.clear(&app.batch)
 	collections.clear(&app.asking)
 	// (the first install goes back to the licences; a retry leaves its rows failed)
@@ -775,6 +948,8 @@ install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 		app.stage = .Running
 	} else if !app.wizard.finished { return }
 
+	app.palette_state.dirty = true
+
 	for i in collections.to_slice(&app.asking) { app.rows[i].close = true }
 
 	if app.demo {
@@ -798,7 +973,10 @@ install_go :: proc(app: ^App, request: ui.Wizard_Event = {}) {
 		j.close, j.exe, j.quits = r.close, exe_c, r.status.quits
 		// (one install fails, the first that runs a job: atelier's own goes another way)
 		if app.fail_next && !p.own { j.fail, app.fail_next = true, false }
-		ui.task(&app.main.state, install_work, install_done, j, install_lost)
+		if !ui.task(&app.main.state, install_work, install_done, j, install_lost) {
+			r.result    = result_next(r.result, .Fail)
+			r.output, _ = strings.clone(i18n.tr("Atelier could not start the install."))
+		}
 	}
 
 	collections.clear(&app.batch)
@@ -831,6 +1009,7 @@ retry :: proc(app: ^App, rows: []int) {
 	}
 
 	if app.batch.count == 0 do return
+	app.palette_state.dirty = true
 	// (a row retried while others still install: the stage stays as it is, Running or Retrying)
 	app.stage  = stage_next(app.stage, .Retry)
 	app.copied = -1
@@ -872,6 +1051,14 @@ phase_post :: proc(j: ^Install_Job, phase: Install_Phase) {
 install_work :: proc(data: rawptr) {
 	j := (^Install_Job)(data)
 	p := j.program
+	#if MACOS {
+		if j.fail { j.output, _ = strings.clone("a failure that the debug panel asked for"); return }
+		j.status, j.output = darwin_install(j.bundle, p, proc(data: rawptr, phase: Install_Phase) {
+				phase_post((^Install_Job)(data), phase)
+			}, j)
+		j.ok = j.output == ""
+		return
+	}
 	if p.own {
 		own_install_work(j)
 		return
@@ -935,6 +1122,7 @@ install_done :: proc(data: rawptr, _: u64) {
 	}
 	r := &app.rows[j.index]
 	r.result, r.phase, r.exit_code, r.details = result_next(r.result, j.ok ? .Succeed: .Fail), j.phase, j.exit_code, false
+	app.palette_state.dirty = true
 	// (the window's lines go when atelier ends: the log keeps the whole failure. trame:log's writer thread writes it)
 	if !j.ok {
 		code := "-"
@@ -994,7 +1182,10 @@ uninstall_ask :: proc(app: ^App, index: int) {
 	j.program    = app.programs[index]
 	j.index      = index
 	j.scratch, _ = strings.clone(r.scratch)
-	ui.task(&app.main.state, uninstall_check_work, uninstall_check_done, j, uninstall_check_lost)
+	if !ui.task(&app.main.state, uninstall_check_work, uninstall_check_done, j, uninstall_check_lost) {
+		app.uninstall_ask, app.uninstall_row = .Idle, -1
+		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not start the removal check."))
+	}
 }
 
 @(private = "file")
@@ -1010,6 +1201,10 @@ Uninstall_Check_Job :: struct {
 @(private = "file")
 uninstall_check_work :: proc(data: rawptr) {
 	j := (^Uninstall_Check_Job)(data)
+	#if MACOS {
+		j.status, j.read = darwin_status(j.bundle, j.program), true
+		return
+	}
 	if j.scratch == "" {
 		why: string
 		j.scratch, why = take_out(j.bundle, j.program)
@@ -1040,7 +1235,15 @@ uninstall_check_done :: proc(data: rawptr, _: u64) {
 	r.scratch, j.scratch = j.scratch, ""
 	if j.read {
 		row_status(r, j.status, tick = false)
-		app.uninstall_running = r.status.running
+		app.palette_state.dirty = true
+		#if MACOS {
+			if r.status.running {
+				app.uninstall_ask, app.uninstall_row = .Idle, -1
+				ui.announce(&app.announcer, .Bad, i18n.tr(DARWIN_RUNNING_REFUSAL))
+				return
+			}
+		}
+		app.uninstall_running = !MACOS && r.status.running
 	} else {
 		status_destroy(&j.status)
 	}
@@ -1067,12 +1270,16 @@ uninstall_build :: proc(app: ^App) {
 			app.uninstall_ask, app.uninstall_row = .Idle, -1
 			return
 		}
-		p    := app.programs[app.uninstall_row]
-		note := p.own ?i18n.tr("Atelier removes itself from your computer. Your settings and data stay."): fmt.temp(i18n.tr("Atelier removes {} from your computer. Your settings and data stay."), p.name)
-		act  := i18n.tr("Uninstall")
-		if app.uninstall_running {
-			note = fmt.temp(i18n.tr("{} is open. Atelier closes it and removes it from your computer. Your settings and data stay."), p.name)
-			act  = i18n.tr("Close and uninstall")
+		p := app.programs[app.uninstall_row]
+		note: string
+		act := i18n.tr("Uninstall")
+		#if MACOS { note = fmt.temp(i18n.tr("Atelier moves {} to Trash. Your settings and data stay."), p.name) }
+		else {
+			note = p.own ?i18n.tr("Atelier removes itself from your computer. Your settings and data stay."): fmt.temp(i18n.tr("Atelier removes {} from your computer. Your settings and data stay."), p.name)
+			if app.uninstall_running {
+				note = fmt.temp(i18n.tr("{} is open. Atelier closes it and removes it from your computer. Your settings and data stay."), p.name)
+				act  = i18n.tr("Close and uninstall")
+			}
 		}
 		ui.confirm_open(UNINSTALL_VIEW, {
 				title = fmt.temp(i18n.tr("Uninstall {}?"), p.name),
@@ -1119,6 +1326,7 @@ uninstall_go :: proc(app: ^App, index: int, close: bool) {
 	r := &app.rows[index]
 	p := app.programs[index]
 	if !row_uninstallable(app, r^) do return
+	app.palette_state.dirty = true
 	if app.demo {
 		row_status(r, {state = .Absent}, tick = false)
 		r.ticked = false
@@ -1126,19 +1334,27 @@ uninstall_go :: proc(app: ^App, index: int, close: bool) {
 		return
 	}
 	r.uninstalling = true
-	r.ticked       = false
+	#if !MACOS { r.ticked = false }
 	j, _ := memory.new(Uninstall_Job)
 	j.bundle, j.program, j.index = app.bundle, p, index
 	j.scratch, _ = strings.clone(r.scratch)
 	exe_c, _    := strings.clone(r.status.program)
 	j.close, j.exe, j.quits = close, exe_c, r.status.quits
-	ui.task(&app.main.state, uninstall_work, uninstall_done, j, uninstall_lost)
+	if !ui.task(&app.main.state, uninstall_work, uninstall_done, j, uninstall_lost) {
+		r.uninstalling = false
+		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not start the removal."))
+	}
 }
 
 @(private = "file")
 uninstall_work :: proc(data: rawptr) {
 	j := (^Uninstall_Job)(data)
 	p := j.program
+	#if MACOS {
+		j.output = darwin_uninstall(j.bundle, p)
+		j.ok     = j.output == ""
+		return
+	}
 	if p.own {
 		defer memory.free_all(context.temp_allocator)
 		j.ok, j.output = own_uninstall()
@@ -1183,6 +1399,7 @@ uninstall_done :: proc(data: rawptr, _: u64) {
 	r := &app.rows[j.index]
 	p := app.programs[j.index]
 	r.uninstalling = false
+	app.palette_state.dirty = true
 	memory.free(r.scratch)
 	r.scratch, j.scratch = j.scratch, ""
 	if j.ok {
@@ -1218,8 +1435,10 @@ uninstall_lost :: proc(data: rawptr) {
 // The installed program started
 
 // Starts an installed program on its own (a worker: a start waits on the disk). It outlives atelier.
-open_program :: proc(app: ^App, path: string) {
+open_program :: proc(app: ^App, row: int, reveal: bool = false) {
+	path := app.rows[row].status.program
 	if app.demo || path == "" do return
+	#if MACOS { darwin_open_program(app, row, reveal); return }
 	Open :: struct { path: string }
 	o, _     := memory.new(Open, os.heap_allocator())
 	o.path, _ = strings.clone(path, os.heap_allocator())
@@ -1228,7 +1447,11 @@ open_program :: proc(app: ^App, path: string) {
 			if !setup.launch(o.path) { log.errorf("{} does not start", o.path) }
 			memory.free(o.path, os.heap_allocator())
 			memory.free(o, os.heap_allocator())
-		}, nil, o)
+		}, nil, o, proc(data: rawptr) {
+			o := (^Open)(data)
+			memory.free(o.path, os.heap_allocator())
+			memory.free(o, os.heap_allocator())
+		})
 }
 
 // The text of a step's count, for the Installing step.

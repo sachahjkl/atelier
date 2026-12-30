@@ -45,23 +45,41 @@ jobs:
         id: app
         with:
           program: atelier
-      - name: Check catalogue contents, limits, navigation and reproducibility
-        timeout-minutes: 10
+      - name: Check the catalogue, offscreen wizard and native install transaction
+        timeout-minutes: 20
+        env:
+          APP_VERSION: ${{ steps.app.outputs.version }}
         run: |
           set -euo pipefail
+          unset FORMULA_TEST_TRAP TRAME_DEVTOOLS
+          export HOME="$RUNNER_TEMP/atelier-home" TMPDIR="$RUNNER_TEMP/atelier-temp"
+          export CFFIXED_USER_HOME="$HOME" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache"
+          export XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state"
+          mkdir -m 700 "$HOME" "$TMPDIR"
           # Synthetic LaunchServices process serial number. Only its format matters.
           launchservices_process_number="-psn_0_1"
-          nice -n 16 ./build/atelier "$launchservices_process_number" --version | cmp - <(printf '%s %s\n' 'atelier' "${{ steps.app.outputs.version }}")
+          nice -n 16 ./build/atelier "$launchservices_process_number" --version | cmp - <(printf 'atelier %s\n' "$APP_VERSION")
           # Only the producer test writes this inert fixture. No program images enter the job.
           export ATELIER_TEST_RESOURCES="$PWD/build/catalogue-resources"
-          FORMULA_TEST_FILTER=catalogue_ ./build/ateliertool test | tee "$RUNNER_TEMP/catalogue.log"
-          test "$(grep '^PASS ' "$RUNNER_TEMP/catalogue.log")" = 'PASS 16 FAIL 0 TOTAL 16'
+          FORMULA_TEST_FILTER=catalogue_ nice -n 16 ./build/ateliertool test | tee "$RUNNER_TEMP/catalogue.log"
+          # Six reader/approval tests, six producer tests and eight macOS catalogue tests.
+          grep -Fx 'PASS 20 FAIL 0 TOTAL 20' "$RUNNER_TEMP/catalogue.log"
           file="$ATELIER_TEST_RESOURCES/bundle-darwin-arm64.zip"
           test -s "$file"
           ./build/atelier --bundle "$file" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
           ./build/atelier --bundle "$file" show fixture > "$RUNNER_TEMP/licences"
           grep -Fx 'Fixture licence' "$RUNNER_TEMP/licences"
           grep -Fx 'Notice: é' "$RUNNER_TEMP/licences"
+          refusal=0
+          ./build/atelier --bundle "$file" install fixture 2>"$RUNNER_TEMP/refusal.log" || refusal=$?
+          test "$refusal" = 2
+          grep -Fx 'Use the Atelier window to review licences and confirm installation or removal.' "$RUNNER_TEMP/refusal.log"
+          unset ATELIER_TEST_RESOURCES
+          FORMULA_TEST_FILTER=darwin_native_ nice -n 16 ./build/test_src | tee "$RUNNER_TEMP/native.log"
+          # The private signed fixture transaction and the shutdown drain test.
+          grep -Fx 'PASS 2 FAIL 0 TOTAL 2' "$RUNNER_TEMP/native.log"
+          FORMULA_TEST_FILTER=wizard_shutdown_retires_an_unopened_window ./build/test_src | tee "$RUNNER_TEMP/unopened.log"
+          grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$RUNNER_TEMP/unopened.log"
       - uses: ./ext/trame/.github/actions/package-darwin
         timeout-minutes: 20
         with:
@@ -73,18 +91,26 @@ jobs:
           resources: build/catalogue-resources
           launch-test: list
           window-test: "true"
+          # Starting with only a process serial number must open the loaded wizard.
+          window-test-argument: "-psn_0_1"
           window-screenshot: "true"
       - name: Read the signed resource outside the project directory
         run: |
           set -euo pipefail
           app="$PWD/build/macos/Atelier.app"
+          dmg="$PWD/build/macos/Atelier.dmg"
+          png="$PWD/build/macos/window.png"
+          test -s "$dmg"
+          test -s "$png"
+          /usr/bin/hdiutil verify "$dmg"
+          /usr/bin/sips -g format "$png" | grep -Fx '  format: png'
+          /usr/bin/codesign --verify --deep --strict "$app"
           cmp build/catalogue-resources/bundle-darwin-arm64.zip "$app/Contents/Resources/bundle-darwin-arm64.zip"
+          export HOME="$RUNNER_TEMP/atelier-home" TMPDIR="$RUNNER_TEMP/atelier-temp"
           cd "$RUNNER_TEMP"
           "$app/Contents/MacOS/atelier" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
           "$app/Contents/MacOS/atelier" show fixture | cmp - licences
-          codesign --verify --strict "$app"
       - name: Keep the installed window with its AppKit frame
-        if: ${{ !cancelled() && hashFiles('build/macos/window.png') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: atelier-window

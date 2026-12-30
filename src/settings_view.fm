@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // The settings: Trame's page of the preferences (trame:prefs_page), in place of the steps. The gear of the title bar,
@@ -56,8 +55,8 @@ GENERAL_NAMES := [2]string {prefs_page.MESSAGES_PREF, prefs_page.LANGUAGE_PREF}
 
 // The pages, their order and their icons: each a group of the registry. The titles are English: the page translates
 // them where it shows them.
-@(private = "file")
-SETTINGS_PAGES := [10]prefs_page.Page_Info {
+SETTINGS_PAGES_COUNT :: 10
+SETTINGS_PAGES := [SETTINGS_PAGES_COUNT]prefs_page.Page_Info {
 	{category = "general", title = i18n.later("General"), icon = lucide.SETTINGS, names = GENERAL_NAMES[:]},
 	{category = "appearance", title = i18n.later("Appearance"), icon = lucide.PALETTE},
 	{category = "window", title = i18n.later("Window"), icon = lucide.APP_WINDOW},
@@ -89,7 +88,7 @@ settings_build :: proc(app: ^App) {
 // What the page is given: its pages, atelier's themes and the user's, the updater, the install, the file. The palette
 // lists the settings by them too.
 settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
-	return {
+	options := prefs_page.Page_Options {
 		user = app, changed = settings_changed, problem = settings_problem,
 		updater = app.updates.updater, restart = proc(user: rawptr) { app_restart((^App)(user)) },
 		pages = SETTINGS_PAGES[:], icon_font = ui.lucide_icons(), search_icon = lucide.SEARCH, reset_icon = lucide.ROTATE_CCW,
@@ -99,6 +98,12 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		install = &app.install, diagnostics = prefs_page.diagnostics_of(&app.main),
 		changelog = &app.changelog,
 	}
+	#if MACOS {
+		options.pages   = DARWIN_SETTINGS_PAGES[:]
+		options.install = nil
+		options.restart = nil
+	}
+	return options
 }
 
 // A preference was set or reset: atelier's settings read again; the standard ones are applied by standard_watch already.

@@ -48,6 +48,12 @@ producer_fixture :: proc(t: ^testing.T) -> (string, catalogue_producer.Program_P
 
 @(test)
 catalogue_producer_round_trips_locally :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, producer_round_trip, t)
+}
+
+@(private = "file")
+producer_round_trip :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
 	root, pin := producer_fixture(t)
 	problem   := catalogue_producer.write(root, root, {pin})
 	if !testing.expect_value(t, problem, "") do return
@@ -97,6 +103,12 @@ catalogue_producer_round_trips_locally :: proc(t: ^testing.T) {
 
 @(test)
 catalogue_producer_repeats_bytes :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, producer_repeat, t)
+}
+
+@(private = "file")
+producer_repeat :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
 	root, pin := producer_fixture(t)
 	other     := testkit.temp_folder(t, "atelier-catalogue-repeat")
 	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return
@@ -108,6 +120,12 @@ catalogue_producer_repeats_bytes :: proc(t: ^testing.T) {
 
 @(test)
 catalogue_producer_rejects_altered_files_and_keeps_previous_output :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, producer_altered_files, t)
+}
+
+@(private = "file")
+producer_altered_files :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
 	root, pin := producer_fixture(t)
 	file      := fsx.path_join(root, CATALOGUE_RESOURCE)
 	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return
@@ -128,8 +146,14 @@ catalogue_producer_rejects_altered_files_and_keeps_previous_output :: proc(t: ^t
 
 @(test)
 catalogue_producer_requires_a_local_valid_licence :: proc(t: ^testing.T) {
-	root, pin   := producer_fixture(t)
-	licences    := pin.licences
+	_ = testkit.run_worker(t, producer_licence, t)
+}
+
+@(private = "file")
+producer_licence :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
+	root, pin := producer_fixture(t)
+	licences  := pin.licences
 	pin.licences = nil
 	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "at least one licence"))
 
@@ -141,9 +165,9 @@ catalogue_producer_requires_a_local_valid_licence :: proc(t: ^testing.T) {
 	invalid_texts := []string {" \r\n", "license\x00text", "invalid\xffUTF-8"}
 
 	for invalid in invalid_texts {
-		data := transmute([]u8) invalid
-		testing.expect_value(t, os.write_entire_file(file, data), os.Error.None)
-		licences[0].sha256 = update.sha256_hex(data, context.temp_allocator)
+		bytes := transmute([]u8) invalid
+		testing.expect_value(t, os.write_entire_file(file, bytes), os.Error.None)
+		licences[0].sha256 = update.sha256_hex(bytes, context.temp_allocator)
 		testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin}), "invalid UTF-8 licence text"))
 	}
 
@@ -152,6 +176,12 @@ catalogue_producer_requires_a_local_valid_licence :: proc(t: ^testing.T) {
 
 @(test)
 catalogue_producer_rejects_invalid_entries :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, producer_invalid_entries, t)
+}
+
+@(private = "file")
+producer_invalid_entries :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
 	root, pin := producer_fixture(t)
 	testing.expect(t, strings.contains(catalogue_producer.write(root, root, nil), "No Darwin releases are pinned"))
 	testing.expect(t, strings.contains(catalogue_producer.write(root, root, {pin, pin}), "duplicate program slug"))
@@ -207,6 +237,12 @@ producer_budget_inputs :: proc(t: ^testing.T, root: string, pin: catalogue_produ
 
 @(test)
 catalogue_producer_enforces_licence_budgets_and_keeps_previous_output :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, producer_licence_limits, t)
+}
+
+@(private = "file")
+producer_licence_limits :: proc(data: rawptr) {
+	t         := (^testing.T)(data)
 	root, pin := producer_fixture(t)
 	file      := fsx.path_join(root, CATALOGUE_RESOURCE)
 	if !testing.expect_value(t, catalogue_producer.write(root, root, { pin }), "") do return

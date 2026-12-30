@@ -1,0 +1,54 @@
+#module atelier
+
+#import "std:strings"
+
+Darwin_Notice_Pin :: struct {
+	file, title, sha256: string,
+}
+
+Darwin_Install_Pin :: struct {
+	slug, name, version, repository, image, sha256: string,
+	app, identifier, executable, requirement:       string,
+	notices: []Darwin_Notice_Pin,
+}
+
+// Review must bind the image and the complete notice set to a Developer ID signing requirement.
+// The producer's ad hoc development pins are not approvals. Keep the table empty until release review.
+DARWIN_INSTALL_PINS :: []Darwin_Install_Pin {}
+
+DARWIN_EXTERNAL\  _REFUSAL :: "Install from the catalogue embedded in an approved Atelier package. External catalogues are for inspection."
+DARWIN_APPROVAL\  _REFUSAL :: "This release has no approved macOS installer for this program."
+DARWIN_SELF\      _REFUSAL :: "Drag Atelier.app from its signed disk image into Applications."
+
+// Inspect the exact metadata and notice bytes presented by the wizard. Require an independent pin.
+darwin_install_pin :: proc(bundle: ^Bundle, program: Program, approvals: []Darwin_Install_Pin = DARWIN_INSTALL_PINS) -> (Darwin_Install_Pin, string) {
+	if program.own do return {}, DARWIN_SELF_REFUSAL
+	if bundle == nil || !bundle.embedded do return {}, DARWIN_EXTERNAL_REFUSAL
+
+	for pin in approvals {
+		if program.slug != pin.slug || program.name != pin.name || program.version != pin.version ||
+		program.repository != pin.repository || program.file != pin.image || program.sha256 != pin.sha256 ||
+		pin.requirement == "" || len(program.licences) != len(pin.notices) ||
+		!strings.has_suffix(pin.app, ".app") || !darwin_leaf(pin.app) || !darwin_leaf(pin.executable) ||
+		pin.identifier == "" do continue
+
+		for entry in bundle.catalogue_programs {
+			if entry.program.slug != pin.slug do continue
+			if len(entry.licences) != len(pin.notices) do break
+
+			for notice, index in pin.notices {
+				if program.licences[index].file != notice.file || entry.licences[index].title != notice.title ||
+				entry.licences[index].sha256 != notice.sha256 do return {}, DARWIN_APPROVAL_REFUSAL
+			}
+
+			return pin, ""
+		}
+	}
+
+	return {}, DARWIN_APPROVAL_REFUSAL
+}
+
+@(private = "file")
+darwin_leaf :: proc(name: string) -> bool {
+	return name != "" && name != "." && name != ".." && !strings.contains(name, "/") && !strings.contains(name, "\x00")
+}

@@ -2,24 +2,27 @@
 
 fmt :: #import "std:format"
 #import "std:os"
+time :: #import "std:temporal"
 filepath :: #import "std:path"
 cli :: #import "trame:cli"
-#import "trame:i18n"
-#import "trame:platform"
+config :: #import "trame:config"
+host :: #import "trame:host"
+instance :: #import "trame:instance"
+platform :: #import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
+tasks :: #import "trame:tasks"
 
-@(private = "file")
-DARWIN_CATALOGUES := [1]i18n.Catalog {{"fr", #load("../i18n/fr.txt", string)}}
+DARWIN_USAGE :: `Atelier on macOS
 
-DARWIN_USAGE :: `Atelier on macOS is a read-only catalogue.
-
-  atelier [--bundle <zip>]             browse and select programs in a window
+  atelier [--bundle <zip>]             choose programs and review their licences
   atelier [--bundle <zip>] list        list the programs and their versions
   atelier [--bundle <zip>] show <slug> show the program's version, source and licences
   atelier --version
   atelier --help
 
-Installation, removal and updates are unavailable.
+Install approved programs from the embedded catalogue in the window.
+Use --bundle to inspect a development catalogue.
 `
 
 main :: proc() { os.exit(run_darwin(cli.launch_arguments(process.command_line_args()))) }
@@ -44,38 +47,91 @@ run_darwin :: proc(arguments: []string) -> int {
 	}
 	switch {
 	case len(args) == 0:
-		language := platform.system_language(context.temp_allocator)
-
-		// Trame's Darwin backend does not report a system language yet.
-		for variable in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-			if language != "" do break
-			language = os.get_env(variable, context.temp_allocator)
-		}
-
-		translation, _ := i18n.load(language, DARWIN_CATALOGUES, allocator = os.heap_allocator())
-		// Workers can still hold translated text when the window closes.
-		i18n.use(translation)
-		return catalogue_window(path)
+		return darwin_app_run(path)
 	case len(args) == 1 && args[0] == "list":
 		return catalogue_command(path)
 	case len(args) == 2 && args[0] == "show" && args[1] != "":
 		return catalogue_command(path, args[1])
+	case len(args) > 0 && (args[0] == "install" || args[0] == "uninstall" || args[0] == "--install" || args[0] == "--uninstall"):
+		process.console_error("Use the Atelier window to review licences and confirm installation or removal.\n")
+		return 2
 	case:
 		process.console_error(DARWIN_USAGE)
 		return 2
 	}
 }
 
+@(private)
+Darwin_Startup :: struct {
+	options:   Run_Options,
+	prefs:     config.Prefs,
+	start:     host.Program_Start,
+	forwarded: bool,
+	problem:   string,
+}
+
+@(private = "file")
+darwin_app_run :: proc(path: string) -> int {
+	startup := Darwin_Startup {options = {bundle = path}}
+	if !tasks.run_startup(darwin_startup, &startup) {
+		process.console_error("Atelier could not start its preferences worker.\n")
+		return 1
+	}
+	if startup.forwarded do return 0
+	if startup.problem != "" { process.console_error(startup.problem); return 1 }
+	start_context := context
+	if path == "" {
+		startup.options.start = &startup.start
+		start_context.logger  = startup.start.logger
+	}
+	context = start_context
+	result := app_run(startup.options, &startup.prefs, false)
+	// Only the log flush and local profile cleanup remain after the installer workers finish.
+	log_close_limit :: 10 * time.Second
+	if !platform.run_shutdown(darwin_shutdown, &startup, log_close_limit) do return 1
+	return result
+}
+
+@(private)
+darwin_startup :: proc(data: rawptr) {
+	startup := (^Darwin_Startup)(data)
+	// An explicit ZIP is an inspection session. It cannot change the installation or the usual window's settings.
+	if startup.options.bundle == "" {
+		outcome: instance.Outcome
+		message := instance.launch_encode({}, context.temp_allocator)
+		outcome, startup.options.owner = instance.acquire({name = app_instance_name()}, message)
+		if outcome == .Forwarded { startup.forwarded = true; return }
+		if outcome != .First { startup.problem = "Atelier could not reserve its application instance.\n"; return }
+		startup.start = host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
+	}
+	darwin_profile_open(startup)
+}
+
+darwin_profile_open :: proc(startup: ^Darwin_Startup) {
+	startup.options.files = prefs_page.program_files(APP_FOLDER, memory = startup.options.bundle != "")
+	prefs_page.prefs_open(&startup.prefs, startup.options.files, prefs_page.STANDARD_ALL - {.Update},
+		standard_defaults(), {PREF_DEFS[:]}, nil)
+}
+
+@(private)
+darwin_shutdown :: proc(data: rawptr) {
+	startup := (^Darwin_Startup)(data)
+	if startup.options.bundle == "" { host.program_end(&startup.start) }
+	prefs_page.program_files_destroy(&startup.options.files)
+	config.prefs_destroy(&startup.prefs)
+}
+
 // A standalone development executable has no implicit catalogue. An application bundle
 // finds the catalogue beside its code directory, even when Finder sets another working directory.
 darwin_catalogue_path :: proc(executable: string) -> string {
-	executables := filepath.parent(executable)
-	contents    := filepath.parent(executables)
-	if filepath.base_name(executables) != "MacOS" || filepath.base_name(contents) != "Contents" ||
-	filepath.extension(filepath.parent(contents)) != ".app" {
+	executables := filepath.parent(executable, syntax = .Native)
+	contents    := filepath.parent(executables, syntax = .Native)
+	bundle      := filepath.parent(contents, syntax = .Native)
+	if filepath.base_name(executables, syntax = .Native) != "MacOS" || filepath.base_name(contents, syntax = .Native) != "Contents" ||
+	filepath.extension(bundle, syntax = .Native) != ".app" {
 		return ""
 	}
-	return filepath.join(contents, "Resources", CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	return filepath.join(contents, "Resources", CATALOGUE_RESOURCE, allocator = context.temp_allocator, syntax = .Native)
 }
 
 darwin_catalogue_open :: proc(path: string) -> (Catalogue, string) {

@@ -1,7 +1,31 @@
 #module atelier
 
+host :: #import "trame:host"
+instance :: #import "trame:instance"
+#import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
+#import "base:target"
+
+MACOS :: target.OS == .Darwin
+
 APP_NAME :: "atelier"
 // The name a person reads: the window, the menus, the texts. APP_NAME stays the technical name.
 APP_TITLE :: "Atelier"
 
 APP_VERSION :: "0.13.0"
+
+VENDOR :: "Froment Software"
+VENDOR_URL :: "https://froment.software"
+APP_FOLDER :: "FromentSoftware" + platform.USER_DIR_SEPARATOR + APP_TITLE
+
+Run_Options :: struct {
+	bundle:       string,
+	demo:         bool,
+	demo_case:    Demo_Case,
+	after_update: bool,
+	step:         Step,
+	finished:     bool,
+	start:        ^host.Program_Start,
+	owner:        instance.Owner,
+	files:        prefs_page.Program_Files,
+}

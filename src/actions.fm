@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // What the person can do in the window, named once: each action's label, group, keys and icon (Trame's commands).
@@ -54,7 +53,7 @@ ACTIONS := [Action]ui.Command {
 	.Accept_Install = {id = "accept_install", label = i18n.later("Accept the licences and install"), group = i18n.later("Steps"), icon = lucide.DOWNLOAD, tags = TAGS_ACCEPT_INSTALL[:]},
 	.Retry_Failed = {id = "retry_failed", label = i18n.later("Retry the failed installs"), group = i18n.later("Steps"), icon = lucide.ROTATE_CCW, tags = TAGS_RETRY_FAILED[:]},
 	.Settings = {id = "settings", label = i18n.later("Settings"), group = i18n.later("Atelier"), keys = KEYS_SETTINGS[:], icon = lucide.SETTINGS, tags = TAGS_SETTINGS[:], scope = .Window},
-	.Check_Updates = {id = "check_updates", label = i18n.later("Check for updates"), group = i18n.later("Atelier"), icon = lucide.REFRESH_CW, tags = TAGS_CHECK_UPDATES[:]},
+	.Check_Updates = {id = "check_updates", label = MACOS ?i18n.later("View releases"): i18n.later("Check for updates"), group = i18n.later("Atelier"), icon = lucide.REFRESH_CW, tags = TAGS_CHECK_UPDATES[:]},
 	.Update_Suite = {id = "update_suite", label = i18n.later("Update Atelier and the programs"), group = i18n.later("Atelier"), icon = lucide.DOWNLOAD, tags = TAGS_UPDATE_SUITE[:]},
 	.Install_Atelier = {id = "install_atelier", label = i18n.later("Install Atelier…"), group = i18n.later("Atelier"), icon = lucide.PACKAGE_PLUS, tags = TAGS_INSTALL_ATELIER[:]},
 	.Whats_New = {id = "whats_new", label = i18n.later("What's new"), group = i18n.later("Atelier"), icon = lucide.SPARKLES, tags = TAGS_WHATS_NEW[:], scope = .Window},
@@ -85,7 +84,7 @@ action_enabled :: proc(app: ^App, a: Action) -> bool {
 	case .Select_All, .Select_None: return has && current_step(app) == .Programs && app.known
 	case .Accept_Install: return has && current_step(app) == .Licences && licences_ready(app) && chosen_count(app) > 0
 	case .Retry_Failed: return has && retry_possible(app)
-	case .Check_Updates: return app.updates.updater != nil
+	case .Check_Updates: return MACOS || app.updates.updater != nil
 	case .Update_Suite: return suite_update_possible(app)
 	case .Install_Atelier: return !app.demo
 	case .Settings, .Whats_New, .About, .Shortcuts, .Quit: return true
@@ -104,7 +103,9 @@ action_run :: proc(app: ^App, a: Action) {
 	case .Settings: settings_toggle(app)
 	case .Check_Updates: update_check_asked(app)
 	case .Update_Suite: suite_update(app)
-	case .Install_Atelier: prefs_page.install_open(&app.install)
+	case .Install_Atelier:
+		#if MACOS { darwin_install_settings(app) }
+		else { prefs_page.install_open(&app.install) }
 	case .Whats_New: open_whats_new(app)
 	case .About: app.about_open = true
 		// (the sheet adds the toolkit's palette command itself)
@@ -135,14 +136,14 @@ actions_keys :: proc(app: ^App) {
 }
 
 // What atelier gives the palette: the actions, then one "Open <program>" per program of the bundle (shown once it is
-// installed), and which of them cannot act. The table is made again when the language changes (its labels are made
-// with the words of a language); `disabled` when what it reads changes. The palette's commands source compares the
-// version, never the table.
+// installed), and which of them cannot act. A new catalogue or language invalidates the table.
+// The palette's commands source compares the publication version, never the table.
 Palette_State :: struct {
 	table:    collections.Array(ui.Command), // the actions, then the programs' (their labels owned)
 	disabled: collections.Array(bool),
 	made:     bool, // the table is made (palette_table_make)
 	language: u32, // i18n.version() of the table
+	dirty:    bool, // row state or the command table changed since publication
 	version:  u64,
 	made_for: Can_Act_Key,
 	settings: prefs_page.Palette_Settings,
@@ -151,31 +152,20 @@ Palette_State :: struct {
 // What action_enabled and the programs' lines read: a change of one reads `disabled` again.
 @(private = "file")
 Can_Act_Key :: struct {
-	made:    bool,
-	step:    Step,
-	known:   bool,
-	chosen:  int,
-	ready:   bool,
-	updater: bool,
-	results: u64, // the rows installed, one bit each
-	failed:  u64, // the rows failed, one bit each (Retry)
-	look:    Look,
-	phase:   update.Phase,
-	suite:   bool, // a newer suite is on offer
+	step:      Step,
+	known:     bool,
+	demo:      bool,
+	uninstall: Uninstall_Ask,
+	updater:   bool,
+	look:      Look,
+	phase:     update.Phase,
+	suite:     bool, // a newer suite is on offer
 }
 
 @(private = "file")
-can_act_key :: proc(app: ^App) -> (k: Can_Act_Key) {
-	k = {made = true, step = current_step(app), known = app.known, chosen = chosen_count(app), ready = licences_ready(app), updater = app.updates.updater != nil,
-		look = app.look, phase = app.update_phase, suite = app.suite_version != ""}
-
-	for r, i in app.rows {
-		if i >= 64 do break
-		if program_openable(app, i) { k.results |= 1 << u64(i) }
-		if r.result == .Failed { k.failed |= 1 << u64(i) }
-	}
-
-	return
+can_act_key :: proc(app: ^App) -> Can_Act_Key {
+	return {step = current_step(app), known = app.known, demo = app.demo, uninstall = app.uninstall_ask,
+		updater = app.updates.updater != nil, look = app.look, phase = app.update_phase, suite = app.suite_version != ""}
 }
 
 // A known path also lets the person open a program installed before this run.
@@ -200,9 +190,10 @@ palette_init :: proc(app: ^App) {
 	prefs_page.palette_settings_add(&app.palette, &app.palette_state.settings, &app.prefs, &app.settings_page, options, open, app)
 }
 
-palette_destroy :: proc(app: ^App) {
+palette_destroy :: proc(app: ^App, storage: ^ui.Storage_Close = nil) {
 	ps := &app.palette_state
-	ui.palette_destroy(&app.palette)
+	if storage == nil { ui.palette_destroy(&app.palette) }
+	else { ui.palette_destroy_begin(&app.palette, storage) }
 	palette_table_free(ps)
 	collections.destroy(&ps.table)
 	collections.destroy(&ps.disabled)
@@ -224,12 +215,13 @@ palette_table_free :: proc(ps: ^Palette_State) {
 	collections.clear(&ps.table)
 }
 
-// The table, made again when the language changes. True when it was made now.
+// The table and one disabled slot per command. Leave the old publication intact if storage cannot grow.
 @(private = "file")
-palette_table_make :: proc(app: ^App) -> (fresh: bool) {
+palette_table_make :: proc(app: ^App) -> bool {
 	ps := &app.palette_state
-	// (the keys of its "Open" lines are read at each frame: the table is made once per language, never at a frame)
-	if ps.made && ps.language == i18n.version() do return false
+	if ps.made && ps.language == i18n.version() do return true
+	count := len(Action) + len(app.programs)
+	if collections.reserve(&ps.disabled, count) != .None || collections.reserve(&ps.table, count) != .None do return false
 	palette_table_free(ps)
 
 	for a in Action { _ = collections.append(&ps.table, ACTIONS[a]) }
@@ -243,40 +235,51 @@ palette_table_make :: proc(app: ^App) -> (fresh: bool) {
 	// (a table made at run time: its ids known again, before a key of it is read)
 	ui.keymap_known(&app.keymap, collections.to_slice(&ps.table))
 	_ = collections.resize(&ps.disabled, ps.table.count)
-	ps.language, ps.made = i18n.version(), true
+	ps.language, ps.made, ps.dirty = i18n.version(), true, true
 	return true
 }
 
 // The keys a person gave a program's "Open" line (it has none of its own): read with the steps' actions.
 @(private = "file")
 open_keys :: proc(app: ^App) {
-	palette_table_make(app)
-	ps  := &app.palette_state
+	ps := &app.palette_state
+	if (!ps.made || ps.language != i18n.version()) && !palette_give(app) do return
+	pressed := false
+
+	for event in ui.build_events(&app.main.state) {
+		if event.kind == .Key_Press { pressed = true; break }
+	}
+
+	if !pressed do return
 	tbl := collections.to_slice(&ps.table)
 
 	for i in len(Action)..<len(tbl) {
 		row := i - len(Action)
 		if row >= len(app.rows) do break
-		if ui.command_pressed(tbl[i], !program_openable(app, row)) { open_program(app, app.rows[row].status.program); return }
+		if ui.command_pressed(tbl[i], !program_openable(app, row)) { open_program(app, row); return }
 	}
 }
 
 // The table and what can act, given to the commands source.
 @(private = "file")
-palette_give :: proc(app: ^App) {
-	ps    := &app.palette_state
-	fresh := palette_table_make(app)
-	if key := can_act_key(app); fresh || key != ps.made_for {
+palette_give :: proc(app: ^App) -> bool {
+	ps := &app.palette_state
+	if !palette_table_make(app) {
+		ui.palette_commands(&app.palette, nil, nil)
+		return false
+	}
+	if key := can_act_key(app); ps.dirty || key != ps.made_for {
 		dis := collections.to_slice(&ps.disabled)
 
 		for a in Action { dis[int(a)] = !action_enabled(app, a) }
 
-		for _, i in app.rows { dis[len(Action) + i] = !program_openable(app, i) }
+		for i in len(Action)..<len(dis) { dis[i] = !program_openable(app, i - len(Action)) }
 
-		ps.made_for = key
+		ps.dirty, ps.made_for = false, key
 		ps.version += 1
 	}
 	ui.palette_commands(&app.palette, collections.to_slice(&ps.table), collections.to_slice(&ps.disabled), {version = ps.version})
+	return true
 }
 
 // Ctrl+K and Ctrl+Shift+P (the toolkit's command, read by its own reader): the palette opens or closes. True when they
@@ -297,11 +300,14 @@ palette_show :: proc(app: ^App) {
 // The palette's choice (the toolkit's sources act in it), and what can act kept while it is open: at each build.
 actions_build :: proc(app: ^App) {
 	if c, ok := ui.palette_chosen(&app.palette); ok {
-		if i, is := ui.palette_chosen_command(&app.palette, c); is && i >= 0 {
+		// The palette can return a choice from the previous publication during a catalogue change.
+		table := collections.to_slice(&app.palette_state.table)
+		if i, is := ui.palette_chosen_command(&app.palette, c);
+		is && app.palette_state.made && i >= 0 && i < len(table) && c.id == table[i].id {
 			if i < len(Action) {
 				action_run(app, Action(i))
 			} else if row := i - len(Action); row < len(app.rows) && program_openable(app, row) {
-				open_program(app, app.rows[row].status.program)
+				open_program(app, row)
 			}
 		}
 	}

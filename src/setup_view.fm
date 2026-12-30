@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 // atelier installs itself, as every program of the suite (Trame's setup, through prefs_page.Install): the program in
@@ -74,5 +73,11 @@ SETUP_CHOICES := [1]setup.Choice {
 // one (app_run starts it once the instance is let go). Whether this is the installed copy, which updates itself, is
 // prefs_page.updates_follow's to read.
 setup_build :: proc(app: ^App) {
-	if prefs_page.install_frame(&app.install) == .Launched { platform.request_close(app.main.win) }
+	#if !MACOS {
+		if app.setup_due {
+			app.setup_due = false
+			prefs_page.install_open(&app.install)
+		}
+		if prefs_page.install_frame(&app.install) == .Launched { platform.request_close(app.main.win) }
+	}
 }

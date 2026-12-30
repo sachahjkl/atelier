@@ -21,8 +21,9 @@ CATALOGUE_LICENCE\     _LIMIT :: bundle_format.CATALOGUE_LICENCE_LIMIT
 CATALOGUE_PAGE_BYTES :: 2048
 
 Catalogue_Licence :: struct {
-	title: string,
-	pages: []string,
+	title:  string,
+	pages:  []string,
+	sha256: string,
 }
 
 Catalogue_Program :: struct {
@@ -35,8 +36,8 @@ Catalogue :: struct {
 	programs: []Catalogue_Program,
 }
 
-// The archive is local and stays unchanged for the duration of this read. No archive handle
-// or payload is needed after the snapshot is made. A digest here checks the manifest, not the publisher.
+// The archive is local and stays unchanged for this read. Keep its index for a later approved install;
+// verify the staged bytes again. A digest here checks the manifest, not the publisher.
 catalogue_open :: proc(path: string) -> (catalogue: Catalogue, problem: string) {
 	if path == "" do return {}, "No macOS catalogue is available."
 	info, stat_error := os.stat(path, context.temp_allocator)
@@ -79,14 +80,15 @@ catalogue_open :: proc(path: string) -> (catalogue: Catalogue, problem: string) 
 		programs[index] = entry
 	}
 
-	archive.index_destroy(&bundle.index)
 	accepted = true
+	bundle.catalogue_programs = programs
 	return {backing = bundle, .programs}, ""
 }
 
 @(private = "file")
 catalogue_program_check :: proc(bundle: ^Bundle, program: Program, catalogue_remaining: ^i64) -> bool {
 	prefix := (strings.concatenate({program.slug, "/"}, context.temp_allocator) or_else "")
+	if _, valid := update.version_compare(program.version, program.version); !valid do return false
 	if !bundle_format.catalogue_label_ok(program.slug) || !bundle_format.catalogue_label_ok(program.name) || !bundle_format.catalogue_label_ok(program.version) ||
 	!bundle_format.catalogue_label_ok(program.repository) ||
 	!strings.has_prefix(program.file, prefix) || !strings.has_suffix(program.file, ".dmg") ||
@@ -144,7 +146,7 @@ catalogue_program_read :: proc(bundle: ^Bundle, program: Program, allocator: All
 		}
 
 		if collections.append(&pages, text) != .None do return {}, false
-		licences[index] = {title = licence.title, pages = collections.to_slice(&pages)}
+		licences[index] = {title = licence.title, pages = collections.to_slice(&pages), sha256 = update.sha256_hex(bytes, allocator)}
 	}
 
 	return {.program, .licences}, true

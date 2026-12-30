@@ -1,4 +1,3 @@
-#+build !darwin
 #module atelier
 
 #import "std:collections"

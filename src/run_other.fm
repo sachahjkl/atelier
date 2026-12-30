@@ -14,12 +14,6 @@ prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
 setup :: #import "trame:setup"
 
-// The install record, setup and the welcome page share this publisher name.
-VENDOR :: "Froment Software"
-VENDOR_URL :: "https://froment.software"
-// The runtime folder still uses APP_NAME so old and new copies can find the same socket.
-APP_FOLDER :: "FromentSoftware" + platform.USER_DIR_SEPARATOR + APP_TITLE
-
 USAGE :: `atelier: Froment Software's programs, chosen and installed at once
 
   atelier                         the window: choose the programs, read their licences, install them
@@ -60,20 +54,6 @@ NO_BUNDLE :: "This copy of atelier carries no programs: build it with ateliertoo
 
 main :: proc() {
 	os.exit(run(process.command_line_args()))
-}
-
-// How the window starts (main's options).
-Run_Options :: struct {
-	bundle:       string, // the file the programs are read from (the executable unless --bundle)
-	demo:         bool,
-	demo_case:    Demo_Case, // with demo: what more it shows
-	after_update: bool, // this run is the new copy after the suite's update: on Programs, with its line
-	step:         Step,
-	finished:     bool, // with step Installing (--step done): the installs over
-	// the log, the last crash and the restart after the end (host.program_start): what is owned until main ends
-	start: ^host.Program_Start,
-	owner: instance.Owner, // the single instance, held by this process (state None: not held)
-	files: prefs_page.Program_Files,
 }
 
 run :: proc(all_args: []string) -> int {

@@ -1,0 +1,184 @@
+#module atelier
+
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "std:testing"
+time :: #import "std:temporal"
+base :: #import "trame:base"
+config :: #import "trame:config"
+devtools :: #import "trame:devtools"
+#import "trame:host"
+#import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
+testkit :: #import "trame:testkit"
+#import "trame:ui"
+
+@(test)
+wizard_shutdown_retires_an_unopened_window :: proc(t: ^testing.T) {
+	app := App {demo = true}
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			app := (^App)(data)
+			app_views_open(app)
+			if ui.chores() != nil { app.devtools, _ = devtools.start_prepare(APP_NAME) }
+		}, &app) do return
+	#if devtools.TRAME_DEVTOOLS {
+		testing.expect_value(t, devtools.start_status(app.devtools), .Pending)
+	} else {
+		testing.expect_value(t, devtools.start_status(app.devtools), .Disabled)
+	}
+	// An unsuccessful host_open leaves no UI state to detach.
+	blocking_before := base.blocking_count_here()
+	app_shutdown_wait(&app, nil)
+	testing.expect_value(t, base.blocking_count_here(), blocking_before)
+	testing.expect(t, app.devtools == nil)
+}
+
+#if !MACOS {
+	@(test)
+	wizard_shutdown_drains_work_and_discards_replies :: proc(t: ^testing.T) {
+		wizard_shutdown_fixture(t)
+	}
+
+	@(test)
+	profile_palette_and_view_survive_normal_shutdown :: proc(t: ^testing.T) {
+		folder := testkit.temp_folder(t, "atelier-profile")
+		files := prefs_page.Program_Files {
+			views = path.join(folder, prefs_page.VIEWS_FILE, allocator = context.temp_allocator),
+			palette_choices = path.join(folder, prefs_page.PALETTE_CHOICES_FILE, allocator = context.temp_allocator),
+		}
+		prefs := config.prefs_make()
+		defer config.prefs_destroy(&prefs)
+		if !profile_window_fixture(t, files, &prefs, false) do return
+		history := testkit.read_fixture(t, files.palette_choices)
+		defer memory.free(history, os.heap_allocator())
+		testing.expect(t, strings.contains(transmute(string) history, "command:about"))
+		_ = profile_window_fixture(t, files, &prefs, true)
+	}
+}
+
+@(private = "file") PROFILE_FIXTURE_VIEW :: "profile_fixture_confirmation"
+
+profile_window_fixture :: proc(t: ^testing.T, files: prefs_page.Program_Files, prefs: ^config.Prefs, reopening: bool) -> bool {
+	app := App {.files, prefs = prefs^, demo = true}
+	if !testkit.run_worker(t, proc(data: rawptr) { app_views_open((^App)(data)) }, &app) do return false
+	testing.expect_value(t, ui.view_was_open(&app.views, PROFILE_FIXTURE_VIEW), reopening)
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{ title = APP_TITLE, size = WINDOW_SIZE, headless = true }, proc(h: ^host.Host, _: host.Vec2) {
+				app := (^App)(h.user)
+				if ui.views_frame(&app.views) {
+					actions_build(app)
+					if app.about_open && !ui.view_is_open(&app.views, PROFILE_FIXTURE_VIEW) {
+						ui.confirm_open(PROFILE_FIXTURE_VIEW, {title = "Profile fixture", act = "Confirm"})
+					}
+				}
+			}, &app)) {
+		app_shutdown_wait(&app, nil)
+		return false
+	}
+	defer app_stop(&app)
+	ui.set_views(&app.main.state, &app.views)
+	palette_init(&app)
+	size := host.Vec2 {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}
+	host.host_build(&app.main, size, {}, 0)
+	// This only bounds the wait for the palette workers; no time is part of the assertion.
+	worker_limit :: 5 * time.Second
+	if reopening {
+		return testing.expect(t, testkit.await(&app, proc(app: ^App) -> bool {
+					host.host_build(&app.main, {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}, {}, 0)
+					return app.palette.memory != nil && ui.choice_weight(app.palette.memory, "command:about") > 0
+				}, worker_limit), "reopening the profile must load the About choice")
+	}
+
+	palette_show(&app)
+	query :: ">about"
+	ui.palette_open(&app.palette, query)
+	if !testing.expect(t, testkit.await(&app, proc(app: ^App) -> bool {
+				host.host_build(&app.main, {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}, {}, 0)
+				return ui.palette_ranked_for(&app.palette, query)
+			}, worker_limit), "the palette must rank the About command") do return false
+	host.host_build(&app.main, size, []platform.Event {{kind = .Key_Press, key = .Return}}, 0)
+	host.host_build(&app.main, size, {}, 0)
+	return testing.expect(t, app.about_open, "the palette must run the About command")
+}
+
+@(private = "file") SHUTDOWN_FIXTURE_VIEW :: "shutdown_fixture_confirmation"
+
+wizard_shutdown_fixture :: proc(t: ^testing.T) {
+	Fixture :: struct {
+		app: ^App,
+		work_finished:     bool,
+		work_reply_ran:    bool,
+		work_reply_lost:   bool,
+		queued_reply_ran:  bool,
+		queued_reply_lost: bool,
+		view_saved:        bool,
+	}
+	app    := App {demo = true}
+	folder := testkit.temp_folder(t, "atelier-shutdown")
+	app.files.views = path.join(folder, prefs_page.VIEWS_FILE, allocator = context.temp_allocator)
+	fixture        := Fixture {app = &app}
+	defer config.prefs_destroy(&app.prefs)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			app := (^App)(data)
+			app_views_open(app)
+			prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			if ui.chores() != nil { app.devtools, _ = devtools.start_prepare(APP_NAME) }
+		}, &app) do return
+	if !testing.expect(t, host.host_open(&app.main, &app.shared, { title = APP_TITLE, size = WINDOW_SIZE, headless = true },
+			proc(h: ^host.Host, _: host.Vec2) {
+				setup_build((^App)(h.user))
+				ui.confirm_open(SHUTDOWN_FIXTURE_VIEW, {title = "Fixture confirmation", act = "Confirm"})
+			}, &app)) {
+		app_shutdown_wait(&app, nil)
+		return
+	}
+	defer if app.main.win != nil { app_stop(&app) }
+	ui.set_views(&app.main.state, &app.views)
+	#if devtools.TRAME_DEVTOOLS { testing.expect_value(t, devtools.start_status(app.devtools), .Pending) }
+	_ = devtools.start_from_env_async(app.devtools, app.main.win)
+	#if !MACOS {
+		prefs_page.install_init(&app.install, &app.prefs, setup_options())
+		app.setup_due = true
+		// The finish phase must release the string on the same Install after removing its watch.
+		app.install.running = strings.clone("fixture only", app.install.allocator) or_else ""
+	}
+	host.host_build(&app.main, {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}, {}, 0)
+	#if !MACOS { testing.expect(t, !app.setup_due && app.install.dialog.open, "the first build opens Setup") }
+	link := ui.task_link(&app.main.state)
+	if !testing.expect(t, link != nil) do return
+	defer ui.task_link_release(link)
+	ui.task_link_post(link, proc(data: rawptr, _: u64) {
+			(^Fixture)(data).queued_reply_ran = true
+		}, &fixture, proc(data: rawptr) {
+			fixture := (^Fixture)(data)
+			fixture.queued_reply_lost = fixture.app.main.win != nil && !base.on_interface_thread()
+		})
+	if !testing.expect(t, ui.posts_pending(&app.main.state), "the first reply must be queued before close") do return
+	if !testing.expect(t, ui.task(&app.main.state, proc(data: rawptr) {
+				fixture := (^Fixture)(data)
+				fixture.work_finished = fixture.app.main.win != nil
+			}, proc(data: rawptr, _: u64) {
+				(^Fixture)(data).work_reply_ran = true
+			}, &fixture, proc(data: rawptr) {
+				(^Fixture)(data).work_reply_lost = true
+			})) do return
+	blocking_before := base.blocking_count_here()
+	app_stop(&app)
+	testing.expect_value(t, base.blocking_count_here(), blocking_before)
+	testing.expect(t, app.devtools == nil)
+	testing.expect(t, fixture.work_finished && fixture.work_reply_lost && !fixture.work_reply_ran)
+	testing.expect(t, fixture.queued_reply_lost && !fixture.queued_reply_ran)
+	#if MACOS { testing.expect(t, !app.install.ending) }
+	else { testing.expect(t, app.install.ending && app.install.watch == 0 && app.install.running == "") }
+
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			fixture  := (^Fixture)(data)
+			reopened := App {files = fixture.app.files}
+			app_views_open(&reopened)
+			defer ui.views_destroy(&reopened.views)
+			fixture.view_saved = ui.view_was_open(&reopened.views, SHUTDOWN_FIXTURE_VIEW)
+		}, &fixture) do return
+	testing.expect(t, fixture.view_saved, "shutdown must persist the view before returning")
+}

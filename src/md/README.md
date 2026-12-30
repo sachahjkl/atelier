@@ -8,11 +8,11 @@ The user's documentation is the [README](../../README.md); the developer's how-t
 
 The Windows runtime belongs to Atelier's build directory. Its toolkit checkout is a read-only input.
 
-1. One file per system (Linux x64, Windows x64) holds every program of the suite, at the versions of their own releases.
+1. Linux x64 and Windows x64 releases each use one file. Apple Silicon uses an application bundle in a disk image.
 2. The person chooses what to install. A program that is already there at the same version is not installed again.
 3. The person sees the licence of each program chosen, and of what each one includes, before anything is written.
-4. Each program already knows how to install itself (Trame's `trame:setup`: `<program> --install`). atelier never
-   installs a program in its own way: the install of the suite is the install of each program, made by that program.
+4. On Linux and Windows, each program installs itself with Trame's `<program> --install`. On macOS, the installed unit
+   is an application bundle. The [macOS adapter](macos-catalogue.md) shares the wizard but handles that unit directly.
 5. atelier looks and behaves like the programs it installs: trame's window, theme and widgets. It is a program of
    the suite itself: its title bar, its settings, its command palette, its install and its updates are the toolkit's,
    made the way papier makes them (below, "A program like the others").
@@ -302,10 +302,21 @@ Idle -> Reading -> To_Ask -> Asking -> Idle (the answer)
 
   The lines under the stepper grow the row's height. The toolkit has no size animation: they appear plainly.
 
-Closing the window during Installing waits for the programs that are installing, then ends (the worker never leaves a half
-copy: each program's own install writes atomically).
+Closing the window stops wizard actions. Accepted installs finish even if the window closes before their jobs start.
+The interface closes its post queue first so producers can finish without another build. It detaches shared Setup
+before closing the views that own its dialog. A worker joins the producers, discards pending replies and closes
+detached storage. The window and catalogue stay alive until the worker returns. If Setup asked to launch the installed
+copy, the worker starts it only after releasing the instance.
 
 ## A program like the others
+
+The startup worker prepares the task pool and one DevTools server before the wizard opens.
+The first window owns that server even if the environment disables it or the connection fails.
+Detach it after the last build. Finish it on the shutdown worker before draining the pool.
+If the wizard fails to open, retire the prepared server without a window or a UI state.
+
+On Linux and Windows, keep a `--setup` request until the wizard builds its views.
+Only that build has the current UI state that the installation dialog needs.
 
 atelier is a meta program, but the person meets it as one more program of the suite. Each part below is the toolkit's,
 wired as papier wires it (`src/settings.fm`, `settings_view.fm`, `actions.fm`, `setup_view.fm`, `updates.fm`).
@@ -452,6 +463,9 @@ thread: each act that does is a task, as the buttons' are.
   pictures).
 - `atelier --version`, `atelier --help`.
 
+These installer and updater commands describe Linux and Windows. On macOS, `list` and `show <slug>` read the
+catalogue; installation and removal require the wizard. See [macOS distribution and installation](macos-catalogue.md).
+
 ## The layout
 
 Every gap and inset of atelier's views is a step of the toolkit's spacing scale (`ui.SPACE_1` 0.25 to `ui.SPACE_6` 1.5
@@ -502,4 +516,4 @@ The scheduled bundle refresh runs its own checks because its token does not trig
 
 ## File Index
 
-- [macos-catalogue.md](macos-catalogue.md): the read-only catalogue and the macOS distribution boundary.
+- [macos-catalogue.md](macos-catalogue.md): the shared wizard, application-bundle adapter and macOS trust boundary.
