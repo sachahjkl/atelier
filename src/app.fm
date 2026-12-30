@@ -236,7 +236,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	}
 	// (the vendor's mark in the "By" line of the install's dialog and of the Installation page: made before either opens)
 	#if !MACOS { prefs_page.install_vendor_mark(&app.install, &app.shared.r, VENDOR_MARK_PNG) }
-	#if MACOS { darwin_window_start(app, opts.bundle) }
+	#if MACOS { window_start(app, opts.bundle) }
 	else {
 		if app.bundle != nil { start_ask(app) }
 		if app.demo { demo_step(app, opts.step, opts.finished) }
@@ -254,7 +254,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	debug_panels(&h.state, app)
 	// (a second start hands its launcher's token: this window comes to the front; --quit closes it)
 	if app.instance_owner.state == .Claimed {
-		#if MACOS { darwin_connect_app(app) }
+		#if MACOS { connect_app(app) }
 		else {
 			owner := app.instance_owner
 			app.instance_owner = {}
@@ -295,6 +295,16 @@ app_views_open :: proc(app: ^App) {
 	ui.views_init(&app.views, {path = app.files.views})
 }
 
+@(private)
+app_request_close :: proc(app: ^App) {
+	// AppKit applies the request at the next poll. Stop dispatching as soon as it is queued.
+	#if MACOS {
+		if !app.closing && platform.request_close(app.main.win) { app.closing = true }
+	} else {
+		_ = platform.request_close(app.main.win)
+	}
+}
+
 app_stop :: proc(app: ^App) {
 	h := &app.main
 	app.closing    = true
@@ -332,7 +342,7 @@ app_shutdown_wait :: proc(app: ^App, storage: ^ui.Storage_Close) {
 	if storage == nil { devtools.stop_begin(app.devtools) }
 	shutdown := App_Shutdown {.app, .storage}
 	#if MACOS {
-		if darwin_stop_app(app_shutdown_work, &shutdown) do return
+		if stop_app(app_shutdown_work, &shutdown) do return
 	} else {
 		if worker := threads.create_and_start_with_data(&shutdown, app_shutdown_work); worker != nil {
 			if !threads.join(worker) {
@@ -697,7 +707,7 @@ status_work :: proc(data: rawptr) {
 	j := (^Status_Job)(data)
 	p := j.program
 	#if MACOS {
-		j.status = darwin_status(j.bundle, p)
+		j.status = bundle_status(j.bundle, p)
 		return
 	}
 	if p.own {
@@ -798,7 +808,7 @@ look_work :: proc(data: rawptr) {
 
 	for &r in j.rows {
 		#if MACOS {
-			r.status, r.read = darwin_status(j.bundle, r.program), true
+			r.status, r.read = bundle_status(j.bundle, r.program), true
 			continue
 		}
 		// (one atelier at a time: no other atelier runs beside this one)
@@ -1053,7 +1063,7 @@ install_work :: proc(data: rawptr) {
 	p := j.program
 	#if MACOS {
 		if j.fail { j.output, _ = strings.clone("a failure that the debug panel asked for"); return }
-		j.status, j.output = darwin_install(j.bundle, p, proc(data: rawptr, phase: Install_Phase) {
+		j.status, j.output = bundle_install(j.bundle, p, proc(data: rawptr, phase: Install_Phase) {
 				phase_post((^Install_Job)(data), phase)
 			}, j)
 		j.ok = j.output == ""
@@ -1202,7 +1212,7 @@ Uninstall_Check_Job :: struct {
 uninstall_check_work :: proc(data: rawptr) {
 	j := (^Uninstall_Check_Job)(data)
 	#if MACOS {
-		j.status, j.read = darwin_status(j.bundle, j.program), true
+		j.status, j.read = bundle_status(j.bundle, j.program), true
 		return
 	}
 	if j.scratch == "" {
@@ -1239,7 +1249,7 @@ uninstall_check_done :: proc(data: rawptr, _: u64) {
 		#if MACOS {
 			if r.status.running {
 				app.uninstall_ask, app.uninstall_row = .Idle, -1
-				ui.announce(&app.announcer, .Bad, i18n.tr(DARWIN_RUNNING_REFUSAL))
+				ui.announce(&app.announcer, .Bad, i18n.tr(RUNNING_REFUSAL))
 				return
 			}
 		}
@@ -1351,7 +1361,7 @@ uninstall_work :: proc(data: rawptr) {
 	j := (^Uninstall_Job)(data)
 	p := j.program
 	#if MACOS {
-		j.output = darwin_uninstall(j.bundle, p)
+		j.output = bundle_uninstall(j.bundle, p)
 		j.ok     = j.output == ""
 		return
 	}
@@ -1438,7 +1448,7 @@ uninstall_lost :: proc(data: rawptr) {
 open_program :: proc(app: ^App, row: int, reveal: bool = false) {
 	path := app.rows[row].status.program
 	if app.demo || path == "" do return
-	#if MACOS { darwin_open_program(app, row, reveal); return }
+	#if MACOS { open_bundle_program(app, row, reveal); return }
 	Open :: struct { path: string }
 	o, _     := memory.new(Open, os.heap_allocator())
 	o.path, _ = strings.clone(path, os.heap_allocator())

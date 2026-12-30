@@ -13,7 +13,7 @@ prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
 tasks :: #import "trame:tasks"
 
-DARWIN_USAGE :: `Atelier on macOS
+BUNDLE_USAGE :: `Atelier on macOS
 
   atelier [--bundle <zip>]             choose programs and review their licences
   atelier [--bundle <zip>] list        list the programs and their versions
@@ -35,7 +35,7 @@ run_darwin :: proc(arguments: []string) -> int {
 			process.console_write(fmt.temp("{} {}\n", APP_NAME, APP_VERSION))
 			return 0
 		case "help", "--help", "-h":
-			process.console_write(DARWIN_USAGE)
+			process.console_write(BUNDLE_USAGE)
 			return 0
 		case:
 		}
@@ -56,7 +56,7 @@ run_darwin :: proc(arguments: []string) -> int {
 		process.console_error("Use the Atelier window to review licences and confirm installation or removal.\n")
 		return 2
 	case:
-		process.console_error(DARWIN_USAGE)
+		process.console_error(BUNDLE_USAGE)
 		return 2
 	}
 }
@@ -104,10 +104,10 @@ darwin_startup :: proc(data: rawptr) {
 		if outcome != .First { startup.problem = "Atelier could not reserve its application instance.\n"; return }
 		startup.start = host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
 	}
-	darwin_profile_open(startup)
+	profile_open(startup)
 }
 
-darwin_profile_open :: proc(startup: ^Darwin_Startup) {
+profile_open :: proc(startup: ^Darwin_Startup) {
 	startup.options.files = prefs_page.program_files(APP_FOLDER, memory = startup.options.bundle != "")
 	prefs_page.prefs_open(&startup.prefs, startup.options.files, prefs_page.STANDARD_ALL - {.Update},
 		standard_defaults(), {PREF_DEFS[:]}, nil)
@@ -123,7 +123,7 @@ darwin_shutdown :: proc(data: rawptr) {
 
 // A standalone development executable has no implicit catalogue. An application bundle
 // finds the catalogue beside its code directory, even when Finder sets another working directory.
-darwin_catalogue_path :: proc(executable: string) -> string {
+catalogue_path :: proc(executable: string) -> string {
 	executables := filepath.parent(executable, syntax = .Native)
 	contents    := filepath.parent(executables, syntax = .Native)
 	bundle      := filepath.parent(contents, syntax = .Native)
@@ -134,15 +134,15 @@ darwin_catalogue_path :: proc(executable: string) -> string {
 	return filepath.join(contents, "Resources", CATALOGUE_RESOURCE, allocator = context.temp_allocator, syntax = .Native)
 }
 
-darwin_catalogue_open :: proc(path: string) -> (Catalogue, string) {
+bundle_catalogue_open :: proc(path: string) -> (Catalogue, string) {
 	source := path
-	if source == "" { source = darwin_catalogue_path(process.executable_path()) }
+	if source == "" { source = catalogue_path(process.executable_path()) }
 	return catalogue_open(source)
 }
 
 @(private = "file")
 catalogue_command :: proc(path: string, slug: string = "") -> int {
-	catalogue, problem := darwin_catalogue_open(path)
+	catalogue, problem := bundle_catalogue_open(path)
 	if problem != "" { process.console_error(fmt.temp("{}\n", problem)); return 1 }
 	defer catalogue_destroy(&catalogue)
 

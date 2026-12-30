@@ -1,0 +1,79 @@
+#module atelier
+
+#import "std:memory"
+#import "std:testing"
+#import "trame:config"
+#import "trame:host"
+#import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
+#import "trame:ui"
+
+#if #config(TRAME_DARWIN_DESKTOP_TEST, false) {
+	@(test)
+	darwin_native_menu_observes_wizard_input_and_close :: proc(t: ^testing.T) {
+		bundle: Bundle
+		app := App {bundle = &bundle, demo = true}
+		prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL - {.Update},
+			standard_defaults(), {PREF_DEFS[:]}, nil)
+		defer config.prefs_destroy(&app.prefs)
+		previous_app := the_app
+		the_app       = &app
+		defer the_app = previous_app
+		app_bundle_rows(&app)
+		defer memory.free(app.rows)
+		defer memory.free(app.programs)
+
+		h := &app.main
+		if !testing.expect(t, host.host_open(h, &app.shared,
+				{title = APP_TITLE, size = WINDOW_SIZE, integrated_title = true}, view_build, &app)) do return
+		defer host.host_close(h)
+		h.no_picture = true
+		ui.views_init(&app.views, {})
+		ui.set_views(&h.state, &app.views)
+		defer ui.views_destroy(&app.views)
+		palette_init(&app)
+		defer palette_destroy(&app)
+		defer prefs_page.destroy(&app.settings_page)
+		menu_attach(h)
+		host.host_frame(h)
+		if !testing.expect(t, app.menu_ready, "the native window accepted the wizard menu") do return
+
+		// The initial Next token is refused while Settings covers the wizard.
+		welcome_next :: "next:0:0" // Welcome is page zero and no validation has started.
+		if !testing.expect(t, menu_action(&app, welcome_next) == Action.Next) do return
+		after_press :: 1 // Deliver the choice after the key press and before its release.
+		after_release :: after_press + 1
+		settings := ACTIONS[.Settings].id
+		platform.inject_event(h.win, {kind = .Key_Press, key = .Comma, mods = {.Ctrl}})
+		platform.inject_event(h.win, {kind = .Key_Release, key = .Comma, mods = {.Ctrl}})
+		if !testing.expect(t, platform.inject_menu_command(h.win, welcome_next, after_press)) do return
+		if !testing.expect(t, platform.inject_menu_command(h.win, "unknown", after_release)) do return
+		if !testing.expect(t, platform.inject_menu_command(h.win, settings, after_release)) do return
+		host.host_frame(h)
+		testing.expect_value(t, current_step(&app), Step.Welcome)
+		testing.expect(t, !app.settings_open, "the command after the release closed Settings")
+
+		// The suffix must also see the effect of a menu command before it.
+		before_input :: 0
+		platform.inject_event(h.win, {kind = .Key_Press, key = .Right, mods = {.Alt}})
+		platform.inject_event(h.win, {kind = .Key_Release, key = .Right, mods = {.Alt}})
+		if !testing.expect(t, platform.inject_menu_command(h.win, settings, before_input)) do return
+		if !testing.expect(t, platform.inject_menu_command(h.win, settings, after_release)) do return
+		host.host_frame(h)
+		testing.expect_value(t, current_step(&app), Step.Welcome)
+		testing.expect(t, !app.settings_open, "Settings held the suffix key before the last command closed it")
+
+		// The same Next token works when the wizard has focus again.
+		if !testing.expect(t, platform.inject_menu_command(h.win, welcome_next, before_input)) do return
+		host.host_frame(h)
+		testing.expect_value(t, current_step(&app), Step.Programs)
+
+		platform.inject_event(h.win, {kind = .Key_Press, key = .Q, mods = {.Ctrl}})
+		if !testing.expect(t, platform.inject_menu_command(h.win, settings, after_press)) do return
+		host.host_frame(h)
+		testing.expect(t, app.closing && !platform.is_closed(h.win), "the accepted request waits for the next poll")
+		testing.expect(t, !app.settings_open, "the closing wizard dropped its last menu choice")
+		host.host_frame(h)
+		testing.expect(t, platform.is_closed(h.win), "the following poll applied the close request")
+	}
+}

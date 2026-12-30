@@ -42,6 +42,9 @@ An offscreen build does not need window chrome. Licences are listed under the se
 
 The Go menu uses the same step guards as the wizard. The View menu opens the command palette. AppKit keeps the standard
 application, editing and window commands. A queued step command expires when its wizard context changes.
+The wizard Host delivers each menu choice between complete builds. Earlier input can open Settings or change the wizard
+step before the choice runs. Later input sees the action's result. An accepted close retires the remaining menu choices.
+The loop closes the Host after delivery returns.
 The licence view builds one page of the expanded notice.
 
 The first frame can precede the catalogue reply. Publishing program rows invalidates the command table, even when

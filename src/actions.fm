@@ -12,7 +12,6 @@ fmt :: #import "std:format"
 #import "std:strings"
 i18n :: #import "trame:i18n"
 lucide :: #import "trame:lucide"
-#import "trame:platform"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
 update :: #import "trame:update"
@@ -104,13 +103,13 @@ action_run :: proc(app: ^App, a: Action) {
 	case .Check_Updates: update_check_asked(app)
 	case .Update_Suite: suite_update(app)
 	case .Install_Atelier:
-		#if MACOS { darwin_install_settings(app) }
+		#if MACOS { install_settings_command(app) }
 		else { prefs_page.install_open(&app.install) }
 	case .Whats_New: open_whats_new(app)
 	case .About: app.about_open = true
 		// (the sheet adds the toolkit's palette command itself)
 	case .Shortcuts: ui.shortcuts_sheet_open(&app.sheet, slice.enumerated_array(&ACTIONS), i18n.tr("Atelier's keys"))
-	case .Quit: platform.request_close(app.main.win)
+	case .Quit: app_request_close(app)
 	}
 }
 

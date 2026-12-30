@@ -30,7 +30,8 @@ TEXT_VIEW_EM :: 12
 @(active, nonblocking)
 view_build :: proc(h: ^host.Host, _: host.Vec2) {
 	app := (^App)(h.user)
-	em  := ui.font_size()
+	if app.closing do return
+	em := ui.font_size()
 	// (the user's themes file: a task looks at it now and then, and reads it when it changed; app_params shows it)
 	if prefs_page.themes_file_poll(&app.themes_file, &h.state) { host.host_settle(h) }
 	// (the dialogs, the floating views, the docked ones: around the page, and over it)
@@ -51,7 +52,6 @@ view_build :: proc(h: ^host.Host, _: host.Vec2) {
 // dialog), then the settings' or the steps'.
 @(private = "file")
 view_keys :: proc(app: ^App) {
-	#if MACOS { darwin_menu_read(app) }
 	window_keys(app)
 	if ui.views_hold_keys(&app.views) do return // (a dialog has the keyboard)
 	if app.settings_open { settings_keys(app); return }
@@ -516,7 +516,7 @@ licences_view :: proc(app: ^App, em: f32) {
 			if k > 0 { ui.space(ui.ITEM_GAP) }
 			line_next()
 			#if MACOS {
-				if !darwin_licence_title(app, i, k, l.title, p.slug) do continue
+				if !licence_title(app, i, k, l.title, p.slug) do continue
 			} else {
 				if ui.row(.Center, id = fmt.temp("###licence_title_{}_{}", p.slug, k)) {
 					if ui.tags("weak") {
@@ -530,7 +530,7 @@ licences_view :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_1)
 			text: string
 			#if MACOS {
-				if ui.column(id = fmt.temp("###licence_controls_{}_{}", p.slug, k)) { text = darwin_licence_text(app, i, k) }
+				if ui.column(id = fmt.temp("###licence_controls_{}_{}", p.slug, k)) { text = licence_text(app, i, k) }
 			} else { text = r.licences[k] }
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * TEXT_VIEW_EM)), radius = math.round(em * ui.shape_of(.Card))}) // (a well's corners are the theme's cards')
 			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) { text_scroll(em, fmt.temp("###licence_{}_{}_{}", p.slug, k, r.licence_page[k]), text) }
@@ -837,7 +837,7 @@ buttons :: proc(app: ^App) {
 			if button("###back", i18n.tr("Back"), lucide.ARROW_LEFT, .Neutral) { app_back(app) }
 		}
 		ui.spacer(ui.fill())
-		if button("###close", i18n.tr("Close"), lucide.X, .Neutral) { platform.request_close(app.main.win) }
+		if button("###close", i18n.tr("Close"), lucide.X, .Neutral) { app_request_close(app) }
 		if app.bundle != nil {
 			#partial switch current_step(app) {
 			case .Welcome:

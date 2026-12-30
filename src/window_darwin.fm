@@ -20,10 +20,10 @@ Darwin_Load :: struct {
 	problem:   string,
 }
 
-darwin_connect_app :: proc(app: ^App) {
+connect_app :: proc(app: ^App) {
 	if !ui.task(&app.main.state, darwin_connect_work, darwin_connect_done, app) {
 		app.connection_failed = true
-		platform.request_close(app.main.win)
+		app_request_close(app)
 	}
 }
 
@@ -39,23 +39,23 @@ darwin_connect_work :: proc(data: rawptr) {
 darwin_connect_done :: proc(data: rawptr, _: u64) {
 	app := (^App)(data)
 	if app.closing do return
-	if app.connection_failed { platform.request_close(app.main.win) }
+	if app.connection_failed { app_request_close(app) }
 }
 
-darwin_stop_app :: proc(work: proc(data: rawptr), data: rawptr) -> bool {
+stop_app :: proc(work: proc(data: rawptr), data: rawptr) -> bool {
 	// Allow time for filesystem work around the installer tools and for final storage writes.
 	FILESYSTEM_GRACE :: 30 * time.Second
 	// Each row can have an initial signature check in addition to its accepted transaction.
 	INITIAL_STATUS_TOOL_COUNT :: 1
-	PROGRAM_DRAIN_LIMIT :: (INITIAL_STATUS_TOOL_COUNT + DARWIN_INSTALL_TOOL_COUNT) *
-	(DARWIN_TOOL_LIMIT + DARWIN_TOOL_EXIT_LIMIT) + FILESYSTEM_GRACE
+	PROGRAM_DRAIN_LIMIT :: (INITIAL_STATUS_TOOL_COUNT + INSTALL_TOOL_COUNT) *
+	(TOOL_LIMIT + TOOL_EXIT_LIMIT) + FILESYSTEM_GRACE
 	SHUTDOWN_LIMIT :: CATALOGUE_PROGRAM_LIMIT * PROGRAM_DRAIN_LIMIT + FILESYSTEM_GRACE
 	return platform.run_shutdown(work, data, SHUTDOWN_LIMIT)
 }
 
-darwin_window_start :: proc(app: ^App, path: string) {
-	app.main.after_frame = darwin_update_menu
-	app.bundle_loading   = true
+window_start :: proc(app: ^App, path: string) {
+	menu_attach(&app.main)
+	app.bundle_loading = true
 	job := memory.new_clone(Darwin_Load { .app, .path }, os.heap_allocator()) or {
 		app.bundle_loading = false
 		app.bundle_problem = "Cannot start the macOS catalogue reader."
@@ -70,7 +70,7 @@ darwin_window_start :: proc(app: ^App, path: string) {
 @(private = "file")
 darwin_load_work :: proc(data: rawptr) {
 	job := (^Darwin_Load)(data)
-	job.catalogue, job.problem = darwin_catalogue_open(job.path)
+	job.catalogue, job.problem = bundle_catalogue_open(job.path)
 	if job.catalogue.backing != nil { job.catalogue.backing.embedded = job.path == "" }
 }
 
@@ -102,9 +102,9 @@ darwin_load_lost :: proc(data: rawptr) {
 }
 
 // One item per shared action, with an additional command palette item.
-DARWIN_MENU_ACTION_COUNT :: 9
+MENU_ACTION_COUNT :: 9
 @(private = "file")
-DARWIN_MENU_ITEMS := [DARWIN_MENU_ACTION_COUNT]struct { group: platform.Menu_Group, action: Action } {
+DARWIN_MENU_ITEMS := [MENU_ACTION_COUNT]struct { group: platform.Menu_Group, action: Action } {
 	{.Application, .Settings},
 	{.Go, .Back}, {.Go, .Next}, {.Go, .Accept_Install}, {.Go, .Retry_Failed},
 	{.Go, .Select_All}, {.Go, .Select_None},
@@ -126,7 +126,7 @@ darwin_menu_id :: proc(app: ^App, action: Action) -> string {
 	return fmt.temp("{}:{}:{}", command.id, int(current_step(app)), app.wizard.serial)
 }
 
-darwin_menu_action :: proc(app: ^App, command: string) -> Maybe(Action) {
+menu_action :: proc(app: ^App, command: string) -> Maybe(Action) {
 	for entry in DARWIN_MENU_ITEMS {
 		if darwin_menu_enabled(app, entry.action) && command == darwin_menu_id(app, entry.action) do return entry.action
 	}
@@ -138,6 +138,7 @@ darwin_menu_action :: proc(app: ^App, command: string) -> Maybe(Action) {
 darwin_update_menu :: proc(h: ^host.Host) {
 	if platform.is_closed(h.win) || platform.is_offscreen(h.win) do return
 	app := (^App)(h.user)
+	if app.closing do return
 	enabled: bit_set[Action]
 
 	for entry in DARWIN_MENU_ITEMS {
@@ -148,7 +149,7 @@ darwin_update_menu :: proc(h: ^host.Host) {
 	if app.menu_ready && enabled == app.menu_enabled && language == app.menu_language &&
 	app.keymap.version == app.menu_keymap && app.menu_step == current_step(app) &&
 	app.menu_serial == app.wizard.serial do return
-	items: [DARWIN_MENU_ACTION_COUNT + 1]platform.Menu_Command
+	items: [MENU_ACTION_COUNT + 1]platform.Menu_Command
 
 	for entry, index in DARWIN_MENU_ITEMS {
 		command   := ACTIONS[entry.action]
@@ -168,16 +169,25 @@ darwin_update_menu :: proc(h: ^host.Host) {
 	}
 }
 
-darwin_menu_read :: proc(app: ^App) {
-	for {
-		command := platform.take_menu_command(app.main.win, context.temp_allocator)
-		if command == "" do break
-		if command == ui.palette_command().id && !app.closing { palette_show(app); continue }
-		if action, available := darwin_menu_action(app, command).?; available { action_run(app, action) }
-	}
+@(private)
+menu_attach :: proc(h: ^host.Host) {
+	h.after_frame  = darwin_update_menu
+	h.menu_command = menu_dispatch
 }
 
-darwin_licence_title :: proc(app: ^App, row, licence: int, title, slug: string) -> bool {
+@(private = "file")
+menu_dispatch :: proc(h: ^host.Host, token: string) -> bool {
+	app := (^App)(h.user)
+	if h != &app.main || app.closing || platform.is_closed(h.win) do return false
+	if token == ui.palette_command().id {
+		palette_show(app)
+	} else if action, available := menu_action(app, token).?; available {
+		action_run(app, action)
+	}
+	return !app.closing && !platform.is_closed(h.win)
+}
+
+licence_title :: proc(app: ^App, row, licence: int, title, slug: string) -> bool {
 	current := app.licence_row == row && app.licence_number == licence
 	if ui.button(fmt.temp("###licence_title_{}_{}", slug, licence), title, lucide.FILE_TEXT,
 		{icon_font = ui.lucide_icons(), disabled = current, quiet = true}).clicked {
@@ -186,7 +196,7 @@ darwin_licence_title :: proc(app: ^App, row, licence: int, title, slug: string) 
 	return current
 }
 
-darwin_licence_text :: proc(app: ^App, row, licence: int) -> string {
+licence_text :: proc(app: ^App, row, licence: int) -> string {
 	// The first row contains the licences embedded in Atelier itself.
 	if row == 0 do return app.rows[row].licences[licence]
 	pages := app.catalogue.programs[row - 1].licences[licence].pages
@@ -203,24 +213,24 @@ darwin_licence_text :: proc(app: ^App, row, licence: int) -> string {
 	return pages[page^]
 }
 
-DARWIN_INSTALL_PAGE :: "macos-installation"
+INSTALL_PAGE :: "macos-installation"
 
 @(init)
-darwin_settings_pages_init :: proc "contextless" () {
-	copy(DARWIN_SETTINGS_PAGES[:], SETTINGS_PAGES[:])
+settings_pages_init :: proc "contextless" () {
+	copy(INSTALL_SETTINGS_PAGES[:], SETTINGS_PAGES[:])
 
 	// This page replaces the executable updater, which cannot replace a signed application bundle.
-	for &page in DARWIN_SETTINGS_PAGES {
+	for &page in INSTALL_SETTINGS_PAGES {
 		if page.category != "update" do continue
-		page = {category = DARWIN_INSTALL_PAGE, title = "Installation", icon = lucide.PACKAGE, build = darwin_install_page}
+		page = {category = INSTALL_PAGE, title = "Installation", icon = lucide.PACKAGE, build = darwin_install_page}
 	}
 }
 
-DARWIN_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
+INSTALL_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
 
-darwin_install_settings :: proc(app: ^App) {
+install_settings_command :: proc(app: ^App) {
 	app.settings_open = true
-	prefs_page.show(&app.settings_page, &app.prefs, settings_options(app), DARWIN_INSTALL_PAGE)
+	prefs_page.show(&app.settings_page, &app.prefs, settings_options(app), INSTALL_PAGE)
 }
 
 @(private = "file")
@@ -232,7 +242,7 @@ Darwin_Open_Job :: struct {
 	reveal, ok: bool,
 }
 
-darwin_open_program :: proc(app: ^App, index: int, reveal: bool) {
+open_bundle_program :: proc(app: ^App, index: int, reveal: bool) {
 	job := memory.new_clone(Darwin_Open_Job {.app, bundle = app.bundle, program = app.programs[index],
 			path = strings.clone(app.rows[index].status.program) or_else "", .reveal }) or {
 		ui.announce(&app.announcer, .Bad, i18n.tr("Atelier could not check the installed application."))
@@ -246,7 +256,7 @@ darwin_open_program :: proc(app: ^App, index: int, reveal: bool) {
 @(private = "file")
 darwin_open_work :: proc(data: rawptr) {
 	job    := (^Darwin_Open_Job)(data)
-	status := darwin_status(job.bundle, job.program)
+	status := bundle_status(job.bundle, job.program)
 	defer status_destroy(&status)
 	if !state_uninstallable(status.state) || status.program == "" || status.program != job.path do return
 	job.ok = job.reveal ?platform.reveal_in_folder(status.program): platform.open_path(status.program)

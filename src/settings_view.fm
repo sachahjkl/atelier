@@ -99,7 +99,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		changelog = &app.changelog,
 	}
 	#if MACOS {
-		options.pages   = DARWIN_SETTINGS_PAGES[:]
+		options.pages   = INSTALL_SETTINGS_PAGES[:]
 		options.install = nil
 		options.restart = nil
 	}

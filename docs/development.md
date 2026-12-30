@@ -91,7 +91,7 @@ FORMULA_TEST_FILTER=catalogue_ ./build/ateliertool test
 FORMULA_TEST_FILTER=darwin_native_ ./build/test_src
 ```
 
-Expect 20 catalogue tests and two native tests. The catalogue tests exercise the reader, writer and offscreen wizard.
+Expect 20 catalogue tests and three native tests. The catalogue tests exercise the reader, writer and offscreen wizard.
 The native tests use private synthetic disk images and ad hoc signed bundles to check copy, signature, quarantine,
 replacement and rollback. They also check that the worker queue drains before shutdown.
 

@@ -14,35 +14,35 @@ fsx :: #import "trame:fsx"
 #import "trame:platform"
 update :: #import "trame:update"
 
-DARWIN_INSTALL_FOLDER :: "Froment Software"
-DARWIN_STAGE_PATTERN :: ".atelier-install-*"
-DARWIN_PRIVATE_DIRECTORY :: u16(0o700) // No access for another local user.
-DARWIN_PUBLIC_WRITE :: u16(0o022) // No group or other writes in the path to the private directory.
-DARWIN_DISK_IMAGE\ _TOOL :: "/usr/bin/hdiutil"
-DARWIN_SIGNATURE\  _TOOL :: "/usr/bin/codesign"
+INSTALL_FOLDER :: "Froment Software"
+STAGE_PATTERN :: ".atelier-install-*"
+PRIVATE_DIRECTORY :: u16(0o700) // No access for another local user.
+PUBLIC_WRITE :: u16(0o022) // No group or other writes in the path to the private directory.
+DISK_IMAGE\ _TOOL :: "/usr/bin/hdiutil"
+SIGNATURE\  _TOOL :: "/usr/bin/codesign"
 // The bundle can expand beyond its compressed 128 MiB image. Limit both bytes and traversal entries.
-DARWIN_APP_BYTES_LIMIT :: i64(512 << 20)
-DARWIN_APP_ENTRY_LIMIT :: 16_384
+APP_BYTES_LIMIT :: i64(512 << 20)
+APP_ENTRY_LIMIT :: 16_384
 // Image, copy and assessment commands must finish even if a system service stops responding.
-DARWIN_TOOL\       _LIMIT :: 90 * time.Second
-DARWIN_TOOL_EXIT\  _LIMIT :: 5 * time.Second // Reap the terminated installer tool, never a user's app.
+TOOL\    _LIMIT :: 90 * time.Second
+TOOL_EXIT_LIMIT :: 5 * time.Second // Reap the terminated installer tool, never a user's app.
 // One install uses at most nine tool calls, including both destination checks and detachment.
-DARWIN_INSTALL_TOOL_COUNT :: 9
-DARWIN_QUARANTINE\ _LIMIT :: 4096 // Allow a quarantine record larger than the normal four short fields.
-DARWIN_ATTRIBUTE_NOT_FOUND :: 93 // XNU ENOATTR: the entry has no attribute with this name.
-DARWIN_ATTRIBUTE_NO_FOLLOW :: u32(1) // XATTR_NOFOLLOW: do not dereference the last component.
-DARWIN_ATTRIBUTE_CREATE :: u32(2) // XATTR_CREATE: never replace an existing quarantine record.
-DARWIN_QUARANTINE_ATTRIBUTE :: cstring("com.apple.quarantine")
+INSTALL_TOOL_COUNT :: 9
+QUARANTINE_LIMIT :: 4096 // Allow a quarantine record larger than the normal four short fields.
+ATTRIBUTE_NOT_FOUND :: 93 // XNU ENOATTR: the entry has no attribute with this name.
+ATTRIBUTE_NO_FOLLOW :: u32(1) // XATTR_NOFOLLOW: do not dereference the last component.
+ATTRIBUTE_CREATE :: u32(2) // XATTR_CREATE: never replace an existing quarantine record.
+QUARANTINE_ATTRIBUTE :: cstring("com.apple.quarantine")
 
-DARWIN_RUNNING\   _REFUSAL :: "Quit the program yourself, then try again. Atelier does not close it."
-DARWIN_DESTINATION_REFUSAL :: "The app at the destination does not match the approved signing identity. Atelier left it in place."
+RUNNING\   _REFUSAL :: "Quit the program yourself, then try again. Atelier does not close it."
+DESTINATION_REFUSAL :: "The app at the destination does not match the approved signing identity. Atelier left it in place."
 
 make_runnable :: proc(_: string) -> bool { return false }
 
 child_env :: proc(_: Allocator = context.temp_allocator) -> []string { return nil }
 
 demo_place :: proc(program: Program) -> string {
-	return fmt.temp("/Example/Applications/{}/{}.app", DARWIN_INSTALL_FOLDER, program.name)
+	return fmt.temp("/Example/Applications/{}/{}.app", INSTALL_FOLDER, program.name)
 }
 
 @(private = "file")
@@ -53,12 +53,12 @@ darwin_unknown :: proc(reason: string) -> Status {
 // The destination is under the user's home. Reject links and writable parents without changing their permissions.
 @(private)
 darwin_owner_directory :: proc(path: string, private: bool, create: bool) -> (exists, safe: bool) {
-	permissions := private ?DARWIN_PRIVATE_DIRECTORY: u16(os.Permissions_Default_Directory)
+	permissions := private ?PRIVATE_DIRECTORY: u16(os.Permissions_Default_Directory)
 	if create { _ = os.make_directory(path, os.perm_number(u32(permissions))) }
 	status: darwin.File_Status
 	native := strings.clone_to_cstring(path, context.temp_allocator) or { return false, false }
 	if darwin.lstat(native, &status) != 0 { return false, darwin.__error()^ == darwin.ENOENT }
-	forbidden := private ?u16(0o077): DARWIN_PUBLIC_WRITE
+	forbidden := private ?u16(0o077): PUBLIC_WRITE
 	return true, u16(status.st_mode) & darwin.S_IFMT == darwin.S_IFDIR &&
 	status.st_uid == darwin.geteuid() && u16(status.st_mode) & forbidden == 0
 }
@@ -72,7 +72,7 @@ darwin_install_root :: proc(home_path: string, create: bool) -> (path: string, e
 	applications  := join(home, "Applications", context.temp_allocator)
 	present, safe := darwin_owner_directory(applications, false, create)
 	if !safe do return "", false
-	root := join(applications, DARWIN_INSTALL_FOLDER, context.temp_allocator)
+	root := join(applications, INSTALL_FOLDER, context.temp_allocator)
 	if !present do return root, false
 	present, safe = darwin_owner_directory(root, true, create)
 	if !safe do return "", false
@@ -84,10 +84,10 @@ darwin_tool :: proc(arguments: []string, stderr: os.File = os.null_file) -> bool
 	child := os.process_start({command = arguments, stdin = os.null_file, stdout = os.null_file,
 			.stderr, kill_tree = true }) or { return false }
 	defer _ = os.process_close(&child)
-	result, error := os.process_wait(&child, DARWIN_TOOL_LIMIT)
+	result, error := os.process_wait(&child, TOOL_LIMIT)
 	if error == .Timeout {
 		_    = os.process_kill(&child)
-		_, _ = os.process_wait(&child, DARWIN_TOOL_EXIT_LIMIT)
+		_, _ = os.process_wait(&child, TOOL_EXIT_LIMIT)
 	}
 	return error == .None && result.success
 }
@@ -133,7 +133,7 @@ darwin_app_version :: proc(path: string, pin: Darwin_Install_Pin) -> string {
 }
 
 // The packaging contract uses regular files and directories only. Do not copy links or special files.
-darwin_app_layout :: proc(path, executable: string) -> bool {
+app_layout :: proc(path, executable: string) -> bool {
 	plist       := filepath.join(path, "Contents", "Info.plist", allocator = context.temp_allocator, syntax = .Native)
 	image       := filepath.join(path, "Contents", "MacOS", executable, allocator = context.temp_allocator, syntax = .Native)
 	info, error := os.lstat(plist, context.temp_allocator)
@@ -142,9 +142,9 @@ darwin_app_layout :: proc(path, executable: string) -> bool {
 	if error != .None || info.type != .Regular || .Execute_User not_in info.mode do return false
 	walker := os.walker_make(path, context.allocator)
 	defer os.walker_destroy(&walker)
-	remaining := DARWIN_APP_BYTES_LIMIT
+	remaining := APP_BYTES_LIMIT
 
-	for _ in 0..<DARWIN_APP_ENTRY_LIMIT {
+	for _ in 0..<APP_ENTRY_LIMIT {
 		entry, found := os.walker_walk(&walker)
 		if !found do return walker.error == .None
 		if entry.type == .Directory do continue
@@ -159,12 +159,12 @@ darwin_app_layout :: proc(path, executable: string) -> bool {
 darwin_verify_app :: proc(path, requirement: string, stderr: os.File = os.null_file) -> bool {
 	// Without the leading equals sign, codesign reads the requirement from a file.
 	inline := strings.concatenate({ "=", requirement }, context.temp_allocator) or { return false }
-	return darwin_tool({DARWIN_SIGNATURE_TOOL, "--verify", "--deep", "--strict", "-R", inline, path}, stderr)
+	return darwin_tool({SIGNATURE_TOOL, "--verify", "--deep", "--strict", "-R", inline, path}, stderr)
 }
 
 @(private = "file")
 darwin_signed_app :: proc(path: string, pin: Darwin_Install_Pin) -> string {
-	if !darwin_app_layout(path, pin.executable) do return ""
+	if !app_layout(path, pin.executable) do return ""
 	if !darwin_verify_app(path, pin.requirement) do return ""
 	return darwin_app_version(path, pin)
 }
@@ -174,19 +174,19 @@ darwin_installed_status :: proc(root: string, pin: Darwin_Install_Pin) -> Status
 	destination := join(root, pin.app, context.temp_allocator)
 	info, error := os.lstat(destination, context.temp_allocator)
 	if error == .Not_Found do return { state = .Absent }
-	if error != .None || info.type != .Directory do return darwin_unknown(DARWIN_DESTINATION_REFUSAL)
-	if _, safe := darwin_owner_directory(destination, false, false); !safe do return darwin_unknown(DARWIN_DESTINATION_REFUSAL)
+	if error != .None || info.type != .Directory do return darwin_unknown(DESTINATION_REFUSAL)
+	if _, safe := darwin_owner_directory(destination, false, false); !safe do return darwin_unknown(DESTINATION_REFUSAL)
 	version := darwin_signed_app(destination, pin)
-	if version == "" do return darwin_unknown(DARWIN_DESTINATION_REFUSAL)
+	if version == "" do return darwin_unknown(DESTINATION_REFUSAL)
 	order, valid := update.version_compare(version, pin.version)
-	if !valid do return darwin_unknown(DARWIN_DESTINATION_REFUSAL)
+	if !valid do return darwin_unknown(DESTINATION_REFUSAL)
 	running, known := darwin_running(pin.identifier)
 	if !known do return darwin_unknown("Atelier could not check whether the program is open.")
 	return {state = order < 0 ? .Older: order > 0 ? .Newer: .Current, .running,
 		installed = strings.clone(version) or_else "", program = strings.clone(destination) or_else ""}
 }
 
-darwin_status :: proc(bundle: ^Bundle, program: Program) -> Status {
+bundle_status :: proc(bundle: ^Bundle, program: Program) -> Status {
 	pin, problem := darwin_install_pin(bundle, program)
 	if problem != "" do return darwin_unknown(problem)
 	root, exists := darwin_install_root(os.get_env("HOME", context.temp_allocator), false)
@@ -205,27 +205,27 @@ darwin_stage_image :: proc(bundle: ^Bundle, program: Program, file: string) -> b
 	resources := filepath.parent(bundle.index.path, syntax = .Native)
 	contents  := filepath.parent(resources, syntax = .Native)
 	outer_app := filepath.parent(contents, syntax = .Native)
-	return darwin_keep_quarantine(bundle.index.path, file) && darwin_keep_quarantine(outer_app, file)
+	return keep_quarantine(bundle.index.path, file) && keep_quarantine(outer_app, file)
 }
 
-darwin_keep_quarantine :: proc(source, destination: string) -> bool {
+keep_quarantine :: proc(source, destination: string) -> bool {
 	input  := strings.clone_to_cstring(source, context.temp_allocator) or { return false }
 	output := strings.clone_to_cstring(destination, context.temp_allocator) or { return false }
-	record: [DARWIN_QUARANTINE_LIMIT]u8
-	count := darwin_get_extended_attribute(input, DARWIN_QUARANTINE_ATTRIBUTE, &record, len(record), 0, DARWIN_ATTRIBUTE_NO_FOLLOW)
-	if count < 0 do return darwin.__error()^ == DARWIN_ATTRIBUTE_NOT_FOUND
+	record: [QUARANTINE_LIMIT]u8
+	count := get_extended_attribute(input, QUARANTINE_ATTRIBUTE, &record, len(record), 0, ATTRIBUTE_NO_FOLLOW)
+	if count < 0 do return darwin.__error()^ == ATTRIBUTE_NOT_FOUND
 	if count > len(record) do return false
-	written := darwin_set_extended_attribute(output, DARWIN_QUARANTINE_ATTRIBUTE, &record,
-		count, 0, DARWIN_ATTRIBUTE_NO_FOLLOW | DARWIN_ATTRIBUTE_CREATE)
+	written := set_extended_attribute(output, QUARANTINE_ATTRIBUTE, &record,
+		count, 0, ATTRIBUTE_NO_FOLLOW | ATTRIBUTE_CREATE)
 	return written == 0 || darwin.__error()^ == darwin.EEXIST
 }
 
-darwin_copy_app :: proc(source, copy, image: string) -> bool {
+copy_app :: proc(source, copy, image: string) -> bool {
 	return darwin_tool({"/usr/bin/ditto", "--rsrc", "--extattr", "--qtn", source, copy}) &&
-	darwin_keep_quarantine(image, copy)
+	keep_quarantine(image, copy)
 }
 
-darwin_mount_layout :: proc(mount, app: string) -> bool {
+mount_layout :: proc(mount, app: string) -> bool {
 	entries, error := os.read_directory(mount, context.temp_allocator)
 	if error != .None do return false
 	found_app, found_link: bool
@@ -256,11 +256,11 @@ darwin_swap :: proc(first, second: string) -> bool {
 	return darwin.renamex_np(left, right, darwin.RENAME_SWAP) == 0
 }
 
-Darwin_Entry_Identity :: struct { volume, index: u64 }
+Entry_Identity :: struct { volume, index: u64 }
 
 // Publish only to a vacant path or exchange with the same entry the caller verified.
 // The old entry remains at the staging path until the caller verifies the installed application.
-darwin_publish_app :: proc(copy, destination: string, previous: Maybe(Darwin_Entry_Identity)) -> (keep: bool, problem: string) {
+publish_application :: proc(copy, destination: string, previous: Maybe(Entry_Identity)) -> (keep: bool, problem: string) {
 	expected, replacing := previous.?
 	if !replacing {
 		if os.rename_new(copy, destination) != .None do return false, i18n.tr("The destination changed. Atelier did not replace it.")
@@ -279,7 +279,7 @@ darwin_publish_app :: proc(copy, destination: string, previous: Maybe(Darwin_Ent
 	return true, fmt.temp(i18n.tr("The destination changed. Recover the previous application from {}."), copy)
 }
 
-darwin_install :: proc(bundle: ^Bundle, program: Program, phase: proc(rawptr, Install_Phase), data: rawptr) -> (status: Status, problem: string) {
+bundle_install :: proc(bundle: ^Bundle, program: Program, phase: proc(rawptr, Install_Phase), data: rawptr) -> (status: Status, problem: string) {
 	pin, reason := darwin_install_pin(bundle, program)
 	if reason != "" do return {}, strings.clone(i18n.tr(reason)) or_else reason
 	status, reason = darwin_install_approved(bundle, program, pin, phase, data)
@@ -291,10 +291,10 @@ darwin_install_approved :: proc(bundle: ^Bundle, program: Program, pin: Darwin_I
 	phase: proc(rawptr, Install_Phase), data: rawptr) -> (status: Status, problem: string) {
 	running, known := darwin_running(pin.identifier)
 	if !known do return {}, i18n.tr("Atelier could not check whether the program is open.")
-	if running do return {}, i18n.tr(DARWIN_RUNNING_REFUSAL)
+	if running do return {}, i18n.tr(RUNNING_REFUSAL)
 	root, exists := darwin_install_root(os.get_env("HOME", context.temp_allocator), true)
 	if !exists do return {}, i18n.tr("Atelier cannot create the private Applications folder.")
-	stage := os.make_directory_temp(root, DARWIN_STAGE_PATTERN, context.temp_allocator) or {
+	stage := os.make_directory_temp(root, STAGE_PATTERN, context.temp_allocator) or {
 		return {}, i18n.tr("Atelier cannot create a private staging directory.")
 	}
 	mount := join(stage, "volume", context.temp_allocator)
@@ -307,39 +307,39 @@ darwin_install_approved :: proc(bundle: ^Bundle, program: Program, pin: Darwin_I
 		}
 	}
 	image := join(stage, "payload.dmg", context.temp_allocator)
-	if !darwin_stage_image(bundle, program, image) || !darwin_tool({ DARWIN_DISK_IMAGE_TOOL, "verify", image }) {
+	if !darwin_stage_image(bundle, program, image) || !darwin_tool({ DISK_IMAGE_TOOL, "verify", image }) {
 		return {}, i18n.tr("The approved disk image could not be verified.")
 	}
-	if os.make_directory(mount, os.perm_number(u32(DARWIN_PRIVATE_DIRECTORY))) != .None {
+	if os.make_directory(mount, os.perm_number(u32(PRIVATE_DIRECTORY))) != .None {
 		return {}, i18n.tr("Atelier cannot create a mount point for the disk image.")
 	}
 	// Never recurse through a mount point, including after a partially successful attach.
 	keep = true
-	mounted := darwin_tool({DARWIN_DISK_IMAGE_TOOL, "attach", "-readonly", "-nobrowse", "-noautoopen",
+	mounted := darwin_tool({DISK_IMAGE_TOOL, "attach", "-readonly", "-nobrowse", "-noautoopen",
 			"-mountpoint", mount, image})
 	source := join(mount, pin.app, context.temp_allocator)
 	copy   := join(stage, pin.app, context.temp_allocator)
 	if !mounted { problem = i18n.tr("macOS could not open the disk image read-only.") }
-	else if !darwin_mount_layout(mount, pin.app) || darwin_signed_app(source, pin) != pin.version {
+	else if !mount_layout(mount, pin.app) || darwin_signed_app(source, pin) != pin.version {
 		problem = i18n.tr("The disk image does not contain the approved application and version.")
 	} else if !darwin_tool({ "/usr/sbin/spctl", "--assess", "--type", "execute", source }) {
 		problem = i18n.tr("macOS did not approve this application's signature for installation.")
-	} else if !darwin_copy_app(source, copy, image) {
+	} else if !copy_app(source, copy, image) {
 		problem = i18n.tr("Atelier could not copy the application with its metadata.")
 	}
-	if !darwin_clear_mount(mount, mounted) {
+	if !clear_mount(mount, mounted) {
 		detach_problem := fmt.temp(i18n.tr("Atelier could not clear the mount point at {}. If the disk image is still mounted, eject it in Finder."), mount)
 		if problem != "" { detach_problem = fmt.temp("{}\n{}", detach_problem, problem) }
 		return {}, detach_problem
 	}
 	keep = false
 	if problem != "" do return
-	status, keep, problem = darwin_commit_app(root, stage, pin, phase, data)
+	status, keep, problem = commit_app(root, stage, pin, phase, data)
 	return
 }
 
 // Commit a detached staged copy. The caller retains the staging directory if recovery needs it.
-darwin_commit_app :: proc(root, stage: string, pin: Darwin_Install_Pin,
+commit_app :: proc(root, stage: string, pin: Darwin_Install_Pin,
 	phase: proc(rawptr, Install_Phase), data: rawptr) -> (status: Status, keep: bool, problem: string) {
 	copy        := join(stage, pin.app, context.temp_allocator)
 	destination := join(root, pin.app, context.temp_allocator)
@@ -353,24 +353,24 @@ darwin_commit_app :: proc(root, stage: string, pin: Darwin_Install_Pin,
 	previous := darwin_installed_status(root, pin)
 	defer status_destroy(&previous)
 	if previous.state == .Unknown {
-		fallback := i18n.tr(DARWIN_DESTINATION_REFUSAL)
+		fallback := i18n.tr(DESTINATION_REFUSAL)
 		return {}, false, strings.clone(previous.reason != "" ?previous.reason: fallback, context.temp_allocator) or_else fallback
 	}
 	running, known := darwin_running(pin.identifier)
 	if !known do return {}, false, i18n.tr("Atelier could not check whether the program is open.")
-	if running do return {}, false, i18n.tr(DARWIN_RUNNING_REFUSAL)
+	if running do return {}, false, i18n.tr(RUNNING_REFUSAL)
 	if previous.state == .Newer do return {}, false, i18n.tr("A newer version is installed. Atelier left it in place.")
 	if previous.state == .Current do return {}, false, i18n.tr("This version is already installed. Atelier left it in place.")
-	expected: Maybe(Darwin_Entry_Identity)
+	expected: Maybe(Entry_Identity)
 	if previous.state != .Absent {
 		if !present do return {}, false, i18n.tr("The destination changed. Atelier did not replace it.")
-		expected = Darwin_Entry_Identity {volume, index}
+		expected = Entry_Identity {volume, index}
 	}
-	keep, problem = darwin_publish_app(copy, destination, expected)
+	keep, problem = publish_application(copy, destination, expected)
 	if problem != "" do return
 	if phase != nil { phase(data, .Check) }
 	status     = darwin_installed_status(root, pin)
-	installed := Darwin_Entry_Identity {copy_volume, copy_index}
+	installed := Entry_Identity {copy_volume, copy_index}
 	if status.state == .Current && status.installed == pin.version && darwin_same_entry(destination, installed.volume, installed.index) {
 		if old, replacing := expected.?; replacing && !darwin_same_entry(copy, old.volume, old.index) {
 			keep = true
@@ -379,7 +379,7 @@ darwin_commit_app :: proc(root, stage: string, pin: Darwin_Install_Pin,
 		return status, false, ""
 	}
 	running, known = darwin_running(pin.identifier)
-	if known && !running && darwin_rollback_app(copy, destination, installed, expected) {
+	if known && !running && rollback_app(copy, destination, installed, expected) {
 		status_destroy(&status)
 		status, previous = previous, {}
 		if status.state == .Absent do return status, false, i18n.tr("The installed application failed verification and was removed.")
@@ -388,19 +388,19 @@ darwin_commit_app :: proc(root, stage: string, pin: Darwin_Install_Pin,
 	return status, true, fmt.temp(i18n.tr("The installed application failed verification. Atelier kept the staging directory at {}."), stage)
 }
 
-darwin_clear_mount :: proc(mount: string, attached: bool) -> bool {
+clear_mount :: proc(mount: string, attached: bool) -> bool {
 	if !attached {
 		removal := os.remove(mount)
 		if removal == .None || removal == .Not_Found do return true
 	}
-	if !darwin_tool({ DARWIN_DISK_IMAGE_TOOL, "detach", mount }) do return false
+	if !darwin_tool({ DISK_IMAGE_TOOL, "detach", mount }) do return false
 	// A successful detach can also remove its mount point. Refuse recursive cleanup if an entry remains.
 	removal := os.remove(mount)
 	return removal == .None || removal == .Not_Found
 }
 
-darwin_rollback_app :: proc(copy, destination: string, installed: Darwin_Entry_Identity,
-	previous: Maybe(Darwin_Entry_Identity)) -> bool {
+rollback_app :: proc(copy, destination: string, installed: Entry_Identity,
+	previous: Maybe(Entry_Identity)) -> bool {
 	if !darwin_same_entry(destination, installed.volume, installed.index) do return false
 	if old, replacing := previous.?; replacing {
 		return darwin_same_entry(copy, old.volume, old.index) && darwin_swap(copy, destination) &&
@@ -409,7 +409,7 @@ darwin_rollback_app :: proc(copy, destination: string, installed: Darwin_Entry_I
 	return os.rename_new(destination, copy) == .None && darwin_same_entry(copy, installed.volume, installed.index)
 }
 
-darwin_uninstall :: proc(bundle: ^Bundle, program: Program) -> string {
+bundle_uninstall :: proc(bundle: ^Bundle, program: Program) -> string {
 	pin, reason := darwin_install_pin(bundle, program)
 	if reason != "" do return strings.clone(i18n.tr(reason)) or_else reason
 	reason = darwin_remove_approved(pin)
@@ -425,29 +425,29 @@ darwin_remove_approved :: proc(pin: Darwin_Install_Pin) -> string {
 	volume, index, present := fsx.entry_identity(destination)
 	status := darwin_installed_status(root, pin)
 	defer status_destroy(&status)
-	if status.running do return i18n.tr(DARWIN_RUNNING_REFUSAL)
+	if status.running do return i18n.tr(RUNNING_REFUSAL)
 	if status.state == .Unknown {
-		fallback := i18n.tr(DARWIN_DESTINATION_REFUSAL)
+		fallback := i18n.tr(DESTINATION_REFUSAL)
 		return strings.clone(status.reason != "" ?status.reason: fallback, context.temp_allocator) or_else fallback
 	}
 	if !present || !state_uninstallable(status.state) || !darwin_same_entry(destination, volume, index) {
 		return i18n.tr("The destination changed. Atelier did not remove it.")
 	}
-	stage := os.make_directory_temp(root, DARWIN_STAGE_PATTERN, context.temp_allocator) or {
+	stage := os.make_directory_temp(root, STAGE_PATTERN, context.temp_allocator) or {
 		return i18n.tr("Atelier cannot create a private staging directory.")
 	}
 	defer _ = os.remove(stage)
 	removed        := join(stage, pin.app, context.temp_allocator)
 	running, known := darwin_running(pin.identifier)
 	if !known do return i18n.tr("Atelier could not check whether the program is open.")
-	if running do return i18n.tr(DARWIN_RUNNING_REFUSAL)
-	return darwin_remove_app(destination, removed, { volume, index }, proc(path: string) -> bool {
+	if running do return i18n.tr(RUNNING_REFUSAL)
+	return remove_app(destination, removed, { volume, index }, proc(path: string) -> bool {
 			_, trashed := platform.move_to_trash(path, context.temp_allocator)
 			return trashed
 		})
 }
 
-darwin_remove_app :: proc(destination, staged: string, expected: Darwin_Entry_Identity, trash: proc(string) -> bool) -> string {
+remove_app :: proc(destination, staged: string, expected: Entry_Identity, trash: proc(string) -> bool) -> string {
 	if !darwin_same_entry(destination, expected.volume, expected.index) do return i18n.tr("The destination changed. Atelier did not remove it.")
 	if os.rename_new(destination, staged) != .None do return i18n.tr("Atelier could not move the application.")
 	matches := darwin_same_entry(staged, expected.volume, expected.index)
@@ -463,7 +463,7 @@ darwin_remove_app :: proc(destination, staged: string, expected: Darwin_Entry_Id
 system_library :: #foreign "/usr/lib/libSystem.B.dylib"
 #foreign system_library {
 	@(link_name = "getxattr")
-	darwin_get_extended_attribute :: proc "c" (path, name: cstring, value: rawptr, size: int, position, options: u32) -> int ---
+	get_extended_attribute :: proc "c" (path, name: cstring, value: rawptr, size: int, position, options: u32) -> int ---
 	@(link_name = "setxattr")
-	darwin_set_extended_attribute :: proc "c" (path, name: cstring, value: rawptr, size: int, position, options: u32) -> i32 ---
+	set_extended_attribute :: proc "c" (path, name: cstring, value: rawptr, size: int, position, options: u32) -> i32 ---
 }
