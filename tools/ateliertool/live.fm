@@ -314,7 +314,7 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 
 	exe := fmt.temp("{}/papier", folder)
 	// On NixOS the release needs the shell's libraries. Elsewhere the system provides them.
-	// Even an empty Vulkan driver override disables the loader's default search.
+	// Vulkan also finds the shell's incompatible driver manifests through XDG_DATA_DIRS.
 	papier_env := env
 	if !os.exists("/etc/NIXOS") {
 		cleaned := collections.array_make(string, len(env), context.temp_allocator)
@@ -322,7 +322,7 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 		for entry in env {
 			if strings.has_prefix(entry, "LD_LIBRARY_PATH=") || strings.has_prefix(entry, "LD_PRELOAD=") ||
 			strings.has_prefix(entry, "VK_DRIVER_FILES=") || strings.has_prefix(entry, "VK_ICD_FILENAMES=") ||
-			strings.has_prefix(entry, "VK_ADD_DRIVER_FILES=") {continue}
+			strings.has_prefix(entry, "VK_ADD_DRIVER_FILES=") || strings.has_prefix(entry, "XDG_DATA_DIRS=") {continue}
 			_ = collections.append(&cleaned, entry)
 		}
 

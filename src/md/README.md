@@ -165,6 +165,8 @@ The window check in `ateliertool live` requires the installed Papier from the bu
 It checks the confirmation, clicks "Close and install", and checks that the tracked process ends.
 Outside NixOS, Papier and its `--status` use the same environment without development library and driver overrides.
 An empty driver override still prevents the Vulkan loader from using its default search.
+The loader also searches `XDG_DATA_DIRS` for driver manifests. The Nix shell can point it at drivers that need a newer glibc.
+Only the installed Papier uses the system search path. It keeps the test session's private home, runtime and data folders.
 If Papier cannot start, the check fails and gives the path to its log.
 
 ## A failed install, again
