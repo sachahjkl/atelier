@@ -98,11 +98,17 @@ The update manifest stays the single signed name of the program's file.
 ## Never behind a program
 
 A release of atelier publishes, beside each file, its manifest (`atelier-<version>-<platform>.json`) and the signed
-update manifest of that file (`update-<platform>.json` and `.sig`: the installed ateliers read it). Every day the
-workflow `refresh.yml` runs `ateliertool behind`: it compares the versions that the latest Linux manifest names with each
-program's latest release. When a program is newer, the tool writes the changelog's fragment ("atelier now carries
-Papier 0.24.1"), and the workflow ships a patch release and calls the release workflow. A tag pushed with a workflow's
-token starts no workflow, so the call is explicit.
+update manifest of that file (`update-<platform>.json` and `.sig`: the installed ateliers read it).
+
+Refresh runs only on `master` of the official repository. It requires the event commit, the current tip of `master`
+and the commit of GitHub's latest published stable release to be identical. If the identity cannot be verified or
+`master` has unpublished changes, Refresh logs the reason and skips the update before it writes a changelog fragment.
+
+On that stable commit, `ateliertool behind` compares the latest Linux manifest with each program's latest release.
+If a program is newer, the tool writes a fragment and `ateliertool ship` prepares a patch release in a local snapshot.
+This keeps the tool's automatic merge and retry from importing unpublished changes. Refresh checks the base again.
+It then pushes the release commit and tag together, with a lease on the original tip of `master`.
+A tag pushed with a workflow token starts no workflow, so Refresh calls Release explicitly after the push.
 
 Refused: a release of atelier from each program's own release workflow. Each program would need a token for atelier's
 repository, and two programs released the same day would race for the same version number.
@@ -136,10 +142,10 @@ program before it installs it, once the person agrees. (Intent of the toolkit's 
    program again: the state may have changed while the person read the licences. `running: true` says that a copy runs;
    `program:` is the installed copy. When a copy runs, the worker also reads the installed copy's own `--status`: its
    `quit: yes` says that the copy that runs understands `--quit`.
-2. **The question.** When at least one copy runs, a confirmation (`ui.confirm_open`) names them: "These programs are
-   open: Papier, Classeur. atelier closes them before it installs them. They keep your data." The buttons are "Close
-   them and install" and "Back". Back returns to the licences (or, for a retry, leaves the row failed). No question when
-   none runs.
+2. **The question.** When at least one copy runs, a confirmation (`ui.confirm_open`) names the open programs.
+   For one program, it says "This program is open: Papier." It warns that unsaved work can be lost and saved data stays.
+   The buttons are "Close and install" and "Back". Back returns to the licences (or, for a retry, leaves the row failed).
+   No question appears when no copy runs.
 3. **The close** (the Close phase, on the program's worker):
    - with `quit: yes`, atelier runs `<installed copy> --quit`: the copy that runs ends as its own Quit does;
    - then the processes whose executable is the installed copy's file (`process.processes_of`, by the full path, never
@@ -154,6 +160,12 @@ program before it installs it, once the person agrees. (Intent of the toolkit's 
 
 Refused: an install that skips a running program without a word, and a close without a question. The person may have
 unsaved work in it.
+
+The window check in `ateliertool live` requires the installed Papier from the bundle to run.
+It checks the confirmation, clicks "Close and install", and checks that the tracked process ends.
+Outside NixOS, Papier and its `--status` use the same environment without development library and driver overrides.
+An empty driver override still prevents the Vulkan loader from using its default search.
+If Papier cannot start, the check fails and gives the path to its log.
 
 ## A failed install, again
 
@@ -482,7 +494,7 @@ thread: each act that does is a task, as the buttons' are.
 - `atelier install <slug>… | all [--close]`: those programs installed without a window (what the CI's live check runs).
   The slug `atelier` is atelier itself; `all` includes it. The exit code is 0 when each one installed. A command line
   asks no question: a program that runs is reported and left as it is (exit 1), unless `--close` allows atelier to close
-  it first, as the window's "Close them and install" does.
+  it first, as the window's "Close and install" does.
 - `atelier uninstall <slug>… | all [--close]`: those programs uninstalled without a window (exit 0 when each one
   uninstalled or was not installed). The slug `atelier` is Atelier itself; `all` includes it. A program managed by Nix
   is left as it is. A program that runs is left as it is (exit 1), unless `--close` allows Atelier to close it first.
@@ -546,7 +558,8 @@ carved lip; that is the toolkit's well, the same as the licences'.
   updated by the settings' Check now.
 
 On a tag push, publication requires the master CI run for the same commit.
-The scheduled bundle refresh runs its own checks because its token does not trigger branch CI.
+Refresh runs its own checks because its token does not trigger branch CI.
+A direct Release dispatch qualifies the Linux package without signing or publishing it, even when dispatched on a tag.
 
 ## File Index
 

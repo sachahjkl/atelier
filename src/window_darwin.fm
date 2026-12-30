@@ -265,12 +265,17 @@ darwin_open_lost :: proc(data: rawptr) {
 }
 
 @(private = "file")
-darwin_install_page :: proc(_: rawptr, _: f32) {
+darwin_install_page :: proc(user: rawptr, _: f32) {
+	app := (^App)(user)
 	ui.next({width = ui.fill(), text_pad = 0})
 	ui.paragraph(i18n.tr("Drag Atelier.app from its signed disk image to Applications."))
 	ui.space(ui.LINE_GAP)
 	ui.next({width = ui.fill(), text_pad = 0})
-	ui.paragraph(i18n.tr("Atelier installs approved programs in Applications → Froment Software. Download a newer Atelier package to update the catalogue."))
+	if len(DARWIN_INSTALL_PINS) == 0 || (app.bundle != nil && !app.bundle.embedded) {
+		ui.paragraph(i18n.tr("Program installation is unavailable. You can use a development catalogue to browse programs and read their licences."))
+	} else {
+		ui.paragraph(i18n.tr("When installation is available, approved programs go in Applications → Froment Software in your home folder."))
+	}
 	ui.space(ui.LINE_GAP)
 	if ui.button("###releases", update_action_label()).clicked { ui.open("https://atelier.froment.software/changelog/", .Url) }
 }

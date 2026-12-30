@@ -13,11 +13,8 @@ fmt :: #import "std:format"
 filepath :: #import "std:path"
 #import "std:strings"
 time :: #import "std:temporal"
-#import "std:threads"
 cdp :: #import "trame:cdp"
 cli :: #import "trame:cli"
-fsx :: #import "trame:fsx"
-#import "std:encoding/json"
 toolbox :: #import "trame:toolbox"
 
 LIVE_DIR :: "build/live"
@@ -114,7 +111,10 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 	bundle := fmt.temp("build/bundle-{}.zip", THIS_PLATFORM)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
-	if why := toolbox.program_session_start(&session, fmt.temp("{}/after", LIVE_DIR), { command = { PROGRAM, "--bundle", bundle, "--after-update" }, desktop = { config = SHOTS_SWAY, homes = true, cache = true }, wait = SHOTS_WAIT }); why != "" {
+	if why := toolbox.program_session_start(&session, fmt.temp("{}/after", LIVE_DIR), {
+			command = {PROGRAM, "--bundle", bundle, "--after-update", "--pref", TEST_LANGUAGE},
+			desktop = {config = SHOTS_SWAY, homes = true, cache = true}, wait = SHOTS_WAIT,
+		}); why != "" {
 		return toolbox.check(checks, false, "--after-update starts ({})", why)
 	}
 	c, why := toolbox.program_session_connect(&session)
@@ -123,8 +123,8 @@ live_after_update :: proc(checks: ^toolbox.Checks) -> bool {
 	}
 	defer cdp.close(&c)
 
-	// (the up-to-date line, then the Programs step's own button)
-	for words in ([]string { "choose what to update", "Select all" }) {
+	// The after-update notice and the Programs step must both be present.
+	for words in ([]string { "Atelier updated. Install program updates from this list.", "Select all" }) {
 		if !cdp.wait_for(&c, words, SHOTS_WAIT) {
 			shot := fmt.temp("{}/after/failed.png", LIVE_DIR)
 			cdp.shot(&c, shot)
@@ -178,7 +178,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 
 	// A program that runs: papier installed, its manifest taken away (to repair: its box is ticked), its installed copy
 	// started. The window must ask, close it and install it.
-	open, ok_open, windowless := live_open_papier(&sway, env, bundle, data, home)
+	open, ok_open := live_open_papier(&sway, env, bundle, data, home)
 	if !ok_open { return toolbox.check(checks, false, "papier opens for repair") }
 	// A program whose install fails once: a file where its install folder goes. The window must show Retry; once the
 	// file is gone, the retry installs it.
@@ -195,7 +195,7 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	port, free := toolbox.free_port()
 	if !free { return toolbox.check(checks, false, "free port on 127.0.0.1 for the DevTools server") }
 	log    := fmt.temp("{}/window/atelier.log", LIVE_DIR)
-	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark"}, {fmt.temp("TRAME_DEVTOOLS={}", port)}, log)
+	p, why := toolbox.sway_program(&sway, {PROGRAM, "--bundle", bundle, "--look=dark", "--pref", TEST_LANGUAGE}, {fmt.temp("TRAME_DEVTOOLS={}", port)}, log)
 	if why != "" {
 		return toolbox.check(checks, false, "atelier window starts ({})", why)
 	}
@@ -209,41 +209,33 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 		return toolbox.check(checks, false, "atelier window answers ({})", log)
 	}
 	defer cdp.close(&c)
-	step :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, wait, click: string, limit: time.Duration) -> bool {
+	step :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, wait: string, limit: time.Duration) -> bool {
 		if !cdp.wait_for(c, wait, limit) {
 			shot := fmt.temp("{}/window/failed.png", LIVE_DIR)
 			cdp.shot(c, shot)
 			return toolbox.check(checks, false, "window shows {:q} (the window: {})", wait, shot)
 		}
-		if click != "" {
-			cdp.wait_idle(c, SHOTS_WAIT) // (a click on a frame still settling misses its button)
-			// (the last box with the words: the button, under a paragraph that may hold the same words)
-			found := cdp.find(c, click)
-			if len(found) == 0 {
-				return toolbox.check(checks, false, "window has button {:q}", click)
-			}
-			if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, (json.quote(click, context.temp_allocator) or_else `""`), len(found) - 1)); !ok {
-				return toolbox.check(checks, false, "window clicks {:q}", click)
-			}
-		}
 		return toolbox.check(checks, true, "window: {}", wait)
 	}
-	step(checks, &c, "Choose the programs", "Choose the programs", SHOTS_WAIT) or_return
+	step(checks, &c, "Choose programs", SHOTS_WAIT) or_return
 	// (no installer of the installer: atelier's own row offers its install, no dialog over the first step)
 	toolbox.check(checks, len(cdp.find(&c, "Atelier Setup")) == 0, "no setup dialog at start") or_return
-	step(checks, &c, "Not installed", "", SHOTS_WAIT) or_return // (the states read: the boxes ticked)
-	step(checks, &c, "App manager", "", SHOTS_WAIT) or_return // (atelier's own row)
-	step(checks, &c, "Next", "Next", SHOTS_WAIT) or_return
-	step(checks, &c, "MIT License", "Accept and install", SHOTS_WAIT) or_return
-	// (papier runs: the question names it, and its button closes it)
-	if !windowless {
-		step(checks, &c, "This program is open: Papier.", "Close it and install", LIVE_WAIT) or_return
-		_, closed := toolbox.sway_wait(&sway, open, CLOSE_LIVE_WAIT)
-		toolbox.check(checks, closed, "the papier that ran is closed") or_return
-	}
-	step(checks, &c, "1 failed", "", LIVE_WAIT) or_return
+	live_click_button(checks, &c, "next", "Choose programs") or_return
+	step(checks, &c, "Not installed", SHOTS_WAIT) or_return // (the states read: the boxes ticked)
+	step(checks, &c, "App manager", SHOTS_WAIT) or_return // (atelier's own row)
+	live_click_button(checks, &c, "next", "Next") or_return
+	step(checks, &c, "MIT License", SHOTS_WAIT) or_return
+	live_click_button(checks, &c, "install", "Accept and install") or_return
+	step(checks, &c, "This program is open: Papier.", LIVE_WAIT) or_return
+	step(checks, &c, "Unsaved work can be lost. Your saved data stays.", SHOTS_WAIT) or_return
+	live_click_button(checks, &c, "confirm_act", "Close and install") or_return
+	_, closed := toolbox.sway_wait(&sway, open, CLOSE_LIVE_WAIT)
+	toolbox.check(checks, closed, "the papier that ran is closed") or_return
+	step(checks, &c, "1 failed.", LIVE_WAIT) or_return
 	// (the reason on the failed row itself, under its stepper: the first line of its --install's output)
-	step(checks, &c, "the install failed", "", SHOTS_WAIT) or_return
+	step(checks, &c, "the install failed", SHOTS_WAIT) or_return
+	step(checks, &c, "Retry failed installs", SHOTS_WAIT) or_return
+	toolbox.check(checks, len(cdp.find_name(&c, "retry_failed")) == 1, "failed installs have a panel Retry button") or_return
 
 	for obstacle in obstacles {
 		if os.remove(obstacle) != .None {
@@ -251,13 +243,13 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 		}
 	}
 
-	// (the row's own Retry, not the panel's "Retry the failed ones": the row starts again in place)
-	cdp.wait_idle(&c, SHOTS_WAIT)
-	live_click_exact(checks, &c, "Retry") or_return
-	step(checks, &c, "programs are installed", "", LIVE_WAIT) or_return
+	// Retry the row in place, independently of the panel's Retry button.
+	live_click_button(checks, &c, "retry", "Retry") or_return
+	step(checks, &c, "programs installed.", LIVE_WAIT) or_return
 	// (the same step all along: the rows keep their steppers, and nothing is left to retry)
 	toolbox.check(checks, len(cdp.find(&c, "Unpack")) > 0, "rows keep their steppers after retry") or_return
-	toolbox.check(checks, live_exact(&c, "Retry") < 0 && len(cdp.find(&c, "Retry the failed ones")) == 0, "no Retry left after retry succeeded") or_return
+	toolbox.check(checks, len(cdp.find_name(&c, "retry")) == 0 && len(cdp.find_name(&c, "retry_failed")) == 0 &&
+		!cdp.has(&c, "Retry failed installs") && !has_exact_label(&c, "Retry"), "no Retry left after retry succeeded") or_return
 	cdp.close(&c)
 
 	list, code := toolbox.capture({PROGRAM, "--bundle", bundle, "list"}, {env = env[:]})
@@ -270,28 +262,18 @@ live_window :: proc(checks: ^toolbox.Checks) -> bool {
 	return true
 }
 
-// The index, among the boxes whose text holds `text` (Toolkit.find, Toolkit.click's index), of the first whose text is
-// `text` exactly: a row's "Retry", not the panel's "Retry the failed ones". -1: none.
+// Check the label and click the control by ID so matching prose cannot receive the click.
 @(private = "file")
-live_exact :: proc(c: ^cdp.Client, text: string) -> int {
-	for b, i in cdp.find(c, text) { if strings.trim_space(b.text) == text do return i }
-
-	return -1
-}
-
-// Clicks the box whose text is `text` exactly.
-@(private = "file")
-live_click_exact :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, text: string) -> bool {
-	i := live_exact(c, text)
-	if i < 0 {
+live_click_button :: proc(checks: ^toolbox.Checks, c: ^cdp.Client, id, label: string) -> bool {
+	if !cdp.wait_for(c, label, SHOTS_WAIT) || !has_exact_label(c, label) || len(cdp.find_name(c, id)) != 1 {
 		shot := fmt.temp("{}/window/failed.png", LIVE_DIR)
 		cdp.shot(c, shot)
-		return toolbox.check(checks, false, "window has exact button {:q} (the window: {})", text, shot)
+		return toolbox.check(checks, false, "window has button {} labelled {:q} (the window: {})", id, label, shot)
 	}
-	if _, ok := cdp.call(c, "Toolkit.click", fmt.temp(`{{"text":{},"index":{},"count":1,"button":"left"}}`, (json.quote(text, context.temp_allocator) or_else `""`), i)); !ok {
-		return toolbox.check(checks, false, "window clicks {:q}", text)
+	if known, done := cdp.act(c, "click", { "--name", id }); !known || !done {
+		return toolbox.check(checks, false, "window clicks {}", id)
 	}
-	return toolbox.check(checks, true, "clicked {}", text)
+	return toolbox.check(checks, true, "clicked {} ({})", label, id)
 }
 
 // Where a carried program installs itself in a home: its release's toolkit decides. Since trame 0.282.0 it is
@@ -311,7 +293,7 @@ CLOSE_LIVE_WAIT :: 40 * time.Second
 // papier installed in the window's home by the command line, its manifest taken away (to repair: the window ticks it),
 // then its installed copy started in the session, until its --status says it runs.
 @(private = "file")
-live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home: string) -> (p: os.Process, ok: bool, windowless: bool) {
+live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home: string) -> (p: os.Process, ok: bool) {
 	if out, code := toolbox.capture({ PROGRAM, "--bundle", bundle, "install", "papier" }, { .env }); code != 0 {
 		fmt.eprintln("live: papier does not install:\n{}", out)
 		return
@@ -331,46 +313,49 @@ live_open_papier :: proc(sway: ^toolbox.Sway, env: []string, bundle, data, home:
 	}
 
 	exe := fmt.temp("{}/papier", folder)
-	// (started here, not by atelier: on a distribution the release file takes the system's libraries, and the shell's
-	// loader paths (Nix's C library) break it; on NixOS there are no system libraries and it needs the shell's)
-	nixos     := os.exists("/etc/NIXOS")
-	plain_env := collections.array_make(string, len(env), context.temp_allocator)
+	// On NixOS the release needs the shell's libraries. Elsewhere the system provides them.
+	// Even an empty Vulkan driver override disables the loader's default search.
+	papier_env := env
+	if !os.exists("/etc/NIXOS") {
+		cleaned := collections.array_make(string, len(env), context.temp_allocator)
 
-	for e in env {
-		// (and Nix's Vulkan driver, built for Nix's C library: the system's own drivers are found without it)
-		if !nixos && (strings.has_prefix(e, "LD_LIBRARY_PATH=") || strings.has_prefix(e, "LD_PRELOAD=") || strings.has_prefix(e, "VK_DRIVER_FILES=")) { continue }
-		_ = collections.append(&plain_env, e)
+		for entry in env {
+			if strings.has_prefix(entry, "LD_LIBRARY_PATH=") || strings.has_prefix(entry, "LD_PRELOAD=") ||
+			strings.has_prefix(entry, "VK_DRIVER_FILES=") || strings.has_prefix(entry, "VK_ICD_FILENAMES=") ||
+			strings.has_prefix(entry, "VK_ADD_DRIVER_FILES=") {continue}
+			_ = collections.append(&cleaned, entry)
+		}
+
+		papier_env = collections.to_slice(&cleaned)
 	}
 
-	extra := collections.array_make(string, 4, context.temp_allocator)
-	_      = collections.append(&extra, fmt.temp("HOME={}", home))
-	if !nixos { _ = collections.append_slice(&extra, []string { "LD_LIBRARY_PATH=", "LD_PRELOAD=", "VK_DRIVER_FILES=" }) }
-	why: string
-	p, why = toolbox.sway_program(sway, {exe, "--hidden"}, collections.to_slice(&extra), fmt.temp("{}/window/papier.log", LIVE_DIR))
-	if why != "" {
-		fmt.eprintln("live: {}", why)
-		return
+	log := fmt.temp("{}/papier.log", sway.dir)
+	{
+		// Keep Sway's process tracking and limit the environment change to Papier's launch.
+		defer sway.env = env
+		sway.env = papier_env
+		why: string
+		p, why = toolbox.sway_program(sway, {exe, "--hidden"}, log = log)
+		if why != "" {
+			fmt.eprintln("live: Papier does not start ({}); log: {}", why, log)
+			return
+		}
 	}
 	deadline := time.monotonic_advance(time.monotonic_now(), SHOTS_WAIT)
+	status   := ""
 
 	for time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
-		out, _ := toolbox.capture({exe, "--status"}, {env = collections.to_slice(&plain_env)})
-		if strings.contains(out, "running: true") && strings.contains(out, "to repair") {
+		status, _ = toolbox.capture({exe, "--status"}, {env = papier_env})
+		if strings.contains(status, "running: true") && strings.contains(status, "to repair") {
 			fmt.println("live: papier runs, its install to repair")
-			return p, true, false
+			return p, true
 		}
-		threads.sleep(SHOTS_POLL)
+		if _, ended := toolbox.sway_wait(sway, p, SHOTS_POLL); ended {
+			fmt.eprintln("live: Papier stopped before it was ready; log: {}", log)
+			return
+		}
 	}
 
-	// (a runner whose Vulkan the released file cannot reach: papier gets no surface and ends. That is the machine's,
-	// not atelier's: the question of a program that runs is not tried here, the rest is)
-	log_text, _ := fsx.read_all(fmt.temp("{}/window/papier.log", LIVE_DIR), context.temp_allocator)
-	// (a program on trame before 0.278.0 aborts in wgpu; a later one says so in a sentence and ends)
-	if strings.contains(string(log_text), "wgpuInstanceCreateSurface") || strings.contains(string(log_text), "no graphics device this program can draw with") {
-		fmt.println("live: papier cannot open a window on this machine (no Vulkan surface for it): the question of a program that runs is not tried here")
-		return p, true, true
-	}
-	out, _ := toolbox.capture({exe, "--status"}, {env = collections.to_slice(&plain_env)})
-	fmt.eprintln("live: papier does not run, or is not to repair:\n{}", out)
+	fmt.eprintln("live: Papier did not report that it runs and needs repair; log: {}\n{}", log, status)
 	return
 }

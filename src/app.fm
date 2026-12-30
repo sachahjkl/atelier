@@ -896,7 +896,7 @@ ask_build :: proc(app: ^App) {
 		list, _ := strings.join(collections.to_slice(&names), ", ", context.temp_allocator)
 		ui.confirm_open(ASK_VIEW, {
 				title      = fmt.temp(i18n.tr(n, "This program is open: {}.", "These programs are open: {}."), list),
-				note       = i18n.tr("Your data stays."),
+				note       = i18n.tr("Unsaved work can be lost. Your saved data stays."),
 				act        = i18n.tr("Close and install"),
 				act_intent = ui.Intent.Success,
 				labels     = {cancel = i18n.tr("Back"), enter = i18n.tr("{} (Enter)")},
@@ -1294,7 +1294,7 @@ uninstall_build :: proc(app: ^App) {
 		else {
 			note = i18n.tr("Your settings and data stay.")
 			if app.uninstall_running {
-				note = i18n.tr("The program is open. Your settings and data stay.")
+				note = i18n.tr("The program is open. Unsaved work can be lost. Your settings and saved data stay.")
 				act  = i18n.tr("Close and uninstall")
 			}
 		}

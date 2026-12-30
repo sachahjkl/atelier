@@ -32,17 +32,19 @@ licences, and they install at once.
 
 Each release of Atelier carries the latest release of each program. Its notes say which versions.
 
-## How it works
+## Install on Linux and Windows
 
-1. **Programs**: each program says what is installed: nothing yet, an older version (ticked: it is updated), or the same
-   version (not ticked). Installed programs also have an Uninstall button on their row (settings and data stay).
-2. **Licences**: the licence of each program you chose, and of what it includes (icons, fonts).
-3. **Install**: a program that is open is named first, and closed once you agree. Then the programs install themselves
-   side by side, each with its steps (close, unpack, install, check), as its own Install button does: its folder in your
-   profile, its menu entry, its uninstaller (Settings > Apps on Windows). No administrator.
+1. Select **Choose programs**. Atelier shows which programs are installed. By default, it selects missing or outdated
+   programs and programs that need repair. An installed program can offer **Uninstall** on its row. If the program
+   is open, **Close and uninstall** closes it first. Save your work before you continue. Your settings and saved data stay.
+2. Select **Next**. Read the licences of the programs you chose and of what they include, such as icons or fonts.
+3. Select **Accept and install**. If Atelier lists open programs, save your work before you select **Close and install**.
+   Atelier closes those programs first. Then the selected programs install side by side. Each writes to your profile
+   and adds a menu entry. On Windows, each also adds an uninstaller in Settings > Apps. You do not need administrator rights.
 
    On the same screen, each program's line then shows its result: Open and its folder once it is installed, or the
-   reason of a failure, its whole output and Retry. Each program updates itself from then on.
+   reason of a failure, its whole output and **Retry**. **Retry failed installs** retries all failed rows.
+   Each program updates itself from then on.
 
 | | |
 |---|---|
@@ -58,11 +60,11 @@ Atelier is one more program of the suite: its own title bar, its settings (Ctrl+
 - **It installs itself** with the programs it carries: it is the first line of the programs, ticked when it is not
   installed (also the settings' Installation page, or `atelier --install`). Open it again from the menu to add a
   program later.
-- **It updates itself** once installed: a new release brings the new versions of the programs too. "Check for updates"
-  on the programs' step names what a newer Atelier carries; "Update Atelier and the programs" updates Atelier, then
-  opens it again with the programs to update ticked.
+- **It updates itself** once installed. On the Programs step, **Check for updates** shows what a newer Atelier carries.
+  **Update Atelier** updates and reopens Atelier. Use the reopened list to install program updates. Atelier preselects
+  outdated programs if **Preselect programs** is on.
 
-  ![A newer suite on offer: the programs it updates, and its button](docs/screenshots/update.png)
+  ![An Atelier update offer with the newer programs it includes](docs/screenshots/update.png)
 - **Its settings** are the suite's common ones (theme, language, text, window, updates) and whether the programs start
   ticked. [docs/configuration.md](docs/configuration.md) lists them.
 
@@ -101,9 +103,6 @@ From a terminal, without a window:
 On Linux and Windows, use `licences` to read the full texts before you run `install`. Both commands accept
 `--bundle <file>` in place of the embedded bundle. Installation refuses the entire selection if any declared licence
 is missing, blank, unreadable or invalid.
-
-In the window, a program that is open is named before anything starts: "Close them and install" closes it, then
-installs it. A failed install has a Retry button.
 
 ## Build
 

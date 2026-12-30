@@ -9,6 +9,7 @@
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:os"
+#import "std:strings"
 time :: #import "std:temporal"
 cdp :: #import "trame:cdp"
 cli :: #import "trame:cli"
@@ -21,13 +22,15 @@ SHOTS_SITE :: "site/img"
 // (a bound, not a delay: a loaded machine draws a software-rendered sway slowly, and a step's first frame can take seconds)
 SHOTS_WAIT :: 30 * time.Second
 SHOTS_POLL :: 50 * time.Millisecond
+// The checks compare English labels regardless of the host's language.
+TEST_LANGUAGE :: "general.language=en"
 // (atelier floats at its own size, as on a desktop: the pictures have its real proportions)
 SHOTS_SWAY :: "for_window [app_id=\"atelier\"] floating enable, resize set 900 640\n"
 
-// Each picture: its file, the step it shows, a text to wait for; then what is done in the window (a script's commands:
-// "key ctrl+,", "click Appearance"), each followed by a text to wait for, before the picture is taken.
+// Each picture waits for its state text and, where needed, a specific button and label.
+// Each action after that waits for its result before capture.
 @(private = "file")
-Shot :: struct { name, step, seen: string, then: []Shot_Act, flags: []string }
+Shot :: struct { name, step, seen, button, label: string, then: []Shot_Act, flags: []string }
 
 @(private = "file")
 Shot_Act :: struct { command, arg, seen: string }
@@ -47,13 +50,13 @@ SHOTS := [10]Shot {
 	// (the install under way: the steppers side by side, the count and the bar)
 	{name = "installing", step = "installing", seen = "Copy"},
 	// (the same step once over: each row's Open and its folder, the summary in the top panel)
-	{name = "done", step = "done", seen = "programs are installed"},
+	{name = "done", step = "done", seen = "programs installed."},
 	// (the question before the installs: two programs of the demo run)
-	{name = "close", step = "checking", seen = "Close them and install"},
+	{name = "close", step = "checking", seen = "These programs are open:", button = "confirm_act", label = "Close and install"},
 	// (the same step once over, one install failed: its reason under its stepper, its output open, its Retry)
 	{name = "retry", step = "done", seen = "Exit code: 1", flags = SHOT_RETRY_FLAGS[:]},
 	// (a newer suite on offer: its banner, and the notes of the rows it updates)
-	{name = "update", step = "programs", seen = "Update Atelier and the programs", flags = SHOT_UPDATE_FLAGS[:]},
+	{name = "update", step = "programs", seen = "Newer programs:", button = "suite_update", label = "Update Atelier", flags = SHOT_UPDATE_FLAGS[:]},
 	// (the settings on their Appearance page: atelier's theme first among the cards)
 	{name = "settings", step = "programs", seen = "Papier", then = SHOT_SETTINGS_THEN[:]},
 	{name = "palette", step = "programs", seen = "Papier", then = SHOT_PALETTE_THEN[:]},
@@ -90,8 +93,9 @@ run_shots :: proc(args: []string) -> cli.Exit {
 // One picture: a sway of its own, atelier on the step, its frame once the text shows.
 @(private = "file")
 take :: proc(s: Shot, bundle, out: string) -> bool {
-	command := collections.array_make(string, 12, context.temp_allocator)
-	_        = collections.append_slice(&command, []string {PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step})
+	base    := []string {PROGRAM, "--demo", "--look=dark", "--bundle", bundle, "--step", s.step, "--pref", TEST_LANGUAGE}
+	command := collections.array_make(string, len(base) + len(s.flags), context.temp_allocator)
+	_        = collections.append_slice(&command, base)
 	_        = collections.append_slice(&command, s.flags)
 	session: toolbox.Program_Session
 	defer toolbox.program_session_stop(&session)
@@ -107,6 +111,10 @@ take :: proc(s: Shot, bundle, out: string) -> bool {
 	defer cdp.close(&c)
 	if !cdp.wait_for(&c, s.seen, SHOTS_WAIT) {
 		fmt.eprintln("{:q} never showed", s.seen)
+		return false
+	}
+	if s.button != "" && (!cdp.wait_for(&c, s.label, SHOTS_WAIT) || !has_exact_label(&c, s.label) || len(cdp.find_name(&c, s.button)) != 1) {
+		fmt.eprintln("button {} labelled {:q} never showed", s.button, s.label)
 		return false
 	}
 	cdp.wait_idle(&c, SHOTS_WAIT)
@@ -127,4 +135,13 @@ take :: proc(s: Shot, bundle, out: string) -> bool {
 	if !cdp.shot(&c, path) do return false
 	fmt.println("wrote {}", path)
 	return true
+}
+
+// DevTools searches by substring, so "Retry" also finds "Retry failed installs".
+has_exact_label :: proc(c: ^cdp.Client, label: string) -> bool {
+	for box in cdp.find(c, label) {
+		if strings.trim_space(box.text) == label do return true
+	}
+
+	return false
 }

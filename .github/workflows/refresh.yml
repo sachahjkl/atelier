@@ -1,15 +1,12 @@
 name: Refresh
 
-# Every day: when a program of the suite has a newer release than the latest atelier carries, ateliertool behind writes
-# the changelog's fragment, ateliertool ship makes the patch release (its commit and tag pushed), and the release
-# workflow builds and publishes it. (A tag pushed with the workflow's token starts no workflow: the release is called.)
+# Refresh updates the bundles of the latest stable release when that release is still at the tip of master.
 on:
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: refresh
@@ -17,8 +14,11 @@ concurrency:
 
 jobs:
   ship:
+    if: github.repository == 'sachahjkl/atelier' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     outputs:
@@ -31,9 +31,44 @@ jobs:
 
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      - name: Behind?
-        id: behind
+      - name: Refresh the stable bundle if needed
+        id: ship
+        shell: bash
         run: |
+          stable_base() {
+            local tag refs master tag_object stable
+            if ! tag=$(gh api repos/sachahjkl/atelier/releases/latest --jq 'select(.draft == false and .prerelease == false and .published_at != null) | .tag_name') ||
+               [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Skip refresh: the latest published stable release cannot be identified." >&2
+              return 1
+            fi
+            if ! refs=$(git ls-remote origin refs/heads/master "refs/tags/$tag"); then
+              echo "Skip refresh: the official master and $tag refs cannot be read." >&2
+              return 1
+            fi
+            master=$(awk '$2 == "refs/heads/master" {print $1}' <<< "$refs")
+            tag_object=$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs")
+            if [[ -z "$master" || -z "$tag_object" ]] ||
+               [[ "$(git rev-parse --verify "refs/tags/$tag" 2>/dev/null)" != "$tag_object" ]] ||
+               ! stable=$(git rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null); then
+              echo "Skip refresh: the official master or the commit of $tag cannot be verified." >&2
+              return 1
+            fi
+            if [[ "$master" != "$stable" ]]; then
+              echo "Skip refresh: master ($master) differs from published stable $tag ($stable)." >&2
+              return 1
+            fi
+            if [[ "$master" != "$GITHUB_SHA" ]]; then
+              echo "Skip refresh: the event commit ($GITHUB_SHA) differs from master ($master)." >&2
+              return 1
+            fi
+            printf '%s\n' "$tag"
+          }
+
+          base_tag=$(stable_base) || exit 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Refresh base: $base_tag ($GITHUB_SHA)."
+
           nix develop --command sh -c '
             set -e
             mkdir -p build
@@ -42,25 +77,44 @@ jobs:
             rm -f build/ateliertool.o
             ./build/ateliertool behind --fragment
           '
-          # (behind: the fragment it wrote is a new file of changelog.d)
-          if [ -n "$(git status --porcelain changelog.d)" ]; then echo "behind=true" >> "$GITHUB_OUTPUT"; fi
+          if [[ -z "$(git status --porcelain -- changelog.d)" ]]; then
+            exit 0
+          fi
 
-      - name: Ship a patch
-        id: ship
-        if: steps.behind.outputs.behind == 'true'
-        run: |
+          # Ship retries against its origin. Give it a fixed base so it cannot merge a newer master.
+          snapshot="$RUNNER_TEMP/refresh-origin.git"
+          git clone --quiet --bare --branch master . "$snapshot"
+          test "$(git --git-dir="$snapshot" rev-parse refs/heads/master)" = "$GITHUB_SHA"
+          official_origin=$(git remote get-url origin)
+
           git config user.name sachahjkl
           git config user.email sacha@sacha.house
           git add changelog.d
           git commit -q -m "The programs' latest versions"
+          git remote set-url origin "$snapshot"
           nix develop --command ./build/ateliertool ship patch
-          echo "tag=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
+          git remote set-url origin "$official_origin"
+
+          current_tag=$(stable_base) || exit 0
+          if [[ "$current_tag" != "$base_tag" ]]; then
+            echo "Skip refresh: the latest stable release changed from $base_tag to $current_tag."
+            exit 0
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          tag=$(git describe --tags --exact-match HEAD)
+          git push --atomic --force-with-lease="refs/heads/master:$GITHUB_SHA" origin \
+            HEAD:refs/heads/master "refs/tags/$tag:refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   # (the release signs the update manifests: it gets UPDATE_SIGNING_KEY by name)
   release:
     needs: ship
     if: needs.ship.outputs.tag != ''
     uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+      actions: read
+      checks: read
     with:
       tag: ${{ needs.ship.outputs.tag }}
     secrets:

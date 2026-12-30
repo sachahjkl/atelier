@@ -45,9 +45,11 @@ Atelier checks the image size and SHA-256, then reads each declared UTF-8 licenc
 catalogue; they do not establish the publisher's identity. The tests generate temporary archives with opaque image bytes.
 The reader accepts up to 16 programs in a ZIP of at most 1 GiB. Each disk image can use up to 128 MiB.
 Each program can have up to 16 licences. The text limits are 1 MiB per licence, 2 MiB per program and 8 MiB overall.
-The wizard can inspect installed state, install and remove approved application bundles in `~/Applications/Froment Software`.
+Use a development catalogue to browse programs and read their licences. Program installation is unavailable.
 An external catalogue is read-only. The production approval table is empty, so embedded development entries also
-have no install authority. Open programs must be closed by the user. To update the catalogue, get a newer Atelier package.
+have no install authority. When installation is available, Atelier checks, installs and removes approved application
+bundles in `~/Applications/Froment Software`. Close an open program before you update or remove it.
+To update the catalogue, get a newer Atelier package.
 
 ### Prepare a local catalogue
 

@@ -43,11 +43,15 @@ it carries. `general.menu` and `general.autostart` are the install's (its dialog
 `atelier --install`).
 
 On macOS, use the Settings window or the command palette. The Installation page explains how to install Atelier
-from its disk image and find a newer release. The executable installer and automatic updater settings apply to Linux and Windows.
-Changes in a window opened with `--bundle` do not overwrite the usual window's preferences.
+from its signed disk image. **View releases** opens the release notes. The executable installer and automatic updater
+settings apply to Linux and Windows.
+
+A macOS development catalogue lets you browse programs and read their licences. Program installation is unavailable.
+When installation is available, approved programs go in `~/Applications/Froment Software`.
+On macOS, changes in a window opened with `--bundle` do not overwrite your saved preferences.
 
 ## Atelier's own
 
-| Name | Type | Default | What it does |
-|---|---|---|---|
-| `programs.ticked` | boolean | true | Tick the programs that are not installed, older or to repair as soon as their state is read. Off: every box starts empty. |
+| Name | Setting | Type | Default | What it does |
+|---|---|---|---|---|
+| `programs.ticked` | Programs → Preselect programs | boolean | true | Selects missing or outdated programs, and programs that need repair. If off, all boxes start unchecked. |

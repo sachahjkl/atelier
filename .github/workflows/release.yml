@@ -21,11 +21,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  # (the tag to publish: the pushed one, or the caller's; "" by hand: a try, nothing published)
-  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+  TAG: ${{ inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -38,12 +37,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           submodules: recursive
 
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      - name: Prepare the tool and check untagged builds
+      - name: Prepare the tool
         run: |
           nix develop --command sh -c '
             set -e
@@ -51,28 +50,30 @@ jobs:
             formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
             cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
             rm -f build/ateliertool.o
-            if [ "$GITHUB_EVENT_NAME" != push ]; then ./build/ateliertool check; fi
           '
+
+      - name: Check builds without branch CI
+        if: github.event_name != 'push'
+        run: nix develop --command ./build/ateliertool check
 
       # (the update manifest of the whole file, signed: the installed ateliers update themselves from it; a release
       # without the key is refused, a try without a tag is unsigned)
       - name: Package
         env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY: ${{ env.TAG != '' && secrets.UPDATE_SIGNING_KEY || '' }}
         run: |
-          nix develop --command sh -c '
-            set -e
-            ./build/ateliertool package $TAG
-            if [ -n "$TAG" ]; then
-              ./build/ateliertool notes "$TAG" > build/notes.md
-              {
-                echo
-                echo "### What this release carries"
-                echo
-                jq -r '\''.programs[] | "- **\(.name)** \(.version)"'\'' build/dist/atelier-*-linux-x64.json
-              } >> build/notes.md
-            fi
-          '
+          if [ -z "$TAG" ]; then
+            nix develop --command ./build/ateliertool package
+          else
+            nix develop --command ./build/ateliertool package "$TAG"
+            nix develop --command ./build/ateliertool notes "$TAG" > build/notes.md
+            {
+              echo
+              echo "### What this release carries"
+              echo
+              jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
+            } >> build/notes.md
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -87,13 +88,13 @@ jobs:
 
   windows:
     name: Windows x64
-    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
+    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           submodules: recursive
 
       - uses: ./ext/trame/.github/actions/setup-formula
@@ -145,7 +146,7 @@ jobs:
   publish:
     name: Publish
     needs: [release, windows]
-    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
+    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -175,5 +176,5 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/linux/* dist/windows/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/linux/* dist/windows/* --title "atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
+            gh release create "$TAG" dist/linux/* dist/windows/* --verify-tag --title "atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
           fi

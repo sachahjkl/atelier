@@ -75,8 +75,8 @@ en+ These programs are open: {}.
 fr Ce programme est ouvert : {}.
 fr+ Ces programmes sont ouverts : {}.
 
-en Your data stays.
-fr Vos données restent en place.
+en Unsaved work can be lost. Your saved data stays.
+fr Vous risquez de perdre votre travail non enregistré. Vous conservez vos données enregistrées.
 
 en Close and install
 fr Fermer et installer
@@ -105,8 +105,8 @@ fr L’application est placée dans la corbeille. Vous conservez vos réglages e
 en Your settings and data stay.
 fr Vous conservez vos réglages et vos données.
 
-en The program is open. Your settings and data stay.
-fr Le programme est ouvert. Vous conservez vos réglages et vos données.
+en The program is open. Unsaved work can be lost. Your settings and saved data stay.
+fr Le programme est ouvert. Vous risquez de perdre votre travail non enregistré. Vous conservez vos réglages et vos données enregistrées.
 
 en Close and uninstall
 fr Fermer et désinstaller
@@ -500,5 +500,8 @@ fr Impossible d’ouvrir l’application approuvée depuis son emplacement d’i
 en Drag Atelier.app from its signed disk image to Applications.
 fr Faites glisser Atelier.app de son image disque signée vers le dossier Applications.
 
-en Atelier installs approved programs in Applications → Froment Software. Download a newer Atelier package to update the catalogue.
-fr Atelier installe les programmes approuvés dans Applications → Froment Software. Téléchargez une version plus récente d’Atelier pour actualiser le catalogue.
+en Program installation is unavailable. You can use a development catalogue to browse programs and read their licences.
+fr L’installation des programmes est indisponible. Vous pouvez consulter les programmes et leurs licences dans un catalogue de développement.
+
+en When installation is available, approved programs go in Applications → Froment Software in your home folder.
+fr Quand l’installation est disponible, les programmes approuvés sont installés dans Applications → Froment Software, dans votre dossier personnel.
