@@ -80,6 +80,9 @@ staged copy independently before it can enter the private `~/Applications/Fromen
 copied with the app. If the copy has no quarantine record, use the staged image's record. Do not remove quarantine
 to check or open an app.
 
+The pin holds requirement source text. Pass it to `codesign` with the leading `=` that selects inline text.
+Without that prefix, `codesign` treats the argument as a file path.
+
 The destination must be empty or contain an application with the same approved signing identity. An exclusive rename
 publishes a fresh application. An atomic exchange keeps the previous application available for rollback during an
 update. Atelier confirms the installed identity before discarding the old copy. If verification fails, Atelier
@@ -129,6 +132,8 @@ Offscreen tests exercise the shared wizard with the empty production approval ta
 mounts a private synthetic disk image read-only and copies its ad hoc signed app. It detaches the image before
 exercising the real replacement and rollback code. It checks signatures, status and quarantine without adding an
 approval or modifying system trust settings. These fixtures never enter the CI package.
+Check layout, signature and version on the source, mounted app and detached copy. Test that a valid signature
+fails a different inline requirement. Report native signature errors only for these synthetic apps.
 The shutdown fixture closes an offscreen wizard with a queued reply and an accepted chore. It checks that shutdown
 discards the replies while the window state is alive and saves the open view before returning.
 Also close a prepared server before a window exists. Run file fixtures on workers because a previous

@@ -14,6 +14,8 @@ testkit :: #import "trame:testkit"
 	@(private = "file") NATIVE_FIXTURE_EXECUTABLE :: "atelier-install-fixture"
 	@(private = "file") NATIVE_FIXTURE_IDENTIFIER :: "software.froment.atelier.install-fixture"
 	@(private = "file") NATIVE_FIXTURE_REQUIREMENT :: "identifier \"" + NATIVE_FIXTURE_IDENTIFIER + "\""
+	// A valid expression for a different identifier tests that codesign enforces the explicit requirement.
+	@(private = "file") NATIVE_FIXTURE_WRONG_REQUIREMENT :: "identifier \"" + NATIVE_FIXTURE_IDENTIFIER + ".different\""
 	@(private = "file") NATIVE_FIXTURE_RESOURCE :: "Contents/Resources/marker.txt"
 	// Synthetic record with no source URL. The fixture is never opened.
 	@(private = "file") NATIVE_FIXTURE_QUARANTINE :: "0081;00000000;AtelierFixture;"
@@ -65,17 +67,32 @@ testkit :: #import "trame:testkit"
 
 		for version, index in versions {
 			resource, mode := resources[index], modes[index]
-			if !native_make_app(t, source, version, resource, mode) do return
+			pin := Darwin_Install_Pin {.version, app = NATIVE_FIXTURE_APP, identifier = NATIVE_FIXTURE_IDENTIFIER,
+				executable = NATIVE_FIXTURE_EXECUTABLE, requirement = NATIVE_FIXTURE_REQUIREMENT}
+			// A real ad hoc signature checks fixture integrity. No catalogue or trust approval enters this test.
+			if !native_make_app(t, source, version, resource, mode) ||
+			!native_expect_signed_app(t, source, pin, "source") do return
+			if version == first_version &&
+			!testing.expect(t, !darwin_verify_app(source, NATIVE_FIXTURE_WRONG_REQUIREMENT),
+				"codesign accepted a different signing identifier") do return
 			stage := os.make_directory_temp(root, DARWIN_STAGE_PATTERN, context.temp_allocator) or {
 				_ = testing.expect(t, false, "cannot create the private test staging directory")
 				return
 			}
 			copy := path.join(stage, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
-			if !native_copy_from_image(t, source_directory, copy) do return
+			if !native_copy_from_image(t, source_directory, copy, pin) do return
 			native_expect_resource(t, copy, resource, mode)
-			pin := Darwin_Install_Pin {.version, app = NATIVE_FIXTURE_APP, identifier = NATIVE_FIXTURE_IDENTIFIER,
-				executable = NATIVE_FIXTURE_EXECUTABLE, requirement = NATIVE_FIXTURE_REQUIREMENT}
-			// A real ad hoc signature checks fixture integrity. No catalogue or trust approval enters this test.
+			stage_exists, stage_owned := darwin_owner_directory(stage, true, false)
+			copy_exists, copy_owned   := darwin_owner_directory(copy, false, false)
+			private_stage := testing.expect(t, stage_exists && stage_owned, "staging directory failed the private ownership check")
+			owned_copy    := testing.expect(t, copy_exists && copy_owned, "detached app failed the ownership and mode check")
+			copy_volume, copy_index, copy_found := fsx.entry_identity(copy)
+			identified := testing.expect(t, copy_found, "cannot read the detached app entry identity")
+			verified   := native_expect_signed_app(t, copy, pin, "detached copy")
+			stable := testing.expect(t, darwin_same_entry(copy, copy_volume, copy_index),
+				"detached app entry identity changed during validation")
+			if !private_stage || !owned_copy || !identified || !verified || !stable do return
+
 			Failure :: struct { destination: string, written: bool }
 			failure := Failure {.destination}
 			damage :: proc(data: rawptr, phase: Install_Phase) {
@@ -125,7 +142,7 @@ testkit :: #import "trame:testkit"
 	}
 
 	@(private = "file")
-	native_copy_from_image :: proc(t: ^testing.T, source_directory, copy: string) -> (copied: bool) {
+	native_copy_from_image :: proc(t: ^testing.T, source_directory, copy: string, pin: Darwin_Install_Pin) -> (copied: bool) {
 		folder := os.make_directory_temp("", "atelier-install-image-*", context.temp_allocator) or {
 			return testing.expect(t, false, "cannot create the private disk image directory")
 		}
@@ -154,8 +171,20 @@ testkit :: #import "trame:testkit"
 		if !testing.expect(t, attached, "cannot mount the synthetic disk image") ||
 		!testing.expect(t, darwin_mount_layout(mount, NATIVE_FIXTURE_APP), "unexpected synthetic disk image layout") do return false
 		source := path.join(mount, NATIVE_FIXTURE_APP, allocator = context.temp_allocator)
-		if !testing.expect(t, darwin_copy_app(source, copy, image)) do return false
+		if !native_expect_signed_app(t, source, pin, "mounted app") ||
+		!testing.expect(t, darwin_copy_app(source, copy, image), "cannot copy the mounted fixture with its metadata") do return false
 		return native_expect_quarantine(t, copy)
+	}
+
+	@(private = "file")
+	native_expect_signed_app :: proc(t: ^testing.T, app: string, pin: Darwin_Install_Pin, location: string) -> bool {
+		layout := testing.expectf(t, darwin_app_layout(app, pin.executable), "{}: invalid layout for {}", location, pin.version)
+		verified := testing.expectf(t, darwin_verify_app(app, pin.requirement, os.stderr),
+			"{}: codesign verification failed for {}", location, pin.version)
+		version := darwin_app_version(app, pin)
+		matching := testing.expectf(t, version == pin.version,
+			"{}: expected app version '{}', got '{}'", location, pin.version, version)
+		return layout && verified && matching
 	}
 
 	@(private = "file")

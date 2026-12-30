@@ -51,7 +51,7 @@ darwin_unknown :: proc(reason: string) -> Status {
 }
 
 // The destination is under the user's home. Reject links and writable parents without changing their permissions.
-@(private = "file")
+@(private)
 darwin_owner_directory :: proc(path: string, private: bool, create: bool) -> (exists, safe: bool) {
 	permissions := private ?DARWIN_PRIVATE_DIRECTORY: u16(os.Permissions_Default_Directory)
 	if create { _ = os.make_directory(path, os.perm_number(u32(permissions))) }
@@ -80,9 +80,9 @@ darwin_install_root :: proc(home_path: string, create: bool) -> (path: string, e
 }
 
 @(private)
-darwin_tool :: proc(arguments: []string) -> bool {
+darwin_tool :: proc(arguments: []string, stderr: os.File = os.null_file) -> bool {
 	child := os.process_start({command = arguments, stdin = os.null_file, stdout = os.null_file,
-			stderr = os.null_file, kill_tree = true }) or { return false }
+			.stderr, kill_tree = true }) or { return false }
 	defer _ = os.process_close(&child)
 	result, error := os.process_wait(&child, DARWIN_TOOL_LIMIT)
 	if error == .Timeout {
@@ -110,7 +110,7 @@ darwin_running :: proc(identifier: string) -> (running, known: bool) {
 	return false, true
 }
 
-@(private = "file")
+@(private)
 darwin_app_version :: proc(path: string, pin: Darwin_Install_Pin) -> string {
 	pool := platform.darwin_pool_push()
 	defer platform.darwin_pool_pop(pool)
@@ -155,10 +155,17 @@ darwin_app_layout :: proc(path, executable: string) -> bool {
 	return false
 }
 
+@(private)
+darwin_verify_app :: proc(path, requirement: string, stderr: os.File = os.null_file) -> bool {
+	// Without the leading equals sign, codesign reads the requirement from a file.
+	inline := strings.concatenate({ "=", requirement }, context.temp_allocator) or { return false }
+	return darwin_tool({DARWIN_SIGNATURE_TOOL, "--verify", "--deep", "--strict", "-R", inline, path}, stderr)
+}
+
 @(private = "file")
 darwin_signed_app :: proc(path: string, pin: Darwin_Install_Pin) -> string {
 	if !darwin_app_layout(path, pin.executable) do return ""
-	if !darwin_tool({ DARWIN_SIGNATURE_TOOL, "--verify", "--deep", "--strict", "-R", pin.requirement, path }) do return ""
+	if !darwin_verify_app(path, pin.requirement) do return ""
 	return darwin_app_version(path, pin)
 }
 
