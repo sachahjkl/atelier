@@ -494,17 +494,24 @@ licences_view :: proc(app: ^App, em: f32) {
 		first = false
 		section_head(em, fmt.temp("###licences_{}", p.slug), fmt.temp("{} {}", p.name, p.version))
 		ui.space(ui.LINE_GAP)
-		if r.licences == nil && (!MACOS || i == 0) {
-			line_next()
-			if ui.row(.Center, id = fmt.temp("###licences_reading_{}", p.slug)) {
-				ui.spinner("###spin")
-				ui.space(ui.ICON_GAP)
-				if ui.tags("weak") {
-					ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), text_pad = 0})
-					ui.label(fmt.temp("{}###text", i18n.tr("Reading the licences…")))
+		#if !MACOS {
+			if !app.known {
+				line_next()
+				if ui.row(.Center, id = fmt.temp("###licences_reading_{}", p.slug)) {
+					ui.spinner("###spin")
+					ui.space(ui.ICON_GAP)
+					if ui.tags("weak") {
+						ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), text_pad = 0})
+						ui.label(fmt.temp("{}###text", i18n.tr("Reading the licences…")))
+					}
 				}
+				continue
 			}
-			continue
+			if r.licence_blocked {
+				icon_paragraph(em, fmt.temp("###licences_unreadable_{}", p.slug), lucide.ALERT_TRIANGLE,
+					i18n.tr("Cannot read all licences for this program."), "warn")
+				continue
+			}
 		}
 		if len(p.licences) == 0 {
 			icon_paragraph(em, fmt.temp("###licences_none_{}", p.slug), lucide.ALERT_TRIANGLE, i18n.tr("This program carries no licence file."), "warn")
@@ -512,7 +519,6 @@ licences_view :: proc(app: ^App, em: f32) {
 		}
 
 		for l, k in p.licences {
-			if (!MACOS || i == 0) && k >= len(r.licences) do break
 			if k > 0 { ui.space(ui.ITEM_GAP) }
 			line_next()
 			#if MACOS {
@@ -529,13 +535,42 @@ licences_view :: proc(app: ^App, em: f32) {
 			}
 			ui.space(ui.SPACE_1)
 			text: string
+			page: int
 			#if MACOS {
-				if ui.column(id = fmt.temp("###licence_controls_{}_{}", p.slug, k)) { text = licence_text(app, i, k) }
-			} else { text = r.licences[k] }
+				if ui.column(id = fmt.temp("###licence_controls_{}_{}", p.slug, k)) {
+					pages := p.own ?app.catalogue.own_pages[k]: app.catalogue.programs[i - 1].licences[k].pages
+					page   = licence_page_controls(fmt.temp("###licence_pages_{}_{}", p.slug, k), pages, &r.licence_page[k])
+					text   = pages[page]
+				}
+			} else {
+				if k >= len(r.licences) do continue
+				text     = r.licences[k]
+				preview := &r.licence_previews[k]
+				if len(preview.pages) != 0 {
+					page = licence_page_controls(fmt.temp("###licence_pages_{}_{}", p.slug, k), preview.pages, &preview.page)
+					text = preview.pages[page]
+				}
+			}
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * TEXT_VIEW_EM)), radius = math.round(em * ui.shape_of(.Card))}) // (a well's corners are the theme's cards')
-			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) { text_scroll(em, fmt.temp("###licence_{}_{}_{}", p.slug, k, r.licence_page[k]), text) }
+			if ui.well(fmt.temp("###licence_{}_{}_well", p.slug, k), .X) {
+				text_scroll(em, fmt.temp("###licence_{}_{}_{}", p.slug, k, page), text, literal = true)
+			}
 		}
 	}
+}
+
+@(private = "file")
+licence_page_controls :: proc(id: string, pages: []string, page: ^int) -> int {
+	if len(pages) <= 1 do return page^
+	if ui.row(.Center, id = id) {
+		gap := MACOS ?ui.CONTROL_GAP: ui.ICON_GAP
+		if ui.button("###previous_page", i18n.tr("Previous page"), o = { disabled = page^ == 0 }).clicked { page^ -= 1 }
+		ui.space(gap)
+		ui.label(fmt.temp("{}###page", fmt.temp(i18n.tr("Page {} of {}"), page^ + 1, len(pages))))
+		ui.space(gap)
+		if ui.button("###next_page", i18n.tr("Next page"), o = { disabled = page^ + 1 >= len(pages) }).clicked { page^ += 1 }
+	}
+	return page^
 }
 
 // The width of a row's end, in font sizes: reserved from the start, so that no stepper shifts when Retry or Open appears.
@@ -891,13 +926,20 @@ section_head :: proc(em: f32, id, title: string) {
 // scrolls. Its well is the caller's. (the inset above and below is in the scroll view, so the text scrolls to the well's
 // edge: the well's own `pad` would cut it at the inset)
 @(private = "file")
-text_scroll :: proc(em: f32, id, text: string) {
+text_scroll :: proc(em: f32, id, text: string, literal: bool = false) {
 	ui.space(ui.INNER_PAD)
 	ui.next({width = ui.fill(), height = ui.pct(1)})
 	if ui.scroll_y(fmt.temp("{}_scroll", id)) {
 		ui.space(ui.SPACE_2)
-		ui.next({width = ui.fill(), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.86)})
-		ui.paragraph(fmt.temp("{}###text", text))
+		ui.next({width = ui.fill(), height = ui.text_size(), text_pad = 0, font = ui.mono_font(), font_size = math.round(em * 0.86)})
+		if literal {
+			// Markdown headings in notices are content, not widget IDs.
+			box     := ui.build_box({.Draw_Text, .Text_Wrap, .No_Text_Trunc, .Selectable}, "###text")
+			box.text = text
+			_        = ui.signal(box)
+		} else {
+			ui.paragraph(fmt.temp("{}###text", text))
+		}
 		ui.space(ui.SPACE_2)
 	}
 }

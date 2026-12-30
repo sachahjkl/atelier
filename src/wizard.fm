@@ -173,33 +173,52 @@ uninstall_ask_next :: proc(u: Uninstall_Ask, event: Uninstall_Event) -> Uninstal
 	return u
 }
 
-// One program of the bundle in the window: its box, its state, its logo, its licences' texts and its install.
+Licence_Preview :: struct {
+	pages: []string, // views into the corresponding text in Row.licences; nil for a single page
+	page:  int,
+}
+
+// One program in the wizard: its selection, status, logo, licences and install.
 Row :: struct {
-	licence_page: [CATALOGUE_LICENCE_COUNT_LIMIT]int,
+	licence_page: [MACOS ?CATALOGUE_LICENCE_COUNT_LIMIT:0]int,
 	ticked:       bool,
 	uninstalling: bool, // Programs: an uninstall worker is running for this row
 	status:       Status, // its strings owned
 	scratch:      string, // its file taken out ("": not, or deleted after its install; owned)
 	logo:         render.Texture,
 	logo_size:    [2]f32, // {}: no logo
-	licences:     []string, // each licence's text, read when the Licences step first shows them (owned; nil: not read)
-	result:       Result,
-	phase:        Install_Phase, // Installing: the phase under way; Failed: the phase that failed
-	close:        bool, // a copy of it ran and the person agreed to close it: its Close phase runs
-	output:       string, // what its --install said, or why a phase failed (owned)
-	exit_code:    Maybe(int), // its --install's exit code (nil: the phase that failed ran no process)
-	details:      bool, // Failed: its whole output is shown
+	licences:     []string, // owned texts in manifest order; an empty entry cannot be displayed
+	licence_previews: []Licence_Preview,
+	licence_blocked:  bool, // a declared licence could not be loaded for review
+	result:    Result,
+	phase:     Install_Phase, // Installing: the phase under way; Failed: the phase that failed
+	close:     bool, // a copy of it ran and the person agreed to close it: its Close phase runs
+	output:    string, // what its --install said, or why a phase failed (owned)
+	exit_code: Maybe(int), // its --install's exit code (nil: the phase that failed ran no process)
+	details:   bool, // Failed: its whole output is shown
 }
 
 row_destroy :: proc(r: ^Row) {
 	status_destroy(&r.status)
 	memory.free(r.scratch)
-
-	for t in r.licences { memory.free(t) }
-
-	memory.free(r.licences)
+	row_licences_destroy(r)
 	memory.free(r.output)
 	r^ = {}
+}
+
+row_licences_destroy :: proc(r: ^Row) {
+	licence_texts_destroy(r.licences, r.licence_previews)
+	r.licences, r.licence_previews = nil, nil
+}
+
+licence_texts_destroy :: proc(texts: []string, previews: []Licence_Preview) {
+	for preview in previews { memory.free(preview.pages) }
+
+	memory.free(previews)
+
+	for text in texts { memory.free(text) }
+
+	memory.free(texts)
 }
 
 // The status came: the box follows the state (state_ticked) when `tick`, and stays empty when not `ticked` (the

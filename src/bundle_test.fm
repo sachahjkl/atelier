@@ -1,9 +1,11 @@
 #+build !darwin
 #module atelier
 
+bundle_format :: #import "bundle_format"
 fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
+#import "std:strings"
 #import "std:testing"
 archive :: #import "trame:archive"
 fsx :: #import "trame:fsx"
@@ -62,6 +64,40 @@ a_bundle_after_the_program_is_read_back :: proc(t: ^testing.T) {
 }
 
 @(test)
+licences_refuse_manifests_over_structural_limits :: proc(t: ^testing.T) {
+	dir     := testkit.temp_folder(t, "atelier-manifest-bounds")
+	program := transmute([]u8) string("program")
+	sha256  := update.sha256_hex(program, context.temp_allocator)
+	programs: [bundle_format.CATALOGUE_PROGRAM_LIMIT + 1]bundle_format.Bundle_Program
+
+	for &entry, index in programs {
+		slug := fmt.temp("fixture-{}", index)
+		entry = {.slug, name = slug, version = "1.0.0", file = slug, size = i64(len(program)), .sha256}
+	}
+
+	beside: [BUNDLE_BESIDE_LIMIT + 1]bundle_format.Bundle_Beside
+
+	for &entry in beside { entry = { file = "fixture/companion.dll", size = i64(len(program)), .sha256 } }
+
+	manifest := bundle_format.Bundle_Manifest {schema = SCHEMA, platform = "windows-x64", programs = programs[:]}
+	too_many_programs := bundle_format.marshal_manifest(manifest, context.temp_allocator)
+	manifest.programs  = programs[:1]
+	published         := bundle_format.marshal_manifest(manifest, context.temp_allocator)
+	// Whitespace alone must not bypass the manifest cap.
+	padding   := strings.repeat(" ", BUNDLE_MANIFEST_LIMIT, context.temp_allocator) or_else ""
+	too_large := fmt.temp("{}{}", published, padding)
+	programs[0].beside   = beside[:]
+	too_many_companions := bundle_format.marshal_manifest(manifest, context.temp_allocator)
+
+	for text in ([]string { too_many_programs, too_large, too_many_companions }) {
+		path := bundle_write(t, dir, text, program)
+		bundle, error := bundle_open(path)
+		defer bundle_destroy(bundle)
+		testing.expect_value(t, error, Bundle_Error.Bad_Manifest)
+	}
+}
+
+@(test)
 a_copy_without_a_bundle_says_so :: proc(t: ^testing.T) {
 	dir := testkit.temp_folder(t, "atelier") // (its cleanup frees it)
 	// (a development build: the program's bytes and no zip after them)
@@ -79,8 +115,12 @@ a_copy_without_a_bundle_says_so :: proc(t: ^testing.T) {
 a_manifest_that_cannot_be_checked_is_refused :: proc(t: ^testing.T) {
 	dir     := testkit.temp_folder(t, "atelier") // (its cleanup frees it)
 	program := transmute([]u8) string("the program's bytes")
+	digest  := update.sha256_hex(program, context.temp_allocator)
 
-	for manifest in ([]string { manifest_of(len(program), "not a digest"), manifest_of(0, update.sha256_hex(program, context.temp_allocator)), `{"schema": 2, "programs": []}`, "not JSON" }) {
+	for manifest in ([]string {
+			manifest_of(len(program), "not a digest"), manifest_of(0, digest),
+			`{"schema": 2, "programs": []}`, "not JSON",
+		}) {
 		path   := bundle_write(t, dir, manifest, program)
 		b, err := bundle_open(path)
 		testing.expectf(t, b == nil && err == .Bad_Manifest, "{:q} is refused", manifest)

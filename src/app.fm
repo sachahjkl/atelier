@@ -15,6 +15,7 @@
 //   4. then one task per program, all at once: its phases (Close, Unpack, Install, Check), each one posted back as it
 //      starts (install_work).
 
+bundle_format :: #import "bundle_format"
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:log"
@@ -83,7 +84,7 @@ App :: struct {
 	uninstall_running: bool, // whether a copy of uninstall_row runs right now
 	demo:       bool, // made-up states, nothing runs (--demo)
 	demo_case:  Demo_Case, // what more the demo shows (--demo-case: the pictures of Retry, of a newer suite)
-	known:      bool, // the start's task answered: the logos and the licences are there, nixos is known
+	known:      bool, // startup supplied the rows and their licence results
 	nixos:      bool, // Nix is the better install here: its lines are offered above the programs
 	logo:       render.Texture, // atelier's
 	logo_size:  [2]f32,
@@ -162,7 +163,9 @@ app_start_work :: proc(data: rawptr) {
 	if app.save_prefs { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
 	#if !MACOS {
 		app.bundle, app.bundle_error = bundle_open(startup.bundle)
-		if app.bundle != nil { app_bundle_rows(app) }
+		if app.bundle != nil {
+			if !app_bundle_rows(app) do return
+		}
 		else if app.bundle_error == .Bad_Manifest { log.errorf("the list of programs in {} cannot be read", startup.bundle) }
 	}
 	app_views_open(app)
@@ -392,17 +395,24 @@ app_shutdown_work :: proc(data: rawptr) {
 		os.exit(1)
 	}
 	#if !MACOS {
+		for &row in app.rows { row_licences_destroy(&row) }
+
 		if shutdown.storage != nil { prefs_page.install_launch(&app.install) }
 	}
 }
 
-app_bundle_rows :: proc(app: ^App) {
-	app.programs, _ = memory.make_slice(Program, len(app.bundle.programs) + 1)
-	app.programs[0] = own_program()
-	copy(app.programs[1:], app.bundle.programs)
-	app.rows, _ = memory.make_slice(Row, len(app.programs))
-	app.rows[0].logo, app.rows[0].logo_size = app.logo, app.logo_size
+app_bundle_rows :: proc(app: ^App) -> bool {
+	programs := memory.make_slice(Program, len(app.bundle.programs) + 1) or { return false }
+	rows := memory.make_slice(Row, len(programs)) or {
+		memory.free(programs)
+		return false
+	}
+	programs[0] = own_program()
+	copy(programs[1:], app.bundle.programs)
+	rows[0].logo, rows[0].logo_size = app.logo, app.logo_size
+	app.programs, app.rows = programs, rows
 	app.palette_state.made = false
+	return true
 }
 
 @(private = "file")
@@ -489,6 +499,9 @@ app_back :: proc(app: ^App) {
 }
 
 app_next :: proc(app: ^App) {
+	#if !MACOS {
+		if !app.demo && current_step(app) == .Licences && !licences_ready(app) do return
+	}
 	request := ui.wizard_next(&app.wizard)
 	if request.kind != .Validate do return
 	app.copied = -1
@@ -556,18 +569,20 @@ uninstall_busy :: proc(app: ^App) -> bool {
 	return false
 }
 
-// Whether every licence of the programs chosen is read: "Accept and install" waits for it.
+// Finish waits for every declared licence in the selection to pass validation.
 licences_ready :: proc(app: ^App) -> bool {
+	if app.closing do return false
+	#if !MACOS { if !app.known do return false }
+
 	for r, index in app.rows {
 		if !r.ticked do continue
 		#if MACOS {
-			if app.catalogue.backing != nil && index > 0 {
-				entry := catalogue_select(&app.catalogue, index - 1)
-				if entry == nil || len(entry.licences) != len(app.programs[index].licences) do return false
-				continue
-			}
+			if app.programs[index].own do continue
+			entry := catalogue_select(&app.catalogue, index - 1)
+			if entry == nil || len(entry.licences) != len(app.programs[index].licences) do return false
+		} else {
+			if r.licence_blocked || len(r.licences) != len(app.programs[index].licences) do return false
 		}
-		if r.licences == nil do return false
 	}
 
 	return true
@@ -576,107 +591,99 @@ licences_ready :: proc(app: ^App) -> bool {
 ////////////////////////////////
 // 1. The start: the logos, the licences, NixOS
 
-@(private = "file")
-Start_Job :: struct {
-	bundle:   ^Bundle,
-	programs: []Program, // the App's (read only, as the bundle)
-	logos:    []Pixels, // one per program (rgba nil: none)
-	licences: [][]string, // one per program: its licences' texts
-	nixos:    bool,
-	demo:     bool,
-}
+#if !MACOS {
+	@(private = "file")
+	Start_Job :: struct {
+		app:      ^App, // the shutdown worker joins this job before releasing the app
+		bundle:   ^Bundle,
+		programs: []Program, // the App's (read only, as the bundle)
+		logos:    []Pixels, // one per program (rgba nil: none)
+		licences: []Loaded_Licences,
+		nixos:    bool,
+		demo:     bool,
+	}
 
-@(private = "file")
-Pixels :: struct { rgba: []u8, w, h: int }
+	@(private = "file")
+	Pixels :: struct { rgba: []u8, w, h: int }
 
-@(private = "file")
-start_ask :: proc(app: ^App) {
-	j, _ := memory.new(Start_Job)
-	j.bundle, j.programs, j.demo = app.bundle, app.programs, app.demo
-	ui.task(&app.main.state, start_work, start_done, j, start_lost)
-}
+	@(private = "file")
+	start_ask :: proc(app: ^App) {
+		j    := memory.new(Start_Job) or { return }
+		j.app = app
+		j.bundle, j.programs, j.demo = app.bundle, app.programs, app.demo
+		ui.task(&app.main.state, start_work, start_done, j, start_lost)
+	}
 
-@(private = "file")
-start_work :: proc(data: rawptr) {
-	j         := (^Start_Job)(data)
-	j.logos, _ = memory.make_slice(Pixels, len(j.programs))
-	j.licences, _ = memory.make_slice([]string, len(j.programs))
+	@(private = "file")
+	start_work :: proc(data: rawptr) {
+		j         := (^Start_Job)(data)
+		j.logos    = memory.make_slice(Pixels, len(j.programs)) or { return }
+		j.licences = memory.make_slice(Loaded_Licences, len(j.programs)) or { return }
+		licence_remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
 
-	for p, i in j.programs {
-		// (atelier's own: its logo is the window's, its licences are in the program)
-		if p.own {
-			j.licences[i] = own_licence_texts()
-			continue
-		}
-		if p.logo != "" {
-			if file, err := bundle_read(j.bundle, p.logo); !err {
-				rgba, w, h, ok := png.decode(file)
-				if ok { j.logos[i] = { rgba, w, h } }
-				memory.free(file)
+		for p, i in j.programs {
+			if !p.own && p.logo != "" {
+				file, failed := bundle_read(j.bundle, p.logo)
+				defer memory.free(file)
+				if !failed {
+					rgba, w, h, ok := png.decode(file)
+					if ok { j.logos[i] = { rgba, w, h } }
+				}
 			}
-		}
-		texts, _ := memory.make_slice(string, len(p.licences))
-
-		for l, k in p.licences {
-			file, failed := bundle_read(j.bundle, l.file)
-			// (a licence that cannot be read is said in its place: the person is never shown an empty licence as read)
-			if failed {
-				texts[k], _ = strings.clone(i18n.tr("This licence cannot be read from the bundle."))
-			} else {
-				texts[k] = string(file)
-			}
+			j.licences[i] = licences_load(j.bundle, p, &licence_remaining)
 		}
 
-		j.licences[i] = texts
+		// (the demo reads nothing of the computer)
+		j.nixos = !j.demo && nixos()
 	}
 
-	// (the demo reads nothing of the computer)
-	j.nixos = !j.demo && nixos()
-}
+	@(private = "file")
+	start_done :: proc(data: rawptr, _: u64) {
+		j := (^Start_Job)(data)
+		defer start_lost(j)
+		app := j.app
+		if len(j.licences) != len(app.rows) do return
 
-@(private = "file")
-start_done :: proc(data: rawptr, _: u64) {
-	j := (^Start_Job)(data)
-	defer start_lost(j)
-	app := the_app
-	if app == nil || app.closing do return
+		// Transfer ownership before disposing of the reply. The shutdown worker frees the delivered texts.
+		for &licences, index in j.licences {
+			row := &app.rows[index]
+			row.licences, row.licence_previews, row.licence_blocked = licences.texts, licences.previews, licences.blocked
+			licences = {}
+		}
 
-	for px, i in j.logos {
-		if px.rgba == nil do continue
-		r     := &app.rows[i]
-		r.logo = render.create_texture_rgba(&app.shared.r, px.w, px.h)
-		render.update_texture_rgba(&app.shared.r, r.logo, 0, 0, px.w, px.h, px.rgba)
-		r.logo_size = {f32(px.w), f32(px.h)}
+		if app.closing do return
+
+		for px, i in j.logos {
+			if px.rgba == nil do continue
+			r     := &app.rows[i]
+			r.logo = render.create_texture_rgba(&app.shared.r, px.w, px.h)
+			render.update_texture_rgba(&app.shared.r, r.logo, 0, 0, px.w, px.h, px.rgba)
+			r.logo_size = {f32(px.w), f32(px.h)}
+		}
+
+		app.known, app.nixos    = true, j.nixos
+		app.palette_state.dirty = true
+		if app.demo do return
+
+		// (every program asked at once: each reads its own file and runs its own process)
+		for i in 0..<len(app.rows) { status_ask(app, i) }
 	}
 
-	for &t, i in j.licences {
-		app.rows[i].licences, t = t, nil
+	@(private = "file")
+	start_lost :: proc(data: rawptr) {
+		j := (^Start_Job)(data)
+
+		for px in j.logos { memory.free(px.rgba) }
+
+		memory.free(j.logos)
+
+		for licences in j.licences {
+			licence_texts_destroy(licences.texts, licences.previews)
+		}
+
+		memory.free(j.licences)
+		memory.free(j)
 	}
-
-	app.known, app.nixos    = true, j.nixos
-	app.palette_state.dirty = true
-	if app.demo do return
-
-	// (every program asked at once: each reads its own file and runs its own process)
-	for i in 0..<len(app.rows) { status_ask(app, i) }
-}
-
-@(private = "file")
-start_lost :: proc(data: rawptr) {
-	j := (^Start_Job)(data)
-
-	for px in j.logos { memory.free(px.rgba) }
-
-	memory.free(j.logos)
-
-	for t in j.licences {
-		for s in t { memory.free(s) }
-
-		memory.free(t)
-	}
-
-	memory.free(j.licences)
-	memory.free(j)
 }
 
 ////////////////////////////////

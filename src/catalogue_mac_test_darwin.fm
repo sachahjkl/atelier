@@ -113,7 +113,8 @@ catalogue_darwin_uses_shared_wizard_and_refuses_unapproved_install :: proc(t: ^t
 	file       := path.join(folder, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
 	digest     := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
 	first_page := strings.repeat("a", CATALOGUE_PAGE_BYTES, context.temp_allocator) or_else ""
-	notice     := strings.concatenate({first_page, "Second notice"}, context.temp_allocator) or_else ""
+	heading :: "### A notice heading"
+	notice := strings.concatenate({heading, "\n", first_page, "Second notice"}, context.temp_allocator) or_else ""
 	catalogue_fixture(t, file, CATALOGUE_PLATFORM, "two", digest, notice)
 	catalogue, problem := catalogue_open(file)
 	if !testing.expect_value(t, problem, "") do return
@@ -132,7 +133,6 @@ catalogue_darwin_uses_shared_wizard_and_refuses_unapproved_install :: proc(t: ^t
 		memory.free(app.rows)
 		memory.free(app.programs)
 	}
-	app.rows[0].licences = own_licence_texts()
 	app.rows[paged_notice_row].status = bundle_status(app.bundle, app.programs[paged_notice_row])
 	// With no write authority, the row can still be selected to read its notices.
 	// Exercise the real refusal before any per-user folder, process or mount is accessed.
@@ -196,6 +196,7 @@ catalogue_darwin_uses_shared_wizard_and_refuses_unapproved_install :: proc(t: ^t
 	host.host_build(&app.main, size, {}, 0)
 	testing.expect(t, ui.box_find(&app.main.state, "licences_two") != nil)
 	testing.expect(t, ui.box_find(&app.main.state, "next_page") != nil)
+	testing.expect(t, ui.box_find(&app.main.state, "text", heading) != nil)
 	testing.expect(t, action_enabled(&app, .Accept_Install))
 	action_run(&app, .Accept_Install)
 	testing.expect_value(t, current_step(&app), Step.Checking)

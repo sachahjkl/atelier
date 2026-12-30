@@ -32,15 +32,6 @@ own_program :: proc() -> Program {
 	}
 }
 
-// The texts of atelier's licences, owned (a row frees them as it frees a carried program's).
-own_licence_texts :: proc(allocator: Allocator = context.allocator) -> []string {
-	texts, _ := memory.make_slice(string, len(OWN_LICENCE_TEXTS), allocator)
-
-	for t, i in OWN_LICENCE_TEXTS { texts[i], _ = strings.clone(t, allocator) }
-
-	return texts
-}
-
 // The state of atelier's install, as trame:setup reads it (a worker's: it reads the disk). trame:setup's strings are in the
 // temporary memory, which the caller frees.
 own_status :: proc(allocator: Allocator = context.allocator) -> Status {

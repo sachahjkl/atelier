@@ -32,8 +32,9 @@ Catalogue_Program :: struct {
 }
 
 Catalogue :: struct {
-	backing:  ^Bundle,
-	programs: []Catalogue_Program,
+	backing:   ^Bundle,
+	programs:  []Catalogue_Program,
+	own_pages: [len(OWN_LICENCE_TEXTS)][]string,
 }
 
 // The archive is local and stays unchanged for this read. Keep its index for a later approved install;
@@ -80,9 +81,17 @@ catalogue_open :: proc(path: string) -> (catalogue: Catalogue, problem: string) 
 		programs[index] = entry
 	}
 
+	#if MACOS {
+		for text, index in OWN_LICENCE_TEXTS {
+			if !bundle_format.catalogue_licence_ok(text) do return {}, "Invalid program or licence in the macOS catalogue."
+			catalogue.own_pages[index] = licence_pages(text, allocator) or { return {}, "Cannot store the macOS catalogue." }
+		}
+	}
+
 	accepted = true
 	bundle.catalogue_programs = programs
-	return {backing = bundle, .programs}, ""
+	catalogue.backing, catalogue.programs = bundle, programs
+	return catalogue, ""
 }
 
 @(private = "file")
@@ -131,25 +140,44 @@ catalogue_program_read :: proc(bundle: ^Bundle, program: Program, allocator: All
 		bytes, err := archive.read(&bundle.index, licence.file, CATALOGUE_LICENCE_LIMIT, allocator)
 		text       := transmute(string) bytes
 		if err != .None || !bundle_format.catalogue_licence_ok(text) do return {}, false
-		pages := collections.array_make(string, 0, allocator)
-
-		for len(text) > CATALOGUE_PAGE_BYTES {
-			part := text[:CATALOGUE_PAGE_BYTES]
-			end  := strings.last_index_byte(part, '\n') + 1
-			if end == 0 {
-				end = utf8.validate_prefix(part)
-				// Keep CRLF together when the byte limit falls between its two bytes.
-				if end == len(part) && part[end - 1] == '\r' && text[end] == '\n' { end -= 1 }
-			}
-			if collections.append(&pages, text[:end]) != .None do return {}, false
-			text = text[end:]
-		}
-
-		if collections.append(&pages, text) != .None do return {}, false
-		licences[index] = {title = licence.title, pages = collections.to_slice(&pages), sha256 = update.sha256_hex(bytes, allocator)}
+		pages := licence_pages(text, allocator) or_else nil
+		if pages == nil do return {}, false
+		licences[index] = {title = licence.title, .pages, sha256 = update.sha256_hex(bytes, allocator)}
 	}
 
 	return {.program, .licences}, true
+}
+
+// The caller validates the text first. Page views borrow its bytes.
+licence_pages :: proc(text: string, allocator: Allocator = context.allocator) -> ([]string, memory.Allocator_Error) {
+	count := 1
+
+	for remaining := text; len(remaining) > CATALOGUE_PAGE_BYTES; {
+		remaining = remaining[licence_page_end(remaining):]
+		count    += 1
+	}
+
+	// Allocate the exact count so heap callers can free the returned slice.
+	pages     := memory.make_slice(string, count, allocator) or err { return nil, err }
+	remaining := text
+
+	for &page in pages[:count - 1] {
+		end := licence_page_end(remaining)
+		page, remaining = remaining[:end], remaining[end:]
+	}
+
+	pages[count - 1] = remaining
+	return pages
+}
+
+@(private = "file")
+licence_page_end :: proc(text: string) -> int {
+	part := text[:CATALOGUE_PAGE_BYTES]
+	if end := strings.last_index_byte(part, '\n') + 1; end != 0 do return end
+	end := utf8.validate_prefix(part)
+	// Keep CRLF together when the byte limit falls between its two bytes.
+	if end == len(part) && part[end - 1] == '\r' && text[end] == '\n' { end -= 1 }
+	return end
 }
 
 catalogue_destroy :: proc(catalogue: ^Catalogue) {

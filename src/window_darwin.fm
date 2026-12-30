@@ -82,10 +82,13 @@ darwin_load_done :: proc(data: rawptr, _: u64) {
 	if app.closing do return
 	app.bundle_loading, app.bundle_problem = false, job.problem
 	if job.catalogue.backing == nil do return
+	app.bundle = job.catalogue.backing
+	if !app_bundle_rows(app) {
+		app.bundle         = nil
+		app.bundle_problem = "Cannot store the macOS catalogue."
+		return
+	}
 	app.catalogue, job.catalogue = job.catalogue, {}
-	app.bundle = app.catalogue.backing
-	app_bundle_rows(app)
-	app.rows[0].licences = own_licence_texts()
 	app.known = true
 
 	for index in 0..<len(app.rows) { status_ask(app, index) }
@@ -194,23 +197,6 @@ licence_title :: proc(app: ^App, row, licence: int, title, slug: string) -> bool
 		app.licence_row, app.licence_number = row, licence
 	}
 	return current
-}
-
-licence_text :: proc(app: ^App, row, licence: int) -> string {
-	// The first row contains the licences embedded in Atelier itself.
-	if row == 0 do return app.rows[row].licences[licence]
-	pages := app.catalogue.programs[row - 1].licences[licence].pages
-	page  := &app.rows[row].licence_page[licence]
-	if len(pages) > 1 {
-		if ui.row(.Center, id = "###licence_pages") {
-			if ui.button("###previous_page", i18n.tr("Previous page"), o = { disabled = page^ == 0 }).clicked { page^ -= 1 }
-			ui.space(ui.CONTROL_GAP)
-			ui.label(fmt.temp("{}###page", fmt.temp(i18n.tr("Page {} of {}"), page^ + 1, len(pages))))
-			ui.space(ui.CONTROL_GAP)
-			if ui.button("###next_page", i18n.tr("Next page"), o = { disabled = page^ + 1 >= len(pages) }).clicked { page^ += 1 }
-		}
-	}
-	return pages[page^]
 }
 
 INSTALL_PAGE :: "macos-installation"

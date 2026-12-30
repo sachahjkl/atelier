@@ -1,0 +1,346 @@
+#+build !darwin
+#module atelier
+
+fmt :: #import "std:format"
+bundle_format :: #import "bundle_format"
+#import "std:compress/deflate"
+#import "std:hash"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "base:target"
+archive :: #import "trame:archive"
+testkit :: #import "trame:testkit"
+
+@(private = "file") FIRST_NOTICE :: "First line.\r\nLast line.\r\n"
+@(private = "file") SECOND_NOTICE :: "Crédits : dépôt et fenêtre.\nDernière ligne."
+@(private = "file") review_output: strings.Builder
+
+@(private = "file")
+review_capture :: proc(text: string) {
+	_, _ = strings.builder_write_string(&review_output, text)
+}
+
+// The bundle carries only notices. A third program declares none.
+@(private = "file")
+review_bundle :: proc(t: ^testing.T, path: string, notice: Maybe(string), compression: archive.Zip_Compression = .Store) {
+	// Review does not read the executable, so its digest is a placeholder.
+	digest :: "0000000000000000000000000000000000000000000000000000000000000000"
+	manifest := fmt.temp(`{{"schema": 1, "platform": "linux-x64", "programs": [
+	  {{"slug": "fixture-good", "name": "Good fixture", "version": "1.0.0", "file": "fixture-good/app",
+	    "size": 1, "sha256": "{}", "licences": [{{"title": "Good text", "file": "fixture-good/LICENSE"}}]}},
+	  {{"slug": "fixture-review", "name": "Review fixture", "version": "2.0.0", "file": "fixture-review/app",
+	    "size": 1, "sha256": "{}", "licences": [{{"title": "First notice", "file": "fixture-review/LICENSE"}},
+	    {{"title": "Deuxième avis", "file": "fixture-review/NOTICE"}}]}},
+	  {{"slug": "fixture-none", "name": "No licences", "version": "1.0.0", "file": "fixture-none/app",
+	    "size": 1, "sha256": "{}", "licences": []}}
+	]}}`, digest, digest, digest)
+	writer: archive.Zip_Writer
+	_ = archive.zip_begin(&writer, path)
+	_ = archive.zip_add(&writer, MANIFEST, transmute([]u8) manifest)
+	_ = archive.zip_add(&writer, "fixture-good/LICENSE", transmute([]u8) FIRST_NOTICE)
+	_ = archive.zip_add(&writer, "fixture-review/LICENSE", transmute([]u8) FIRST_NOTICE)
+	if text, present := notice.?; present {
+		_ = archive.zip_add(&writer, "fixture-review/NOTICE", transmute([]u8) text, compression = compression)
+	}
+	testing.expect_value(t, archive.zip_end(&writer), archive.Error.None)
+}
+
+@(test)
+licences_command_prints_the_original_texts :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-licences")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+	// Put the first byte of a multibyte character just before the page boundary.
+	prefix := strings.repeat("a", CATALOGUE_PAGE_BYTES - 1, context.temp_allocator) or_else ""
+	// Leave room for one byte of CRLF at the next boundary.
+	fill        := strings.repeat("b", CATALOGUE_PAGE_BYTES - len("é") - 1, context.temp_allocator) or_else ""
+	second_page := fmt.temp("é{}", fill)
+	last_page :: "\r\n### Dernière ligne."
+	notice := fmt.temp("{}{}{}", prefix, second_page, last_page)
+	review_bundle(t, path, notice)
+
+	bundle, problem := bundle_open(path)
+	if !testing.expect(t, problem == .None) do return
+	defer bundle_destroy(bundle)
+	row: Row
+	remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+	loaded    := licences_load(bundle, program_of(bundle, "fixture-review")^, &remaining)
+	row.licences, row.licence_previews, row.licence_blocked = loaded.texts, loaded.previews, loaded.blocked
+	defer row_destroy(&row)
+	if !testing.expect(t, !row.licence_blocked) do return
+	SECOND_NOTICE_INDEX :: 1 // The first notice fits on one page.
+	pages := row.licence_previews[SECOND_NOTICE_INDEX].pages
+	if !testing.expect_value(t, len(pages), 3) do return
+	testing.expect_value(t, pages[0], prefix)
+	testing.expect_value(t, pages[1], second_page)
+	testing.expect_value(t, pages[2], last_page)
+
+	review_output = strings.builder_make(0, context.allocator)
+	defer strings.destroy(&review_output)
+	testing.expect_value(t, licences_run(path, {"all"}, review_capture), 0)
+	output := strings.to_string(&review_output)
+	testing.expect(t, strings.contains(output, fmt.temp("\nAtelier {}\n", APP_VERSION)))
+
+	for text, index in OWN_LICENCE_TEXTS {
+		testing.expect(t, strings.contains(output, fmt.temp("\n{}\n\n{}", OWN_LICENCES[index].title, text)))
+	}
+
+	testing.expect(t, strings.contains(output, fmt.temp("\nReview fixture 2.0.0\n\nFirst notice\n\n{}\nDeuxième avis\n\n{}\n",
+				FIRST_NOTICE, notice)))
+	testing.expect(t, strings.contains(output, "\nNo licences 1.0.0\n"))
+	testing.expect_value(t, run({"--bundle", path, "licences", "unknown"}), 2)
+}
+
+@(test)
+licences_refuse_an_oversized_notice :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-licence-size")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+	// One byte over the shared limit distinguishes the old reader's 16 MiB limit.
+	notice := strings.repeat("x", bundle_format.CATALOGUE_LICENCE_LIMIT + 1, context.temp_allocator) or_else ""
+	review_bundle(t, path, notice, .Auto)
+	bundle, problem := bundle_open(path)
+	if !testing.expect(t, problem == .None) do return
+	defer bundle_destroy(bundle)
+	source := archive.find(&bundle.index, "fixture-review/NOTICE")
+	if !testing.expect(t, source != nil && source.packed < bundle_format.CATALOGUE_LICENCE_LIMIT) do return
+	remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+	loaded    := licences_load(bundle, program_of(bundle, "fixture-review")^, &remaining)
+	defer licence_texts_destroy(loaded.texts, loaded.previews)
+	testing.expect(t, loaded.blocked, "the wizard must refuse the oversized notice")
+	review_output = strings.builder_make(0, context.allocator)
+	defer strings.destroy(&review_output)
+	testing.expect_value(t, licences_run(path, {"fixture-review"}, review_capture), 1)
+}
+
+@(test)
+licences_refuse_a_notice_with_an_oversized_packed_entry :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-licence-packed")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+	// Stored Deflate blocks add overhead to a text that fits the unpacked limit.
+	text := strings.repeat("x", bundle_format.CATALOGUE_LICENCE_LIMIT, context.temp_allocator) or_else ""
+	packed, error := deflate.compress(transmute([]u8) text, {mode = .Stored})
+	defer memory.free(packed)
+	if !testing.expect(t, error == .None && len(packed) > len(text)) do return
+	review_bundle(t, path, string(packed))
+
+	bundle, problem := bundle_open(path)
+	if !testing.expect(t, problem == .None) do return
+	defer bundle_destroy(bundle)
+	source := archive.find(&bundle.index, "fixture-review/NOTICE")
+	if !testing.expect(t, source != nil) do return
+	// The ZIP Deflate method lets the reader decode the stored fixture without custom ZIP headers.
+	ZIP_DEFLATE_METHOD :: 8
+	source.method, source.size, source.crc32 = ZIP_DEFLATE_METHOD, i64(len(text)), hash.crc32(transmute([]u8) text)
+	unpacked, read_error := archive.read(&bundle.index, source.name, bundle_format.CATALOGUE_LICENCE_LIMIT)
+	defer memory.free(unpacked)
+	if !testing.expect(t, read_error == .None && string(unpacked) == text) do return
+
+	remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+	loaded    := licences_load(bundle, program_of(bundle, "fixture-review")^, &remaining)
+	defer licence_texts_destroy(loaded.texts, loaded.previews)
+	testing.expect(t, loaded.blocked, "the notice exceeds the packed limit only")
+	testing.expect_value(t, remaining, bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+}
+
+@(test)
+licences_apply_the_bundle_budget_in_manifest_order :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-licence-budget")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+
+	// Repeating a ZIP member must consume the budget for every retained copy.
+	notice := bundle_format.Bundle_Licence {title = "Notice", file = "NOTICE"}
+	full_program: [bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT / bundle_format.CATALOGUE_LICENCE_LIMIT]bundle_format.Bundle_Licence
+
+	for &licence in full_program { licence = notice }
+
+	over_program: [len(full_program) + 1]bundle_format.Bundle_Licence
+
+	for &licence in over_program { licence = notice }
+
+	over_count: [bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT + 1]bundle_format.Bundle_Licence
+
+	for &licence in over_count { licence = { title = "Small notice", file = "SMALL" } }
+
+	invalid := []bundle_format.Bundle_Licence {notice, {title = "Blank notice", file = "BLANK"}}
+	Invalid_Program :: struct { slug: string, licences: []bundle_format.Bundle_Licence }
+	invalid_programs := Invalid_Program.[
+		.{slug = "over-count", licences = over_count[:]},
+		.{slug = "over-program-budget", licences = over_program[:]},
+		.{slug = "blank-notice", licences = invalid},
+	]
+	// Failed programs must leave room for every full program before the bundle budget blocks the next one.
+	FULL_PROGRAMS :: bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT / bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT
+	OVER_BUNDLE\ _PROGRAM :: len(invalid_programs) + FULL_PROGRAMS
+	NO_NOTICES\  _PROGRAM :: OVER_BUNDLE_PROGRAM + 1
+	programs: [NO_NOTICES_PROGRAM + 1]bundle_format.Bundle_Program
+
+	for &program, index in programs {
+		slug := fmt.temp("fixture-{}", index)
+		program = {.slug, name = slug, version = "1.0.0", file = slug, size = 1,
+			sha256 = "0000000000000000000000000000000000000000000000000000000000000000", licences = full_program[:]}
+	}
+
+	for fixture, index in invalid_programs {
+		programs[index].slug     = fixture.slug
+		programs[index].name     = fixture.slug
+		programs[index].licences = fixture.licences
+	}
+
+	programs[NO_NOTICES_PROGRAM].licences = nil
+
+	manifest := bundle_format.marshal_manifest({schema = SCHEMA, platform = "linux-x64", programs = programs[:]}, context.temp_allocator)
+	text     := strings.repeat("x", bundle_format.CATALOGUE_LICENCE_LIMIT, context.temp_allocator) or_else ""
+	writer: archive.Zip_Writer
+	_ = archive.zip_begin(&writer, path)
+	_ = archive.zip_add(&writer, MANIFEST, transmute([]u8) manifest)
+	_ = archive.zip_add(&writer, "NOTICE", transmute([]u8) text, compression = .Store)
+	_ = archive.zip_add(&writer, "SMALL", transmute([]u8) FIRST_NOTICE)
+	_ = archive.zip_add(&writer, "BLANK", transmute([]u8) string(" "))
+	if !testing.expect_value(t, archive.zip_end(&writer), archive.Error.None) do return
+
+	bundle, problem := bundle_open(path)
+	if !testing.expect(t, problem == .None) do return
+	defer bundle_destroy(bundle)
+	remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+
+	for program, index in bundle.programs {
+		loaded := licences_load(bundle, program, &remaining)
+		defer licence_texts_destroy(loaded.texts, loaded.previews)
+		blocked := index < len(invalid_programs) || index == OVER_BUNDLE_PROGRAM
+		testing.expectf(t, loaded.blocked == blocked, "unexpected validity for {}", program.slug)
+		if blocked { testing.expect_value(t, len(loaded.texts), 0) }
+	}
+
+	testing.expect_value(t, remaining, 0)
+	// Review a refused program alone, then select valid programs in reverse manifest order.
+	last_full_program := programs[OVER_BUNDLE_PROGRAM - 1]
+	testing.expect_value(t, licences_run(path, {programs[OVER_BUNDLE_PROGRAM].slug}, review_ignore), 1)
+	testing.expect_value(t, licences_run(path, {programs[NO_NOTICES_PROGRAM].slug, last_full_program.slug}, review_ignore), 0)
+}
+
+@(private = "file")
+review_ignore :: proc(_: string) {}
+
+@(test)
+licences_block_only_invalid_selections :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-licence-errors")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+	notices := []Maybe(string) {nil, "", " \r\n\t", "invalid UTF-8: \xff", "embedded\x00null", SECOND_NOTICE}
+
+	for notice in notices {
+		review_bundle(t, path, notice)
+		if text, present := notice.?; present && text == SECOND_NOTICE {
+			// Change the stored member but keep the original CRC.
+			bytes, error := os.read_entire_file(path)
+			defer memory.free(bytes)
+			if !testing.expect(t, error == .None) do return
+			offset := strings.index_string(string(bytes), SECOND_NOTICE)
+			if !testing.expect(t, offset >= 0) do return
+			bytes[offset] = 'D'
+			if !testing.expect(t, os.write_entire_file(path, bytes) == .None) do return
+		}
+		bundle, problem := bundle_open(path)
+		if !testing.expect(t, problem == .None) do return
+		defer bundle_destroy(bundle)
+		rows: [3]Row
+		remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+
+		for &row, index in rows {
+			loaded := licences_load(bundle, bundle.programs[index], &remaining)
+			row.licences, row.licence_previews, row.licence_blocked = loaded.texts, loaded.previews, loaded.blocked
+		}
+
+		defer { for &row in rows { row_destroy(&row) } }
+		rows[0].ticked, rows[1].ticked, rows[2].ticked = true, true, true
+		app := App {.bundle, programs = bundle.programs, rows = rows[:], wizard = {page = int(Step.Licences)}, known = true}
+		testing.expect_value(t, rows[0].licences[0], FIRST_NOTICE)
+		testing.expect_value(t, len(rows[1].licences), 0)
+		testing.expect(t, !action_enabled(&app, .Accept_Install))
+		app_next(&app)
+		testing.expect(t, current_step(&app) == .Licences && !app.wizard.pending)
+		rows[1].ticked = false
+		testing.expect(t, action_enabled(&app, .Accept_Install))
+		app.closing = true
+		testing.expect(t, !action_enabled(&app, .Accept_Install))
+	}
+}
+
+@(private = "file")
+malformed_declaration_bundle :: proc(t: ^testing.T, path: string, declaration: string) {
+	// Review does not read the executable, so its digest is a placeholder.
+	digest :: "0000000000000000000000000000000000000000000000000000000000000000"
+	manifest := fmt.temp(`{{"schema": 1, "platform": "linux-x64", "programs": [
+	  {{"slug": "fixture-good", "name": "Good fixture", "version": "1.0.0", "file": "fixture-good/app",
+	    "size": 1, "sha256": "{}", "licences": [{{"title": "Good text", "file": "NOTICE"}}]}},
+	  {{"slug": "fixture-review", "name": "Review fixture", "version": "2.0.0", "file": "fixture-review/app",
+	    "size": 1, "sha256": "{}", "licences": {}}}
+	]}}`, digest, digest, declaration)
+	writer: archive.Zip_Writer
+	_ = archive.zip_begin(&writer, path)
+	_ = archive.zip_add(&writer, MANIFEST, transmute([]u8) manifest)
+	_ = archive.zip_add(&writer, "NOTICE", transmute([]u8) FIRST_NOTICE)
+	testing.expect_value(t, archive.zip_end(&writer), archive.Error.None)
+}
+
+@(test)
+licences_isolate_malformed_declarations :: proc(t: ^testing.T) {
+	folder := testkit.temp_folder(t, "atelier-malformed-licences")
+	path   := join(folder, "bundle.zip")
+	defer memory.free(path)
+
+	for declaration in ([]string {
+			"false", "{}", "null", `[false]`, `[{"title": "Notice"}]`, `[{"title": "Notice", "file": false}]`,
+			`[{"title": "Notice", "file": " "}]`, `[{"file": "NOTICE"}]`, `[{"title": false, "file": "NOTICE"}]`,
+			`[{"title": " ", "file": "NOTICE"}]`, `[{"title": "Notice\n", "file": "NOTICE"}]`,
+			`[{"title": "First", "file": "NOTICE"}, {"file": "NOTICE"}]`,
+		}) {
+		malformed_declaration_bundle(t, path, declaration)
+		testing.expectf(t, licences_run(path, {"fixture-good"}, review_ignore) == 0, "valid selection with {:q}", declaration)
+		testing.expectf(t, licences_run(path, {"fixture-good", "fixture-review"}, review_ignore) == 1, "mixed selection with {:q}", declaration)
+	}
+}
+
+#if target.OS == .Linux {
+	@(test)
+	licences_install_stops_before_touching_selected_programs :: proc(t: ^testing.T) {
+		folder       := testkit.temp_folder(t, "atelier-licence-preflight")
+		missing_text := join(folder, "missing-text.zip")
+		malformed    := join(folder, "malformed-declaration.zip")
+		defer memory.free(missing_text)
+		defer memory.free(malformed)
+		review_bundle(t, missing_text, nil)
+		malformed_declaration_bundle(t, malformed, "false")
+
+		previous, existed := os.lookup_env("XDG_CACHE_HOME", context.allocator)
+		defer memory.free(previous)
+		if !testing.expect(t, os.set_env("XDG_CACHE_HOME", folder) == .None) do return
+		defer {
+			if existed { _ = os.set_env("XDG_CACHE_HOME", previous) }
+			else { _ = os.unset_env("XDG_CACHE_HOME") }
+		}
+		// The install loop removes this folder even when its executable cannot be read.
+		scratch := join(folder, "FromentSoftware/Atelier/fixture-good-1.0.0")
+		defer memory.free(scratch)
+		marker := join(scratch, "marker")
+		defer memory.free(marker)
+		marker_text :: "existing scratch data"
+
+		for path in ([]string { missing_text, malformed }) {
+			if !testing.expect(t, os.make_directory_all(scratch) == .None) do return
+			if !testing.expect(t, os.write_entire_file(marker, transmute([]u8) marker_text) == .None) do return
+			testing.expect_value(t, install_run(path, {"fixture-good", "fixture-review"}), 1)
+			content, error := os.read_entire_file(marker)
+			defer memory.free(content)
+			testing.expect(t, error == .None && string(content) == marker_text, "the install loop must leave the scratch data intact")
+			// The valid selection reaches extraction, but the fixture carries no executable to install.
+			testing.expect_value(t, install_run(path, {"fixture-good"}), 1)
+			testing.expect(t, !os.is_dir(scratch), "the unselected invalid program must not block extraction")
+		}
+	}
+}

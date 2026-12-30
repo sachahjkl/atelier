@@ -1,0 +1,66 @@
+#+build !darwin
+#module atelier
+
+bundle_format :: #import "bundle_format"
+#import "std:memory"
+#import "std:strings"
+archive :: #import "trame:archive"
+
+Loaded_Licences :: struct {
+	texts:         []string,
+	previews:      []Licence_Preview,
+	blocked:       bool,
+	failed_notice: Maybe(int),
+}
+
+// Call in manifest order before applying a selection. An invalid program releases its texts and spends no bundle budget.
+licences_load :: proc(bundle: ^Bundle, program: Program, bundle_remaining: ^i64, preview: bool = true) -> (loaded: Loaded_Licences) {
+	count := len(program.licences)
+	if program.licence_declarations_invalid || count > bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT do return { blocked = true }
+	if count == 0 do return
+
+	program_remaining := i64(bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT)
+	remaining         := bundle_remaining^
+	// Atelier's own notices are compiled in and do not spend the carried programs' budget.
+	if program.own { remaining = program_remaining }
+
+	for licence, index in program.licences {
+		size: i64
+		if program.own {
+			size = i64(len(OWN_LICENCE_TEXTS[index]))
+		} else {
+			source := archive.find(&bundle.index, licence.file)
+			if source == nil || source.dir || source.packed <= 0 || source.packed > bundle_format.CATALOGUE_LICENCE_LIMIT {
+				return {blocked = true, failed_notice = index}
+			}
+			size = source.size
+		}
+		if !bundle_format.catalogue_reserve_licence(size, &program_remaining, &remaining) {
+			return {blocked = true, failed_notice = index}
+		}
+	}
+
+	texts := memory.make_slice(string, count) or { return { blocked = true } }
+	previews: []Licence_Preview
+	accepted := false
+	defer if !accepted { licence_texts_destroy(texts, previews) }
+	if preview { previews = memory.make_slice(Licence_Preview, count) or { return { blocked = true } } }
+
+	for &text, index in texts {
+		if program.own {
+			text = strings.clone(OWN_LICENCE_TEXTS[index]) or { return { blocked = true } }
+		} else {
+			bytes, error := archive.read(&bundle.index, program.licences[index].file, bundle_format.CATALOGUE_LICENCE_LIMIT)
+			text = string(bytes)
+			if error != .None do return { blocked = true, failed_notice = index }
+		}
+		if !bundle_format.catalogue_licence_ok(text) do return { blocked = true, failed_notice = index }
+		if preview && len(text) > CATALOGUE_PAGE_BYTES {
+			previews[index].pages = licence_pages(text) or { return { blocked = true, failed_notice = index } }
+		}
+	}
+
+	if !program.own { bundle_remaining^ = remaining }
+	accepted = true
+	return {.texts, .previews}
+}

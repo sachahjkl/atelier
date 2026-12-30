@@ -89,12 +89,18 @@ From a terminal, without a window:
 
 ```sh
 ./atelier-*-linux-x64 list                  # the programs it carries, their version, what is installed
+./atelier-*-linux-x64 licences papier classeur
+./atelier-*-linux-x64 licences all          # full texts, including Atelier's own licences
 ./atelier-*-linux-x64 install papier classeur
 ./atelier-*-linux-x64 install all
 ./atelier-*-linux-x64 install all --close     # close the programs that are open first (else they are left as they are)
 ./atelier-*-linux-x64 uninstall papier        # uninstall one program, or all (--close closes open programs first)
 ./atelier-*-linux-x64 --install             # atelier itself, in your profile, with its menu entry
 ```
+
+On Linux and Windows, use `licences` to read the full texts before you run `install`. Both commands accept
+`--bundle <file>` in place of the embedded bundle. Installation refuses the entire selection if any declared licence
+is missing, blank, unreadable or invalid.
 
 In the window, a program that is open is named before anything starts: "Close them and install" closes it, then
 installs it. A failed install has a Retry button.

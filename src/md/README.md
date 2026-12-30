@@ -45,9 +45,42 @@ file of its release (the same file that its updater downloads), its logo, and it
 
 `tools/ateliertool bundle` makes it: for each program of `tools/ateliertool/programs.fm`, the latest release's update
 manifest (`update-<platform>.json`, or `update-<platform>-stable.json`) names the file and its SHA-256; the tool downloads
-the file and checks the SHA-256. The licence files come from the release's archive (`.tar.gz` or `.zip`): every file of
-it but the program, the README and the changelog. A program without a file for a platform is not in that platform's
-bundle.
+the file and checks the SHA-256. A program without a file for a platform is not in that platform's bundle.
+
+The Linux tarball remains the source of the common licences. It supplies every file except the program, README and
+changelog. A Windows bundle also reads licences and notices from the same verified ZIP that supplies the files beside
+the program. The bundle lists both sets on the Licences step before installation.
+
+Two Windows releases need notices from their SDK distributions. Plume 0.20.0 carries the Direct3D 12 Agility SDK.
+Tower 0.115.1 carries the same SDK and the WebView2 loader. The producer pins the exact executable of each release.
+It refuses a different executable at the same version. Other versions use their own release files.
+
+The producer checks the NuGet archive and each selected member against their SHA-256 pins. It keeps the original text
+bytes and stages them under distinct names with the other licences. A missing member or a failed check stops the bundle.
+
+The tool keeps one copy when filenames match without regard to case and the bytes match. It refuses matching names
+with different bytes, because flattening the archive paths would hide one of the files. The common licences keep their
+order. The Windows ZIP notices follow in ZIP order, then any notices from pinned SDK distributions.
+The program's own `LICENSE` comes first when present.
+
+On Linux and Windows, licence review on the command line reads the same texts as the wizard. It needs no extracted
+program, installed state or preferences. Atelier's own notices come from the executable, as in the wizard.
+Before an install can start, every declared licence in the selection must be readable, non-blank UTF-8.
+If a program's `licences` member is present, it must be an array of declarations with readable titles and non-empty
+paths. A malformed declaration blocks only that program. A selection that includes it cannot start an install.
+The licence check does not relax the other manifest checks.
+Linux and Windows use the macOS text budgets: 16 notices per program, 1 MiB per notice (packed or unpacked),
+2 MiB per program and 8 MiB per bundle in unpacked text. The reader checks the ZIP index before reading a program's
+notices. It checks programs in manifest order, regardless of the selection. A failed program releases its texts
+and does not spend the bundle budget. The program and notice counts also bound the total read attempts.
+Programs without declared licences pass. Linux and Windows cap the manifest at 256 KiB, with up to 16 programs
+and 16 companion files per program.
+The wizard's worker keeps the accepted texts and the result for each row. The terminal uses the same checks.
+The wizard and the macOS catalogue use the same page boundaries, including for Atelier's own notices.
+A page keeps the original bytes, including CRLF, and never divides a UTF-8 character.
+The command line prints the original text without paging.
+The startup job owns its texts until delivery, even if the window closes before delivery. The shutdown worker
+releases the texts after the last build.
 
 ### What goes beside a program
 
@@ -55,11 +88,12 @@ A Windows release puts files beside the program: the toolkit's `trame_webp.dll` 
 which the program loads from its folder) and the console launcher `<slug>.com`. Its install copies them from beside the
 running file when they are there, and does not fail when they are not. So a bundle that carried the `.exe` alone
 installed programs without them: no WebP images, no `<slug>` command in a terminal. The bundle now carries them in
-`<slug>/beside/`, each named in the manifest's `beside` list with its size and SHA-256, taken from the release's zip
-(itself checked against its `.sha256`). Taking a program out puts them beside its file, each checked.
+`<slug>/beside/`, each named in the manifest's `beside` list with its size and SHA-256. The tool checks a published
+Windows ZIP against its `.sha256` before reading its files. Taking a program out puts its companion files beside it,
+each checked.
 
-Refused: the release's zip as the only source of the program. Tower publishes no Windows zip, and the
-update manifest stays the single signed name of the program's file.
+Refused: the release's ZIP as the only source of the program. Tower 0.115.1 has no Windows ZIP.
+The update manifest stays the single signed name of the program's file.
 
 ## Never behind a program
 

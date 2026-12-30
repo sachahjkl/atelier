@@ -2,13 +2,22 @@
 
 // build, test, check and package: the program and its tests, the same steps on a laptop and in the CI.
 
+#import "base:target"
 changelog :: #import "trame:changelog"
 toolbox :: #import "trame:toolbox"
 
 DIST :: "build/dist"
 
-// build, test and check are the toolkit's (toolbox.build_commands): atelier's program alone, its French catalogue checked.
+#if target.OS != .Darwin {
+	TEST_PACKAGES := [2]toolbox.Test_Package {{path = "src"}, {path = "tools/ateliertool"}}
+}
+
+// The toolkit runs these checks so the tool tests also run during release validation.
 build_options :: proc() -> toolbox.Build_Options {
-	p := project()
-	return {project = p, changelog_command = changelog.command(p), catalogues = I18N}
+	p       := project()
+	options := toolbox.Build_Options {project = p, changelog_command = changelog.command(p), catalogues = I18N}
+	#if target.OS != .Darwin {
+		options.tests = TEST_PACKAGES[:]
+	}
+	return options
 }

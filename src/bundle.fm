@@ -9,6 +9,7 @@ bundle_format :: #import "bundle_format"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
+#import "std:text/utf8"
 time :: #import "std:temporal"
 archive :: #import "trame:archive"
 fsx :: #import "trame:fsx"
@@ -18,9 +19,13 @@ update :: #import "trame:update"
 MANIFEST :: bundle_format.MANIFEST
 SCHEMA :: bundle_format.SCHEMA
 
-// The most bytes of a manifest, a logo or a licence: none is near it, and a damaged zip cannot make atelier read
-// gigabytes into memory.
+// The cap for logos and the macOS manifest. The Linux and Windows manifest and notices have separate budgets.
 SMALL_FILE_LIMIT :: 16 << 20
+
+// Leave space for formatted JSON with up to 16 programs and their notice and companion paths.
+@(private) BUNDLE_MANIFEST_LIMIT :: 256 << 10
+// Windows currently carries a toolkit DLL and a console launcher beside a program.
+@(private) BUNDLE_BESIDE_LIMIT :: 16
 
 Licence :: struct {
 	title: string,
@@ -47,7 +52,8 @@ Program :: struct {
 	sha256:     string,
 	logo:       string, // its path in the zip ("": none)
 	licences:   []Licence,
-	beside:     []Beside, // what goes beside it in its folder (none on Linux)
+	licence_declarations_invalid: bool,
+	beside: []Beside, // what goes beside it in its folder (none on Linux)
 	// atelier itself, the first row of the list: its file is the running program, not the bundle's. Never
 	// read from a manifest
 	own: bool,
@@ -75,7 +81,7 @@ Bundle_Error :: enum u8 {
 
 // Opens the ZIP at path and reads its manifest. The macOS reader requests strict ZIP checks before it uses the entries.
 bundle_open :: proc(path: string, strict: bool = false) -> (b: ^Bundle, err: Bundle_Error) {
-	b, _    = memory.new(Bundle)
+	b       = memory.new(Bundle) or { return nil, .Bad_Manifest }
 	b.arena = memory.growing_arena_make(context.allocator)
 	ierr: archive.Error
 	b.index, ierr = archive.open_as(path, .Zip, strict = strict)
@@ -83,7 +89,15 @@ bundle_open :: proc(path: string, strict: bool = false) -> (b: ^Bundle, err: Bun
 		memory.free(b)
 		return nil, .No_Bundle
 	}
-	data, rerr := archive.read(&b.index, MANIFEST, SMALL_FILE_LIMIT, context.temp_allocator)
+	manifest_limit := i64(MACOS ?SMALL_FILE_LIMIT: BUNDLE_MANIFEST_LIMIT)
+	#if !MACOS {
+		source := archive.find(&b.index, MANIFEST)
+		if source != nil && source.packed > manifest_limit {
+			bundle_destroy(b)
+			return nil, .Bad_Manifest
+		}
+	}
+	data, rerr := archive.read(&b.index, MANIFEST, manifest_limit, context.temp_allocator)
 	if rerr == .Not_Found {
 		bundle_destroy(b)
 		return nil, .No_Bundle
@@ -105,6 +119,9 @@ bundle_destroy :: proc(b: ^Bundle) {
 // Reads a manifest into `b` (its arena). False when it is not JSON, has another schema, or a program lacks what atelier
 // needs to install it.
 bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
+	#if !MACOS {
+		if len(data) > BUNDLE_MANIFEST_LIMIT do return false
+	}
 	if b.arena.backing.procedure == nil { b.arena = memory.growing_arena_make(context.allocator) }
 	arena_alloc := memory.allocator(&b.arena)
 	v, err      := json.parse(data, allocator = arena_alloc)
@@ -115,22 +132,50 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	platform  := json.text(v, "platform")
 	made      := json.text(v, "made")
 	progs_arr := json.array(v, "programs")
-	progs     := collections.array_make(Program, json.array_len(&progs_arr), arena_alloc)
+	#if !MACOS {
+		if json.array_len(&progs_arr) > bundle_format.CATALOGUE_PROGRAM_LIMIT do return false
+	}
+	progs := collections.array_make(Program, json.array_len(&progs_arr), arena_alloc)
 
 	for elem in json.array_slice(&progs_arr) {
 		if _, elem_obj := elem.(json.Object); !elem_obj { return false }
-		lic_arr := json.array(elem, "licences")
-		lics    := collections.array_make(Licence, json.array_len(&lic_arr), arena_alloc)
+		licence_declarations_invalid := false
+		licence_array: json.Array
+		if declared, found := json.get(elem, "licences"); found {
+			array, valid := declared.(json.Array)
+			if valid {
+				licence_array = array
+			} else {
+				#if MACOS { return false }
+				licence_declarations_invalid = true
+			}
+		}
+		#if !MACOS {
+			if json.array_len(&licence_array) > bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT { licence_declarations_invalid = true }
+		}
+		licences: []Licence
+		if !licence_declarations_invalid {
+			licences = memory.make_slice(Licence, json.array_len(&licence_array), arena_alloc) or { return false }
 
-		for l in json.array_slice(&lic_arr) {
-			_ = collections.append(&lics, Licence {
-					title = json.text(l, "title"),
-					file  = json.text(l, "file"),
-				})
+			for declaration, index in json.array_slice(&licence_array) {
+				licence := Licence {title = json.text(declaration, "title"), file = json.text(declaration, "file")}
+				#if !MACOS {
+					if strings.trim_space(licence.file) == "" || strings.trim_space(licence.title) == "" ||
+					!utf8.is_valid_string(licence.title, reject_controls = true) {
+						licence_declarations_invalid = true
+						licences = nil
+						break
+					}
+				}
+				licences[index] = licence
+			}
 		}
 
 		bes_arr := json.array(elem, "beside")
-		bes     := collections.array_make(Beside, json.array_len(&bes_arr), arena_alloc)
+		#if !MACOS {
+			if json.array_len(&bes_arr) > BUNDLE_BESIDE_LIMIT do return false
+		}
+		bes := collections.array_make(Beside, json.array_len(&bes_arr), arena_alloc)
 
 		for x in json.array_slice(&bes_arr) {
 			item := Beside {
@@ -154,14 +199,15 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 			size       = json.integer(elem, "size"),
 			sha256     = json.text(elem, "sha256"),
 			logo       = json.text(elem, "logo"),
-			licences   = collections.to_slice(&lics),
-			beside     = collections.to_slice(&bes),
-			own        = false,
+			.licences,
+			.licence_declarations_invalid,
+			beside = collections.to_slice(&bes),
+			own    = false,
 		}
 		// (a file without its size and SHA-256 cannot be checked once taken out: such a manifest is refused whole. The
 		// slug atelier is atelier's own row, on the command line too)
 		if p.slug == "" || p.name == "" || p.version == "" || p.file == "" || p.size <= 0 || !bundle_format.slug_ok(p.slug) || !bundle_format.sha256_ok(p.sha256) || p.slug == bundle_format.RESERVED_PROGRAM_SLUG { return false }
-		_ = collections.append(&progs, p)
+		if collections.append(&progs, p) != .None do return false
 	}
 
 	b.schema, b.platform, b.made, b.programs = schema, platform, made, collections.to_slice(&progs)
@@ -189,7 +235,7 @@ take_out_beside :: proc(b: ^Bundle, p: Program, folder: string) -> (why: string)
 	return ""
 }
 
-// A small file of the bundle (a logo, a licence), whole, on the heap; `failed`: it cannot be read.
+// A small file of the bundle (such as a logo), whole, on the heap; `failed`: it cannot be read.
 bundle_read :: proc(b: ^Bundle, name: string, allocator: Allocator = context.allocator) -> (data: []u8, failed: bool) {
 	d, err := archive.read(&b.index, name, SMALL_FILE_LIMIT, allocator)
 	return d, err != .None
@@ -197,9 +243,14 @@ bundle_read :: proc(b: ^Bundle, name: string, allocator: Allocator = context.all
 
 // The program of that slug, or nil.
 program_of :: proc(b: ^Bundle, slug: string) -> ^Program {
-	for &p in b.programs { if p.slug == slug do return &p }
+	index := program_index(b, slug)
+	return index >= 0 ? & b.programs[index]: nil
+}
 
-	return nil
+program_index :: proc(b: ^Bundle, slug: string) -> int {
+	for program, index in b.programs { if program.slug == slug do return index }
+
+	return -1
 }
 
 // The flake reference of a program's repository ("github:sachahjkl/papier"), for the line that installs it on NixOS.

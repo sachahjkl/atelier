@@ -1,6 +1,7 @@
 #+build !darwin
 #module atelier
 
+bundle_format :: #import "bundle_format"
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:memory"
@@ -18,8 +19,10 @@ USAGE :: `atelier: Froment Software's programs, chosen and installed at once
 
   atelier                         the window: choose the programs, read their licences, install them
   atelier list                    atelier, then the programs carried, their version and their state here; no window
+  atelier licences <slug>... | all print the full licence texts without installing; all includes atelier itself
   atelier install <slug>... | all those programs installed, without a window (exit 0 when each one installed); the
-                                  slug atelier is atelier itself, and all includes it. A program that runs is left
+                                  slug atelier is atelier itself, and all includes it. Read the licences with
+                                  atelier licences first. A program that runs is left
                                   as it is (exit 1), unless --close: then atelier closes it first
   atelier uninstall <slug>... | all those programs uninstalled, without a window (exit 0 when each one uninstalled);
                                   the slug atelier is atelier itself, and all includes it. A program that runs is left
@@ -89,6 +92,12 @@ run :: proc(all_args: []string) -> int {
 	}
 
 	if opts.bundle == "" { opts.bundle = process.executable_path() }
+	// Licence review does not need installed state or a preferences file.
+	command_args := collections.to_slice(&args)
+	if len(command_args) > 0 && command_args[0] == "licences" {
+		if len(command_args) == 1 { process.console_error(USAGE); return 2 }
+		return licences_run(opts.bundle, command_args[1:])
+	}
 	// (a real run starts from a step that needs no choice made before it)
 	if step_asked && !opts.demo && opts.step > .Programs { process.console_error("atelier: --step licences, checking, installing and done need --demo\n"); return 2 }
 	// (the new copy after the suite's update: the person chooses what to update)
@@ -191,38 +200,118 @@ status_of :: proc(b: ^Bundle, p: Program, allocator: Allocator = context.allocat
 	return status_read(path, p.version, allocator)
 }
 
-// `atelier install <slug>... | all`: each program installs itself, one after the other. 0 when each one installed. The
-// slug atelier is atelier itself (trame:setup, in this process); `all` includes it, first, as in the window. A command line
-// asks no question: a program that runs is left as it is, a failure, unless `close` (--close) allows atelier to close it
-// first, as the window's "Close them and install" does (src/md/README.md, "A program that runs").
-install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
-	b := bundle_for_command(path)
-	if b == nil do return 1
-	defer bundle_destroy(b)
-	// (heap: own_install's caller frees the temporary memory between programs)
-	chosen := collections.array_make(^Program, len(b.programs), context.allocator)
-	defer collections.destroy(&chosen)
-	own := false
-
+// Resolve the full selection before either command acts on a program.
+@(private = "file")
+command_selection :: proc(bundle: ^Bundle, slugs: []string, chosen: ^collections.Array(int)) -> (own: bool, code: int) {
 	for s in slugs {
 		if s == "all" {
 			own = true
 
-			for &p in b.programs { _ = collections.append(&chosen, &p) }
+			for index in 0..<len(bundle.programs) {
+				if collections.append(chosen, index) != .None do return false, 1
+			}
 
 			continue
 		}
 		if s == APP_NAME { own = true; continue }
-		p := program_of(b, s)
-		if p == nil { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return 2 }
-		_ = collections.append(&chosen, p)
+		index := program_index(bundle, s)
+		if index < 0 { process.console_error(fmt.temp("atelier: no program {} in this bundle\n", s)); return false, 2 }
+		if collections.append(chosen, index) != .None do return false, 1
 	}
+
+	return own, 0
+}
+
+// A nil writer checks the texts without printing them.
+@(private = "file")
+command_licences :: proc(program: Program, loaded: Loaded_Licences, write: proc(string)) -> bool {
+	if write != nil { write(fmt.temp("\n{} {}\n", program.name, program.version)) }
+	if loaded.blocked {
+		if index, found := loaded.failed_notice.?; found {
+			licence := program.licences[index]
+			process.console_error(fmt.temp("atelier: {} {}: licence '{}' is missing, unreadable, invalid or exceeds a size limit ({})\n",
+					program.name, program.version, licence.title, licence.file))
+		} else {
+			process.console_error(fmt.temp("atelier: {} {}: cannot load the licences\n", program.name, program.version))
+		}
+		return false
+	}
+	if write != nil {
+		for text, index in loaded.texts {
+			write(fmt.temp("\n{}\n\n", program.licences[index].title))
+			write(text)
+			if text[len(text) - 1] != '\n' { write("\n") }
+		}
+	}
+
+	return true
+}
+
+licences_run :: proc(path: string, slugs: []string, write: proc(string) = process.console_write) -> int {
+	// The development executable also carries Atelier's own notices.
+	if len(slugs) == 1 && slugs[0] == APP_NAME {
+		return selection_licences(nil, true, nil, write) ?0: 1
+	}
+	bundle := bundle_for_command(path)
+	if bundle == nil do return 1
+	defer bundle_destroy(bundle)
+	chosen := collections.array_make(int, len(bundle.programs), context.allocator)
+	defer collections.destroy(&chosen)
+	own, code := command_selection(bundle, slugs, &chosen)
+	if code != 0 do return code
+	return selection_licences(bundle, own, collections.to_slice(&chosen), write) ?0: 1
+}
+
+@(private = "file")
+selection_licences :: proc(bundle: ^Bundle, own: bool, programs: []int, write: proc(string) = nil) -> (ok: bool) {
+	remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
+	ok         = true
+	if own {
+		program := own_program()
+		loaded  := licences_load(bundle, program, &remaining, preview = false)
+		defer licence_texts_destroy(loaded.texts, loaded.previews)
+		ok = command_licences(program, loaded, write)
+	}
+	if len(programs) == 0 do return
+
+	// Match the wizard's budget order even when the caller requests a subset or a different order.
+	loaded := memory.make_slice(Loaded_Licences, len(bundle.programs)) or { return false }
+	defer {
+		for entry in loaded { licence_texts_destroy(entry.texts, entry.previews) }
+
+		memory.free(loaded)
+	}
+
+	for program, index in bundle.programs {
+		loaded[index] = licences_load(bundle, program, &remaining, preview = false)
+	}
+
+	for index in programs {
+		if !command_licences(bundle.programs[index], loaded[index], write) { ok = false }
+	}
+
+	return
+}
+
+// `atelier install`: each selected program installs itself after all its licences have passed the check.
+install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
+	b := bundle_for_command(path)
+	if b == nil do return 1
+	defer bundle_destroy(b)
+	// The selection must survive the temporary memory reset in own_install_run.
+	chosen := collections.array_make(int, len(b.programs), context.allocator)
+	defer collections.destroy(&chosen)
+	own, selection_code := command_selection(b, slugs, &chosen)
+	if selection_code != 0 do return selection_code
+	programs := collections.to_slice(&chosen)
+	if !selection_licences(b, own, programs) do return 1
 
 	failed := 0
 	if own && !own_install_run() { failed += 1 }
 
-	for p in collections.to_slice(&chosen) {
-		file, why := take_out(b, p^, context.temp_allocator)
+	for index in programs {
+		p         := b.programs[index]
+		file, why := take_out(b, p, context.temp_allocator)
 		ok: bool
 		output: string
 		exit_code: Maybe(int)
@@ -235,12 +324,12 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 			defer status_destroy(&s)
 			if s.state == .Current || s.state == .Newer {
 				process.console_write(fmt.temp("{} {}: {}, left as it is\n", p.slug, p.version, state_words(s)))
-				scratch_remove(p^)
+				scratch_remove(p)
 				continue
 			}
 			if s.running && !close {
 				process.console_write(fmt.temp("{} {}: it runs: left as it is (close it, or run atelier install --close)\n", p.slug, p.version))
-				scratch_remove(p^)
+				scratch_remove(p)
 				failed += 1
 				continue
 			}
@@ -264,7 +353,7 @@ install_run :: proc(path: string, slugs: []string, close: bool = false) -> int {
 		process.console_write(fmt.temp("{} {}: {}\n", p.slug, p.version, result))
 		if output != "" { process.console_write(fmt.temp("    {}\n", indent(output))) }
 		memory.free(output)
-		scratch_remove(p^)
+		scratch_remove(p)
 		if !ok { failed += 1 }
 	}
 

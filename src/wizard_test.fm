@@ -7,9 +7,10 @@
 @(test)
 selection_survives_back :: proc(t: ^testing.T) {
 	bundle    := Bundle {}
-	programs  := [2]Program {{own = true}, {}}
-	rows      := [2]Row {{licences = []string {"MIT"}}, {ticked = true, licences = []string {"MIT"}}}
-	app       := App {bundle = &bundle, programs = programs[:], rows = rows[:], demo = true}
+	programs  := [2]Program {own_program(), {licences = []Licence {{title = "MIT"}}}}
+	rows      := [2]Row {{licences = OWN_LICENCE_TEXTS[:]}, {ticked = true, licences = []string {"MIT"}}}
+	entries   := [1]Catalogue_Program {{program = programs[1], licences = []Catalogue_Licence {{title = "MIT"}}}}
+	app       := App {bundle = &bundle, catalogue = {programs = entries[:]}, programs = programs[:], rows = rows[:], demo = true, known = true}
 	app.batch  = collections.array_make(int, 2, context.temp_allocator)
 	app.asking = collections.array_make(int, 2, context.temp_allocator)
 	action_run(&app, .Next)

@@ -1,10 +1,9 @@
 #+build !darwin
 #module ateliertool
 
-// bundle: the zip of the suite's programs for a platform (src/md/README.md, "The bundle"). For each program of
-// the update manifest: the latest release's update manifest names its single file and the file's SHA-256; the file is
-// downloaded and checked. The licence files come from the release's Linux archive (the same code on every platform):
-// every file of it but the program, the README and the changelog. The logo is the repository's at the release's tag.
+// The update manifest pins the program file. The Linux archive supplies the common licences.
+// The Windows ZIP supplies the Windows licences and the files that go beside the program.
+// Pinned SDK packages supply the missing notices for specific Windows executables.
 
 #import "std:collections"
 #import "std:encoding/json"
@@ -23,13 +22,17 @@ toolbox :: #import "trame:toolbox"
 
 DOWNLOADS :: "build/downloads"
 
+// The ZIP writer takes one full member in memory. Cap the size of that buffer.
+@(private = "file")
+BUNDLE_MEMBER_LIMIT :: 1 << 30
+
 Bundle_Licence :: bundle_format.Bundle_Licence
 Bundle_Program :: bundle_format.Bundle_Program
 Bundle_Beside :: bundle_format.Bundle_Beside
 Bundle_Manifest :: bundle_format.Bundle_Manifest
 
 // A file the bundle will hold: its name in the zip and where it is on the disk.
-@(private = "file")
+@(private)
 Bundle_File :: struct {
 	name: string,
 	path: string,
@@ -101,7 +104,7 @@ make_bundle :: proc(platform, out, host: string) -> bool {
 	archive.zip_add(&w, bundle_format.MANIFEST, transmute([]u8) text)
 
 	for f in collections.to_slice(&files) {
-		data, rok := fsx.read_all(f.path, context.allocator, max_size = 1 << 30)
+		data, rok := fsx.read_all(f.path, context.allocator, max_size = BUNDLE_MEMBER_LIMIT)
 		if !rok {
 			fmt.eprintln("bundle: {} cannot be read", f.path)
 			archive.zip_end(&w)
@@ -145,8 +148,10 @@ fetch_program :: proc(p: Suite_Program, platform: string, files: ^collections.Ar
 		fmt.eprintln("bundle: {}: no release", repo)
 		return
 	}
-	release, found := release_file(repo, tag, platform)
+	release, assets, found := release_file(repo, tag, platform)
 	if !found do return {}, true, false
+	notice_packages, notices_ok := windows_notice_packages(platform, p.slug, release.version, release.sha256)
+	if !notices_ok do return
 	base    := fmt.temp("https://github.com/{}/releases/download/{}", repo, tag)
 	dir     := fmt.temp("{}/{}-{}", DOWNLOADS, p.slug, release.version)
 	program := fmt.temp("{}/{}", dir, release.file)
@@ -162,73 +167,95 @@ fetch_program :: proc(p: Suite_Program, platform: string, files: ^collections.Ar
 	if !download(fmt.temp("https://raw.githubusercontent.com/{}/{}/assets/logo_64.png", repo, tag), logo) { return }
 	_ = collections.append(files, Bundle_File {name = fmt.temp("{}/logo.png", p.slug), path = logo, mode = 0o644})
 
-	licences, lok := fetch_licences(p, repo, tag, release.version, dir, files)
-	if !lok do return
+	licences, licences_ok := fetch_licences(p, repo, tag, release.version, dir, files)
+	if !licences_ok do return
 	beside: []Bundle_Beside
-	if platform == "windows-x64" {
-		bok: bool
-		beside, bok = fetch_beside(p, repo, tag, release.version, dir, files)
-		if !bok do return
+	if platform == WINDOWS_PLATFORM {
+		windows_ok: bool
+		beside, windows_ok = fetch_windows_assets(p.slug, release.version, base, dir, assets, &licences, files)
+		if !windows_ok do return
+		if !fetch_windows_notices(notice_packages, DOWNLOADS, p.slug, dir, &licences, files) do return
 	}
+	licence_items := collections.to_slice(&licences)
+
+	for licence, position in licence_items {
+		if filepath.base_name(licence.file) != "LICENSE" do continue
+
+		for index := position; index > 0; index -= 1 { licence_items[index] = licence_items[index - 1] }
+
+		licence_items[0] = licence
+		break
+	}
+
 	entry = {
 		slug = p.slug, name = p.name, tagline = p.tagline, version = release.version,
 		repository = fmt.temp("https://github.com/{}", repo), site = p.site,
 		.file, size = release.size, sha256 = release.sha256, logo = fmt.temp("{}/logo.png", p.slug),
-		.licences, .beside,
+		licences = licence_items, .beside,
 	}
 	return entry, true, true
 }
 
-// What a Windows release puts beside the program, from its zip (checked against the zip's .sha256): every file of it but
-// the program itself, the README, the changelog and the licences (carried apart). A release without a zip (the program
-// alone) has nothing beside it.
-@(private = "file")
-fetch_beside :: proc(p: Suite_Program, repo, tag, version, dir: string, files: ^collections.Array(Bundle_File)) -> (beside: []Bundle_Beside, ok: bool) {
-	name       := fmt.temp("{}-{}-windows-x64.zip", p.slug, version)
-	base       := fmt.temp("https://github.com/{}/releases/download/{}", repo, tag)
-	sums, code := toolbox.capture({"curl", "-fsSL", "--retry", "5", fmt.temp("{}/{}.sha256", base, name)})
-	if code != 0 do return nil, true // (no zip in this release)
-	sum, _ := strings.fields(sums, context.temp_allocator)
-	if len(sum) == 0 || len(sum[0]) != 64 {
+// A release without a Windows ZIP still carries the common licences.
+@(private)
+fetch_windows_assets :: proc(slug, version, release_url, directory, assets: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> (beside: []Bundle_Beside, ok: bool) {
+	name  := fmt.temp("{}-{}-windows-x64.zip", slug, version)
+	found := false
+
+	for asset in strings.lines_iterator(&assets) {
+		if strings.trim_space(asset) == name { found = true; break }
+	}
+
+	if !found do return nil, true
+
+	sums, code := toolbox.capture({"curl", "-fsSL", "--retry", "5", fmt.temp("{}/{}.sha256", release_url, name)})
+	sum, _     := strings.fields(sums, context.temp_allocator)
+	if code != 0 || len(sum) == 0 || !bundle_format.sha256_ok(sum[0]) {
 		fmt.eprintln("bundle: {}.sha256 does not read", name)
 		return
 	}
-	path := fmt.temp("{}/{}", dir, name)
-	if why := toolbox.download_pinned(fmt.temp("{}/{}", base, name), path, sum[0], quiet = true); why != "" {
+	path := fmt.temp("{}/{}", directory, name)
+	if why := toolbox.download_pinned(fmt.temp("{}/{}", release_url, name), path, sum[0], quiet = true); why != "" {
 		fmt.eprintln("bundle: {}", why)
 		return
 	}
-	idx, err := archive.open(path)
-	if err != .None {
-		fmt.eprintln("bundle: {}: {}", path, int(err))
+	return collect_windows_assets(path, slug, directory, licences, files)
+}
+
+@(private)
+collect_windows_assets :: proc(path, slug, directory: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> (beside: []Bundle_Beside, ok: bool) {
+	// Reject duplicate ZIP member names before the index can collapse them.
+	index, error := archive.open_as(path, .Zip, strict = true)
+	if error != .None {
+		fmt.eprintln("bundle: {}: {}", path, int(error))
 		return
 	}
-	defer archive.index_destroy(&idx)
-	list         := collections.array_make(Bundle_Beside, 4, context.temp_allocator)
-	exe_upper, _ := strings.to_upper(fmt.temp("{}.exe", p.slug), context.temp_allocator)
+	defer archive.index_destroy(&index)
+	list       := collections.array_make(Bundle_Beside, 0, context.temp_allocator)
+	executable := fmt.temp("{}.exe", slug)
 
-	for e in collections.to_slice(&idx.entries) {
-		if e.dir do continue
-		base_name := filepath.base_name(e.name)
+	for entry in collections.to_slice(&index.entries) {
+		if entry.dir do continue
+		base_name := filepath.base_name(entry.name)
 		upper, _  := strings.to_upper(base_name, context.temp_allocator)
-		if upper == exe_upper || strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") || strings.contains(upper, "LICENSE") || strings.contains(upper, "LICENCE") || strings.contains(upper, "NOTICE") { continue }
-		out := fmt.temp("{}/beside/{}", dir, base_name)
-		if archive.extract(&idx, e.name, out) != .None {
-			fmt.eprintln("bundle: {}: {} cannot be taken out", path, e.name)
-			return
+		if strings.ascii_equal_fold(base_name, executable) || strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") { continue }
+		if strings.contains(upper, "LICENSE") || strings.contains(upper, "LICENCE") || strings.contains(upper, "NOTICE") {
+			if !stage_licence(&index, entry.name, base_name, slug, directory, licences, files) do return
+			continue
 		}
-		data, _ := fsx.read_all(out, context.temp_allocator, max_size = 1 << 30)
-		in_zip  := fmt.temp("{}/beside/{}", p.slug, base_name)
-		_        = collections.append(&list, Bundle_Beside {file = in_zip, size = i64(len(data)), sha256 = toolbox.sha256_hex(data)})
-		_        = collections.append(files, Bundle_File {name = in_zip, path = out, mode = 0o644})
+		output := fmt.temp("{}/beside/{}", directory, base_name)
+		name   := fmt.temp("{}/beside/{}", slug, base_name)
+		data, added, staged := stage_bundle_file(&index, entry.name, name, output, files)
+		if !staged do return
+		if added { _ = collections.append(&list, Bundle_Beside { file = name, size = i64(len(data)), sha256 = toolbox.sha256_hex(data) }) }
 	}
 
 	return collections.to_slice(&list), true
 }
 
 // The licence files of a release, from its Linux archive: what it holds beside the program, the README and the changelog.
-@(private = "file")
-fetch_licences :: proc(p: Suite_Program, repo, tag, version, dir: string, files: ^collections.Array(Bundle_File)) -> (licences: []Bundle_Licence, ok: bool) {
+@(private)
+fetch_licences :: proc(p: Suite_Program, repo, tag, version, dir: string, files: ^collections.Array(Bundle_File)) -> (licences: collections.Array(Bundle_Licence), ok: bool) {
 	name := fmt.temp("{}-{}-linux-x64.tar.gz", p.slug, version)
 	path := fmt.temp("{}/{}", dir, name)
 	if !os.exists(path) && !download(fmt.temp("https://github.com/{}/releases/download/{}/{}", repo, tag, name), path) { return }
@@ -238,30 +265,58 @@ fetch_licences :: proc(p: Suite_Program, repo, tag, version, dir: string, files:
 		return
 	}
 	defer archive.index_destroy(&idx)
-	list := collections.array_make(Bundle_Licence, 4, context.temp_allocator)
+	list := collections.array_make(Bundle_Licence, 0, context.temp_allocator)
 
 	for e in collections.to_slice(&idx.entries) {
 		if e.dir do continue
 		base     := filepath.base_name(e.name)
 		upper, _ := strings.to_upper(base, context.temp_allocator)
 		if base == p.slug || strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") { continue }
-		out := fmt.temp("{}/licences/{}", dir, base)
-		if archive.extract(&idx, e.name, out) != .None {
-			fmt.eprintln("bundle: {}: {} cannot be taken out", path, e.name)
-			return
-		}
-		text, _ := fsx.read_all(out, context.temp_allocator)
-		in_zip  := fmt.temp("{}/{}", p.slug, base)
-		_        = collections.append(&list, Bundle_Licence {title = licence_title(base, string(text)), file = in_zip})
-		_        = collections.append(files, Bundle_File {name = in_zip, path = out, mode = 0o644})
+		if !stage_licence(&idx, e.name, base, p.slug, dir, &list, files) do return
 	}
 
-	// (the program's own licence first, the parts it includes after)
-	items := collections.to_slice(&list)
+	return list, true
+}
 
-	for l, i in items { if filepath.base_name(l.file) == "LICENSE" && i > 0 { items[0], items[i] = items[i], items[0] } }
+@(private)
+stage_licence :: proc(index: ^archive.Index, member, base_name, slug, directory: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File), expected_sha256 := "", title := "") -> bool {
+	output := fmt.temp("{}/licences/{}", directory, base_name)
+	name   := fmt.temp("{}/{}", slug, base_name)
+	data, added, ok := stage_bundle_file(index, member, name, output, files, expected_sha256)
+	if added {
+		heading := title != "" ?title: licence_title(base_name, string(data))
+		_        = collections.append(licences, Bundle_Licence {title = heading, file = name})
+	}
+	return ok
+}
 
-	return items, true
+@(private = "file")
+stage_bundle_file :: proc(index: ^archive.Index, member, name, output: string, files: ^collections.Array(Bundle_File), expected_sha256 := "") -> (data: []u8, added, ok: bool) {
+	data, error := archive.read(index, member, limit = BUNDLE_MEMBER_LIMIT, allocator = context.temp_allocator)
+	if error != .None {
+		fmt.eprintln("bundle: {}: {} cannot be taken out", index.path, member)
+		return
+	}
+	if expected_sha256 != "" && toolbox.sha256_hex(data) != expected_sha256 {
+		fmt.eprintln("bundle: {}: {} has a different SHA-256", index.path, member)
+		return
+	}
+
+	for file in collections.to_slice(files) {
+		if !strings.equal_fold(file.name, name) do continue
+		existing, read_ok := fsx.read_all(file.path, context.temp_allocator, max_size = BUNDLE_MEMBER_LIMIT)
+		if read_ok && memory.bytes_equal(existing, data) do return data, false, true
+		fmt.eprintln("bundle: {}: {} conflicts with {}", index.path, member, file.path)
+		return
+	}
+
+	_ = os.make_directory_all(filepath.parent(output))
+	if os.write_entire_file(output, data) != .None {
+		fmt.eprintln("bundle: {} cannot be written", output)
+		return
+	}
+	_ = collections.append(files, Bundle_File {.name, path = output, mode = 0o644})
+	return data, true, true
 }
 
 // What a licence file is to a reader. The program's own (LICENSE): its first line ("MIT License"). Another: what it is
@@ -311,7 +366,7 @@ latest_tag :: proc(repo: string) -> (tag: string, ok: bool) {
 
 // The update manifest of a release for a platform (the stable channel's for a program with channels).
 @(private = "file")
-release_file :: proc(repo, tag, platform: string) -> (r: Release_File, ok: bool) {
+release_file :: proc(repo, tag, platform: string) -> (r: Release_File, assets: string, ok: bool) {
 	names := [2]string {
 		fmt.temp("update-{}.json", platform),
 		fmt.temp("update-{}-stable.json", platform),
@@ -331,7 +386,7 @@ release_file :: proc(repo, tag, platform: string) -> (r: Release_File, ok: bool)
 			size    = json.integer(v, "size"),
 			sha256  = json.text(v, "sha256"),
 		}
-		return r, r.file != "" && len(r.sha256) == 64
+		return r, assets, r.file != "" && len(r.sha256) == 64
 	}
 
 	return

@@ -1,0 +1,104 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:collections"
+fmt :: #import "std:format"
+filepath :: #import "std:path"
+archive :: #import "trame:archive"
+toolbox :: #import "trame:toolbox"
+
+@(private)
+Windows_Notice :: struct {
+	member: string,
+	name:   string,
+	title:  string,
+	sha256: string,
+}
+
+@(private)
+Windows_Notice_Package :: struct {
+	url:     string,
+	sha256:  string,
+	notices: []Windows_Notice,
+}
+
+@(private = "file")
+Windows_Notice_Release :: struct {
+	slug:     string,
+	version:  string,
+	sha256:   string,
+	packages: []Windows_Notice_Package,
+}
+
+@(private = "file")
+AGILITY_PACKAGE :: Windows_Notice_Package {
+	url    = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+	sha256 = "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc",
+	notices = {
+		{"LICENSE.txt", "LICENSE-Agility-SDK.txt", "Microsoft Direct3D 12 Agility SDK licence", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"},
+	},
+}
+
+@(private = "file")
+WEBVIEW_PACKAGE :: Windows_Notice_Package {
+	url    = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/microsoft.web.webview2.1.0.3800.47.nupkg",
+	sha256 = "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db",
+	notices = {
+		{"LICENSE.txt", "LICENSE-WebView2-SDK.txt", "Microsoft WebView2 SDK licence", "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"},
+		{"NOTICE.txt", "NOTICE-WebView2-SDK.txt", "Microsoft WebView2 SDK notices", "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"},
+	},
+}
+
+@(private = "file", rodata)
+WINDOWS_NOTICE_RELEASES := []Windows_Notice_Release {
+	{"plume", "0.20.0", "f5461fba32fefdda274c2a61efff58aae7dc202b6adeb1ea6f1f5ae5162a3eaa", {AGILITY_PACKAGE}},
+	{"tower", "0.115.1", "f5525672c648c2348e7997347719adc2c9d5864787934fec4ec95a5bfe23c6c7", {AGILITY_PACKAGE, WEBVIEW_PACKAGE}},
+}
+
+@(private)
+windows_notice_packages :: proc(platform, slug, version, sha256: string) -> (packages: []Windows_Notice_Package, ok: bool) {
+	if platform != WINDOWS_PLATFORM do return nil, true
+
+	for release in WINDOWS_NOTICE_RELEASES {
+		if release.slug != slug || release.version != version do continue
+		if release.sha256 != sha256 {
+			fmt.eprintln("bundle: {} {} Windows executable: SHA-256 {}, expected {} for the SDK notices", slug, version, sha256, release.sha256)
+			return nil, false
+		}
+		return release.packages, true
+	}
+
+	return nil, true
+}
+
+@(private)
+fetch_windows_notices :: proc(packages: []Windows_Notice_Package, cache, slug, directory: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> bool {
+	for package in packages {
+		path := fmt.temp("{}/{}", cache, filepath.base_name(package.url))
+		if why := toolbox.download_pinned(package.url, path, package.sha256, quiet = true); why != "" {
+			fmt.eprintln("bundle: {}", why)
+			return false
+		}
+		if !collect_windows_notices(path, slug, directory, package.notices, licences, files) do return false
+	}
+
+	return true
+}
+
+@(private)
+collect_windows_notices :: proc(path, slug, directory: string, notices: []Windows_Notice, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> bool {
+	index, error := archive.open_as(path, .Zip, strict = true)
+	if error != .None {
+		fmt.eprintln("bundle: {}: {}", path, int(error))
+		return false
+	}
+	defer archive.index_destroy(&index)
+
+	for notice in notices {
+		if !stage_licence(&index, notice.member, notice.name, slug, directory, licences, files, expected_sha256 = notice.sha256, title = notice.title) {
+			return false
+		}
+	}
+
+	return true
+}

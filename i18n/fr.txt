@@ -64,9 +64,6 @@ fr Ouvrir {}
 en The preferences cannot be written
 fr Les réglages ne peuvent pas être enregistrés
 
-en This licence cannot be read from the bundle.
-fr Cette licence ne peut pas être lue dans le paquet.
-
 en Atelier could not start the status check.
 fr Atelier n’a pas pu lancer la vérification de l’état.
 
@@ -424,8 +421,20 @@ fr Illisible ici
 en Reading the licences…
 fr Lecture des licences…
 
+en Cannot read all licences for this program.
+fr Impossible de lire toutes les licences de ce programme.
+
 en This program carries no licence file.
 fr Ce programme n'a aucun fichier de licence.
+
+en Previous page
+fr Page précédente
+
+en Page {} of {}
+fr Page {} sur {}
+
+en Next page
+fr Page suivante
 
 en Installing: {} of {} done
 fr Installation : {} sur {} terminés
@@ -497,15 +506,6 @@ fr À réparer
 
 en Cannot be read here: {}
 fr Illisible ici : {}
-
-en Previous page
-fr Page précédente
-
-en Page {} of {}
-fr Page {} sur {}
-
-en Next page
-fr Page suivante
 
 en Atelier could not check the installed application.
 fr Atelier n’a pas pu vérifier l’application installée.
