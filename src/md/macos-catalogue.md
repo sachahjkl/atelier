@@ -127,9 +127,16 @@ from the two source revisions. Do not select additional programs until their not
 
 ## Verification without install authority
 
-The producer's round-trip test creates a catalogue with inert payload bytes. CI puts only that catalogue into Atelier's
-disk image. Trame installs the outer app into a private temporary directory and tests its signed resource, executable,
+The producer's round-trip test creates a catalogue with inert payload bytes. Branch and pull request builds use it.
+Trame installs the outer app into a private temporary directory and tests its signed resource, executable,
 visible window and normal exit. Require the disk image and window capture before retaining the capture alone.
+
+An owner can request a private test image on master. A public workflow artifact is readable by other GitHub users.
+Encrypt the verified image on the runner for one age recipient. Keep the identity on the reviewer's machine.
+Only the encrypted image can leave the runner. A public recipient is sufficient to encrypt it.
+For a catalogue review, fetch the two fixed build artifacts and the notices at their source revisions.
+The catalogue writer checks the existing pins before packaging. A missing artifact must fail the review.
+Neither test path changes the installation approval table.
 
 Offscreen tests exercise the shared wizard with the empty production approval table. A separate native fixture
 mounts a private synthetic disk image read-only and copies its ad hoc signed app. It detaches the image before

@@ -5,9 +5,19 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      recipient:
+        description: Public age recipient for an encrypted private test image on master
+        type: string
+        required: false
+      catalogue:
+        description: Include the pinned development images for private review
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: darwin-${{ github.ref }}
@@ -59,7 +69,7 @@ jobs:
           # Synthetic LaunchServices process serial number. Only its format matters.
           launchservices_process_number="-psn_0_1"
           nice -n 16 ./build/atelier "$launchservices_process_number" --version | cmp - <(printf 'atelier %s\n' "$APP_VERSION")
-          # Only the producer test writes this inert fixture. No program images enter the job.
+          # Keep the transaction tests independent of the catalogue selected for review.
           export ATELIER_TEST_RESOURCES="$PWD/build/catalogue-resources"
           FORMULA_TEST_FILTER=catalogue_ nice -n 16 ./build/ateliertool test | tee "$RUNNER_TEMP/catalogue.log"
           # Six reader/approval tests, six producer tests and eight macOS catalogue tests.
@@ -80,6 +90,25 @@ jobs:
           grep -Fx 'PASS 3 FAIL 0 TOTAL 3' "$RUNNER_TEMP/native.log"
           FORMULA_TEST_FILTER=wizard_shutdown_retires_an_unopened_window ./build/test_src | tee "$RUNNER_TEMP/unopened.log"
           grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$RUNNER_TEMP/unopened.log"
+      - name: Prepare the private catalogue from the pinned builds
+        if: github.event_name == 'workflow_dispatch' && inputs.catalogue
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/master
+          [[ "$RECIPIENT" =~ ^age1[a-z0-9]+$ ]]
+          mkdir -p build/inputs/{galerie,feuille}
+          gh run download 52568183352 --repo sachahjkl/galerie --name galerie-darwin-arm64 --dir build/inputs/galerie
+          gh run download 52568185710 --repo sachahjkl/feuille --name feuille-darwin-arm64 --dir build/inputs/feuille
+          for file in LICENSE THIRD-PARTY-NOTICES; do
+            curl --fail --silent --show-error --output "build/inputs/galerie/$file" \
+              "https://raw.githubusercontent.com/sachahjkl/galerie/6d4d3ca9a4f95b6e78b0cb02f69e0e0ea816ec86/$file"
+            curl --fail --silent --show-error --output "build/inputs/feuille/$file" \
+              "https://raw.githubusercontent.com/sachahjkl/feuille/66b7146f0cd3191f451ad15fc19de0b8e55e5678/$file"
+          done
+          ./build/ateliertool catalogue build/inputs build/catalogue-resources
       - uses: ./ext/trame/.github/actions/package-darwin
         timeout-minutes: 20
         with:
@@ -95,6 +124,8 @@ jobs:
           window-test-argument: "-psn_0_1"
           window-screenshot: "true"
       - name: Read the signed resource outside the project directory
+        env:
+          REVIEW: ${{ inputs.catalogue }}
         run: |
           set -euo pipefail
           app="$PWD/build/macos/Atelier.app"
@@ -108,11 +139,40 @@ jobs:
           cmp build/catalogue-resources/bundle-darwin-arm64.zip "$app/Contents/Resources/bundle-darwin-arm64.zip"
           export HOME="$RUNNER_TEMP/atelier-home" TMPDIR="$RUNNER_TEMP/atelier-temp"
           cd "$RUNNER_TEMP"
-          "$app/Contents/MacOS/atelier" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
-          "$app/Contents/MacOS/atelier" show fixture | cmp - licences
+          if [[ "$REVIEW" == true ]]; then
+            "$app/Contents/MacOS/atelier" list | cmp - <(printf 'galerie\t0.6.0\tGalerie\nfeuille\t0.23.0\tFeuille\n')
+            for name in galerie feuille; do
+              "$app/Contents/MacOS/atelier" show "$name" > "$name.txt"
+              test -s "$name.txt"
+            done
+          else
+            "$app/Contents/MacOS/atelier" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
+            "$app/Contents/MacOS/atelier" show fixture | cmp - licences
+          fi
       - name: Keep the installed window with its AppKit frame
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: atelier-window
           path: build/macos/window.png
+          if-no-files-found: error
+      - name: Encrypt the verified test image for its reviewer
+        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/master
+          [[ "$RECIPIENT" =~ ^age1[a-z0-9]+$ ]]
+          if ! command -v age >/dev/null; then brew install age; fi
+          cd build/macos
+          shasum -a 256 Atelier.dmg
+          age --encrypt --recipient "$RECIPIENT" --output Atelier.dmg.age Atelier.dmg
+      - name: Keep only the encrypted image for one day
+        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: atelier-private-darwin-arm64
+          path: build/macos/Atelier.dmg.age
+          retention-days: 1
           if-no-files-found: error
