@@ -1,0 +1,147 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:crypto/ed25519"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+signing :: #import "trame:signing"
+testkit :: #import "trame:testkit"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+
+// Supply a complete cache so a successful lookup needs no network.
+@(private)
+fixture_asset :: proc(test: ^testing.T, directory, name, text: string) -> string {
+	data := transmute([]u8) text
+	testing.expect_value(test, os.write_entire_file(fmt.temp("{}/{}", directory, name), data), os.Error.None)
+	return fixture_metadata(name, text)
+}
+
+@(private)
+fixture_release :: proc(test: ^testing.T, directory, assets: string) -> Program_Release {
+	value, error := json.parse(fmt.temp(`{{"assets":[{}]}}`, assets), allocator = context.temp_allocator)
+	testing.expect(test, error.kind == .None)
+	return {.directory, assets = json.array(value, "assets")}
+}
+
+@(test)
+suite_requires_distinct_product_keys_and_only_tower_uses_stable :: proc(test: ^testing.T) {
+	for program, position in PROGRAMS {
+		_, decoded := signing.key_decode(program.public_key)
+		testing.expect(test, decoded)
+		testing.expect_value(test, program.channel, program.slug == "tower" ?"stable": "")
+
+		for previous in PROGRAMS[:position] {
+			testing.expect(test, previous.slug != program.slug && previous.public_key != program.public_key)
+		}
+	}
+}
+
+@(test)
+manifest_requires_the_signed_bytes_and_exact_release :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-signed-manifest")
+	// The zero seed is public test data. No product uses its key.
+	seed: ed25519.Seed
+	key, valid := signing.public_key_of(seed, context.temp_allocator)
+	if !testing.expect(test, valid) do return
+	program := Suite_Program {slug = "tower", channel = "stable", public_key = key}
+	product := update.Product {name = program.slug, sign_context = "tower-update-v1\n", public_key = key}
+	// The manifest must name a plausible size. No executable is needed to verify the signature.
+	manifest := update.Manifest {
+		platform = LINUX_PLATFORM, channel = program.channel, version = "0.116.0",
+		file = "tower-0.116.0-linux-x64", size = update.MIN_BINARY, sha256 = toolbox.sha256_hex(nil),
+	}
+	text := update.manifest_bytes(product, manifest, context.temp_allocator)
+	signature, signed := update.sign(product, seed, text, context.temp_allocator)
+	if !testing.expect(test, signed) do return
+	name      := update.manifest_name(LINUX_PLATFORM, program.channel, context.temp_allocator)
+	document  := fixture_asset(test, directory, name, string(text))
+	pair      := fixture_asset(test, directory, fmt.temp("{}.sig", name), signature)
+	binary    := fmt.temp(`{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, manifest.file, manifest.size, manifest.sha256)
+	source    := fixture_release(test, directory, fmt.temp("{},{},{}", document, pair, binary))
+	source.tag = "v0.116.0"
+	verified, accepted := fetch_manifest(program, source, LINUX_PLATFORM)
+	if !testing.expect(test, accepted) do return
+	testing.expect_value(test, verified.file, manifest.file)
+	wrong_size       := fmt.temp(`{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, manifest.file, manifest.size + 1, manifest.sha256)
+	inconsistent     := fixture_release(test, directory, fmt.temp("{},{},{}", document, pair, wrong_size))
+	inconsistent.tag  = source.tag
+	_, size_accepted := fetch_manifest(program, inconsistent, LINUX_PLATFORM)
+	testing.expect(test, !size_accepted)
+	missing     := fixture_release(test, directory, document)
+	missing.tag  = source.tag
+	_, unpaired := fetch_manifest(program, missing, LINUX_PLATFORM)
+	testing.expect(test, !unpaired)
+	_, altered := verify_manifest(program, source.tag, LINUX_PLATFORM, strings.trim_space(string(text)), signature)
+	testing.expect(test, !altered)
+	_, replay := verify_manifest(program, "v0.116.1", LINUX_PLATFORM, string(text), signature)
+	testing.expect(test, !replay)
+	_, windows := verify_manifest(program, source.tag, WINDOWS_PLATFORM, string(text), signature)
+	testing.expect(test, !windows)
+	other        := program
+	other.channel = ""
+	_, wrong_channel := verify_manifest(other, source.tag, LINUX_PLATFORM, string(text), signature)
+	testing.expect(test, !wrong_channel)
+	other      = program
+	other.slug = "papier"
+	_, wrong_product := verify_manifest(other, source.tag, LINUX_PLATFORM, string(text), signature)
+	testing.expect(test, !wrong_product)
+	manifest.file = "other"
+	renamed      := update.manifest_bytes(product, manifest, context.temp_allocator)
+	new_signature, valid_signature := update.sign(product, seed, renamed, context.temp_allocator)
+	if !testing.expect(test, valid_signature) do return
+	_, wrong_name := verify_manifest(program, source.tag, LINUX_PLATFORM, string(renamed), new_signature)
+	testing.expect(test, !wrong_name)
+}
+
+@(test)
+release_requires_one_exact_archive_digest :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-archive-digest")
+	// An archive and its checksum file must never match by prefix.
+	NAME :: "tower-0.116.0-linux-x64.tar.gz"
+	asset     := fixture_asset(test, directory, NAME, "cached archive")
+	source    := fixture_release(test, directory, asset)
+	_, cached := fetch_asset(source, NAME)
+	testing.expect(test, cached)
+	testing.expect_value(test, asset_digest(source.assets, fmt.temp("{}.sha256", NAME)), "")
+	repeated := fixture_release(test, directory, fmt.temp("{},{}", asset, asset))
+	testing.expect_value(test, asset_digest(repeated.assets, NAME), "")
+
+	for digest in ([]string { "", "sha256:abc", toolbox.sha256_hex(nil) }) {
+		bad := fixture_release(test, directory, fmt.temp(`{{"name":"{}","state":"uploaded","size":{},"digest":"{}"}}`, NAME, len("cached archive"), digest))
+		testing.expect_value(test, asset_digest(bad.assets, NAME), "")
+	}
+}
+
+@(test)
+release_tag_selects_the_exact_download_folder :: proc(test: ^testing.T) {
+	// Keep the tag prefix in the URL but omit it in the local version directory.
+	release, accepted := parse_program_release("sachahjkl/tower", "tower", `{"tag_name":"v0.116.0","assets":[]}`)
+	if !testing.expect(test, accepted) do return
+	testing.expect_value(test, release.base, "https://github.com/sachahjkl/tower/releases/download/v0.116.0")
+	testing.expect_value(test, release.directory, "build/downloads/tower-0.116.0")
+
+	for tag in ([]string { "", "0.116.0", "v0.116.0-beta", "v0.116.0/other" }) {
+		_, invalid := parse_program_release("sachahjkl/tower", "tower", fmt.temp(`{{"tag_name":"{}"}}`, tag))
+		testing.expect(test, !invalid)
+	}
+}
+
+@(test)
+standalone_program_requires_signed_size_digest_and_format :: proc(test: ^testing.T) {
+	// Reuse a short PE fixture: check_binary accepts any matching length, but the platform also matters.
+	data     := transmute([]u8) string("MZ fixture")
+	manifest := update.Manifest {platform = WINDOWS_PLATFORM, size = i64(len(data)), sha256 = toolbox.sha256_hex(data)}
+	testing.expect(test, program_matches(manifest, data))
+	manifest.platform = LINUX_PLATFORM
+	testing.expect(test, !program_matches(manifest, data))
+	manifest.platform = WINDOWS_PLATFORM
+	manifest.size    += 1
+	testing.expect(test, !program_matches(manifest, data))
+	manifest.size  -= 1
+	manifest.sha256 = toolbox.sha256_hex(nil)
+	testing.expect(test, !program_matches(manifest, data))
+}

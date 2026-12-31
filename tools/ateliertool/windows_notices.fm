@@ -2,6 +2,10 @@
 #module ateliertool
 
 #import "std:collections"
+#import "std:memory"
+bundle_format :: #import "../../src/bundle_format"
+fsx :: #import "trame:fsx"
+update :: #import "trame:update"
 fmt :: #import "std:format"
 filepath :: #import "std:path"
 archive :: #import "trame:archive"
@@ -101,4 +105,39 @@ collect_windows_notices :: proc(path, slug, directory: string, notices: []Window
 	}
 
 	return true
+}
+
+// Tower started distributing the separate Agility licence after the last pinned SDK exception.
+@(private = "file")
+FIRST_SEPARATE_LICENCE :: "0.116.0"
+
+@(private)
+tower_licence_available :: proc(source: Program_Release, version: string) -> bool {
+	order  := update.version_compare(version, FIRST_SEPARATE_LICENCE) or { return false }
+	notice := AGILITY_PACKAGE.notices[0]
+	return order < 0 || asset_digest(source.assets, notice.name) == notice.sha256
+}
+
+// Tower has no Windows ZIP. Its Linux notices cover WebView2; the Agility licence ships separately.
+@(private)
+tower_windows_licence :: proc(source: Program_Release, version: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> bool {
+	order := update.version_compare(version, FIRST_SEPARATE_LICENCE) or { return false }
+	if order < 0 do return true
+	common := false
+
+	for licence in collections.to_slice(licences) {
+		if licence.file == "tower/THIRD-PARTY-NOTICES" { common = true; break }
+	}
+
+	if !common do return false
+	return stage_tower_notice(source, AGILITY_PACKAGE.notices[0], licences, files)
+}
+
+@(private)
+stage_tower_notice :: proc(source: Program_Release, notice: Windows_Notice, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> bool {
+	path := fetch_asset(source, notice.name, notice.sha256) or_return
+	data := fsx.read_all(path, context.allocator, max_size = bundle_format.CATALOGUE_LICENCE_LIMIT) or_return
+	defer memory.free(data, context.allocator)
+	return toolbox.sha256_hex(data) == notice.sha256 &&
+	stage_licence_bytes(data, notice.name, "tower", source.directory, licences, files, notice.title)
 }

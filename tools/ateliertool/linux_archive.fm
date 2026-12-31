@@ -1,0 +1,51 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:archive/tar"
+#import "std:collections"
+#import "std:compress/gzip"
+#import "std:memory"
+filepath :: #import "std:path"
+#import "std:strings"
+fsx :: #import "trame:fsx"
+update :: #import "trame:update"
+
+// Trame's TAR index replaces earlier entries of the same name. Read every header instead.
+// Both platforms use the Linux manifest here, even when the bundle carries the Windows program.
+@(private)
+collect_linux_licences :: proc(path, slug, directory: string, manifest: update.Manifest, files: ^collections.Array(Bundle_File)) -> (licences: collections.Array(Bundle_Licence), ok: bool) {
+	// Allow room for the largest supported executable plus documentation, notices and TAR padding.
+	ARCHIVE_LIMIT :: update.MAX_BINARY + (16 << 20)
+	compressed, loaded := fsx.read_all(path, context.allocator, max_size = ARCHIVE_LIMIT)
+	if !loaded do return
+	defer memory.free(compressed, context.allocator)
+	data, _, problem := gzip.decompress(compressed, maximum_output_size = ARCHIVE_LIMIT)
+	if problem != .None do return
+	defer memory.free(data, context.allocator)
+	reader  := tar.tar_reader_init(data)
+	licences = collections.array_make(Bundle_Licence, 0, context.temp_allocator)
+	found   := false
+
+	for {
+		entry, present, error := tar.tar_reader_next(&reader)
+		if error != .None do return
+		if !present do break
+		defer tar.tar_entry_free(&entry)
+		if entry.entry_type == .Directory do continue
+		if entry.entry_type != .Regular do return
+		base := filepath.base_name(entry.name)
+		if strings.ascii_equal_fold(base, slug) {
+			if found || base != slug || !program_matches(manifest, entry.data) do return
+			found = true
+			continue
+		}
+		upper, _ := strings.to_upper(base, context.temp_allocator)
+		if strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") do continue
+		if !stage_licence_bytes(entry.data, base, slug, directory, &licences, files) do return
+	}
+
+	// A second TAR after the end marker can hide a duplicate from readers that stop there.
+	for padding in data[reader.cursor:] { if padding != 0 do return }
+
+	return licences, found && licences.count > 0
+}

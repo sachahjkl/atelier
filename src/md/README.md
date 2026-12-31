@@ -43,9 +43,16 @@ file of its release (the same file that its updater downloads), its logo, and it
    "licences": [{"title": "MIT License", "file": "papier/LICENSE"}, {"title": "Lucide icons", "file": "papier/LUCIDE-LICENSE.txt"}]}]}
 ```
 
-`tools/ateliertool bundle` makes it: for each program of `tools/ateliertool/programs.fm`, the latest release's update
-manifest (`update-<platform>.json`, or `update-<platform>-stable.json`) names the file and its SHA-256; the tool downloads
-the file and checks the SHA-256. A program without a file for a platform is not in that platform's bundle.
+The Linux and Windows producers require all nine programs. Each program's latest stable tag selects one release.
+Both builds verify the original Linux manifest and its detached signature because both use the Linux archive.
+Windows also verifies the Windows manifest. Tower uses the stable channel. The other products have no channel.
+Each public key comes from the product's source. Release metadata cannot replace that key.
+
+The signed manifest authenticates the program, including its exact version, name, size and digest. GitHub's asset
+digest covers the complete archive, including cached copies and licences outside the program signature.
+Each archive must contain exactly one matching executable. Check duplicate paths before indexing can hide them.
+Tower publishes a standalone Windows program. From 0.116.0 its separate Agility licence must match the release
+digest and the SDK licence pin. The common third-party notices in its Linux archive include WebView2.
 
 The Linux tarball remains the source of the common licences. It supplies every file except the program, README and
 changelog. A Windows bundle also reads licences and notices from the same verified ZIP that supplies the files beside
@@ -88,12 +95,33 @@ A Windows release puts files beside the program: the toolkit's `trame_webp.dll` 
 which the program loads from its folder) and the console launcher `<slug>.com`. Its install copies them from beside the
 running file when they are there, and does not fail when they are not. So a bundle that carried the `.exe` alone
 installed programs without them: no WebP images, no `<slug>` command in a terminal. The bundle now carries them in
-`<slug>/beside/`, each named in the manifest's `beside` list with its size and SHA-256. The tool checks a published
-Windows ZIP against its `.sha256` before reading its files. Taking a program out puts its companion files beside it,
-each checked.
+`<slug>/beside/`, each named in the manifest's `beside` list with its size and SHA-256. The producer checks the
+Windows ZIP against GitHub's asset digest. Extraction checks each companion file before installation.
 
-Refused: the release's ZIP as the only source of the program. Tower 0.115.1 has no Windows ZIP.
+Refused: the release's ZIP as the only source of the program. Tower has no Windows ZIP.
 The update manifest stays the single signed name of the program's file.
+
+### A single selection for both platforms
+
+A release starts with one snapshot of the nine published stable tags and their GitHub assets. Each asset has a
+name, size, SHA-256 and upload state. GitHub can report a size and digest before the upload completes.
+Require `uploaded` for every asset at selection, when reading the snapshot and at the final stable check.
+The product list fixes the order, repositories, channels and public keys. A workflow artifact carries the snapshot
+between jobs. Only the release jobs need it. It adds no public download.
+
+The Linux and Windows producer, release checker and installer share one limit for the uncompressed catalogue JSON.
+Reject oversized output before opening the destination. An installer must be able to read what the producer writes.
+The separate macOS catalogue keeps its own budget.
+
+Each producer uses those exact tags and digests. Looking up the latest release independently during assembly can
+give two platforms different versions. Before signing, reopen the finished package and check the nine entries and
+their executable bytes against the snapshot. A standalone local bundle can still resolve its own releases.
+
+Before publication, check both downloaded packages, their external catalogues, checksums and signed updates.
+A manual run checks unsigned packages on both platforms. Read the nine stable releases again after checking the
+packages. A different tag or asset requires a new run. GitHub has no atomic transaction across repositories:
+a stable can still change after the last read. Create a new release only. Replacing an existing release would
+invalidate the link between the version and the bytes already installed.
 
 ## Never behind a program
 

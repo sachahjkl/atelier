@@ -1,0 +1,213 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+archive :: #import "trame:archive"
+testkit :: #import "trame:testkit"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+bundle_format :: #import "../../src/bundle_format"
+
+// Use the last Tower release without the separate SDK asset. The SDK pins have their own tests.
+@(private = "file")
+SELECTION_VERSION :: "0.115.1"
+
+@(private = "file")
+selection_binary :: proc(platform: string) -> []u8 {
+	// Use the smallest permitted binary, with the right magic, to exercise real package reads.
+	data := memory.make_slice(u8, update.MIN_BINARY, context.temp_allocator) or_else nil
+	copy(data, platform == LINUX_PLATFORM ?"\x7fELF": "MZ")
+	return data
+}
+
+@(private = "file")
+selection_fixture :: proc(test: ^testing.T) -> []Program_Release {
+	linux   := toolbox.sha256_hex(selection_binary(LINUX_PLATFORM))
+	windows := toolbox.sha256_hex(selection_binary(WINDOWS_PLATFORM))
+	sources := memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or_else nil
+
+	for program, index in PROGRAMS {
+		assets := strings.builder_make(0, context.temp_allocator)
+
+		for platform in update.PLATFORMS {
+			name     := update.expected_file_name({name = program.slug}, SELECTION_VERSION, platform, context.temp_allocator)
+			manifest := update.manifest_name(platform, program.channel, context.temp_allocator)
+			package  := platform == LINUX_PLATFORM ?fmt.temp("{}.tar.gz", name): fmt.temp("{}.zip", strings.trim_suffix(name, ".exe"))
+
+			for asset in ([]string { name, manifest, fmt.temp("{}.sig", manifest), package }) {
+				if asset == package && platform == WINDOWS_PLATFORM && program.slug == "tower" do continue
+				if len(strings.to_string(&assets)) > 0 { _ = strings.builder_write_byte(&assets, ',') }
+				// Only the executables are materialised. The remaining records exercise asset identity.
+				_ = fmt.write(&assets, `{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, asset, update.MIN_BINARY, platform == LINUX_PLATFORM ?linux: windows)
+			}
+		}
+
+		sources[index]     = fixture_release(test, "", strings.to_string(&assets))
+		sources[index].tag = "v" + SELECTION_VERSION
+	}
+
+	return sources
+}
+
+@(test)
+snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
+	sources    := selection_fixture(test)
+	text       := snapshot_text(sources)
+	loaded, ok := parse_snapshot(text)
+	if !testing.expect(test, ok) do return
+
+	for source, index in loaded { testing.expect(test, same_release(source, sources[index])) }
+
+	_, short := parse_snapshot(snapshot_text(sources[:len(sources) - 1]))
+	testing.expect(test, !short)
+	// Change one asset only. Its positive size and valid SHA-256 must not make it selectable.
+	ARCHIVE :: `"name":"papier-0.115.1-linux-x64.tar.gz"`
+
+	for state in ([]string { `"state":"uploading"`, `"state":"starter"`, `"other":"uploaded"` }) {
+		broken, _   := strings.replace_all(text, ARCHIVE + `,"state":"uploaded"`, fmt.temp("{},{}", ARCHIVE, state), context.temp_allocator)
+		_, accepted := parse_snapshot(broken)
+		testing.expectf(test, broken != text && !accepted, "snapshot must reject {}", state)
+	}
+
+	Replacement :: struct { before, after: string }
+
+	for change in ([]Replacement {
+			{`"slug":"papier"`, `"slug":"classeur"`},
+			{`"channel":"stable"`, `"channel":"beta"`},
+			{`"channel":""`, `"other":""`},
+			{`"tag_name":"v0.115.1"`, `"tag_name":"v0.115.2"`},
+			{"update-windows-x64-stable.json.sig", "update-windows-x64-stable.json"},
+			{"papier-0.115.1-linux-x64.tar.gz", "missing.tar.gz"},
+			{"sha256:", "sha1:"},
+		}) {
+		broken, _   := strings.replace_all(text, change.before, change.after, context.temp_allocator)
+		_, accepted := parse_snapshot(broken)
+		testing.expectf(test, broken != text && !accepted, "snapshot must reject {}", change.after)
+	}
+}
+
+@(test)
+stable_comparison_rejects_replaced_assets_and_reused_tags :: proc(test: ^testing.T) {
+	// Keep the tag fixed while changing a single asset attribute.
+	original := fixture_release(test, "", fixture_metadata("archive", "first"))
+
+	for change in ([]string { fixture_metadata("archive", "other"), fixture_metadata("renamed", "first") }) {
+		testing.expect(test, !same_release(original, fixture_release(test, "", change)))
+	}
+
+	replaced    := original
+	replaced.tag = "v0.116.0"
+	testing.expect(test, !same_release(original, replaced))
+	testing.expect(test, new_release_tag("v1.0.10", "v1.0.9"))
+	testing.expect(test, !new_release_tag("v1.0.9", "v1.0.9"))
+	testing.expect(test, !new_release_tag("v1.0.8", "v1.0.9"))
+	testing.expect(test, !new_release_tag("v1.0.10", "unknown"))
+}
+
+@(private)
+fixture_metadata :: proc(name, text: string) -> string {
+	return fmt.temp(`{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, name, len(text), toolbox.sha256_hex(transmute([]u8) text))
+}
+
+@(private = "file")
+Package_Fault :: enum { None, Duplicate, Version, Digest, Size, Contents, Platform, Missing, Oversized }
+
+@(private = "file")
+package_fixture :: proc(test: ^testing.T, directory, version, platform: string, sources: []Program_Release, fault: Package_Fault = .None) -> string {
+	// A real executable prefix and a ZIP with absolute offsets exercise the same reader as an installed Atelier.
+	header := fmt.temp("{}/host", directory)
+	data   := selection_binary(platform)
+	testing.expect_value(test, os.write_entire_file(header, data), os.Error.None)
+	name := update.expected_file_name({name = "atelier"}, version, platform, context.temp_allocator)
+	path := fmt.temp("{}/{}", directory, name)
+	writer: archive.Zip_Writer
+	if !testing.expect_value(test, archive.zip_begin(&writer, path, after = header), archive.Error.None) do return ""
+	testing.expect_value(test, os.remove(header), os.Error.None)
+	rows := collections.array_make(Bundle_Program, len(sources), context.temp_allocator)
+
+	for source, index in sources {
+		program  := PROGRAMS[index]
+		expected := snapshot_program(program, source, platform)
+		member   := fmt.temp("{}/{}{}", program.slug, program.slug, platform == WINDOWS_PLATFORM ?".exe": "")
+		row := Bundle_Program {
+			slug = program.slug, name = program.name, file = member, version = expected.version,
+			repository = fmt.temp("https://github.com/{}/{}", OWNER, program.repository),
+			sha256 = expected.sha256, size = expected.size,
+		}
+		if index == 0 {
+			switch fault {
+			case .Duplicate: row.slug = PROGRAMS[1].slug
+			case .Version: row.version = "0.116.0"
+			case .Digest: row.sha256 = toolbox.sha256_hex(nil)
+			case .Size: row.size += 1
+			case .Contents: data[len(data) - 1] = 1
+			case .Missing: continue
+			case .None, .Platform, .Oversized:
+			}
+		}
+		_ = collections.append(&rows, row)
+		testing.expect_value(test, archive.zip_add(&writer, member, data), archive.Error.None)
+	}
+
+	catalogue := Bundle_Manifest {schema = bundle_format.SCHEMA, .platform, programs = collections.to_slice(&rows)}
+	if fault == .Platform { catalogue.platform = WINDOWS_PLATFORM }
+	text := bundle_format.marshal_manifest(catalogue, context.temp_allocator)
+	if fault == .Oversized {
+		// Compressible spaces keep the ZIP member small while the decoded JSON exceeds the budget.
+		padding := strings.repeat(" ", bundle_format.BUNDLE_MANIFEST_LIMIT + 1 - len(text), context.temp_allocator) or_else ""
+		text     = fmt.temp("{}{}", text, padding)
+	}
+	testing.expect_value(test, archive.zip_add(&writer, bundle_format.MANIFEST, transmute([]u8) text), archive.Error.None)
+	testing.expect_value(test, archive.zip_end(&writer), archive.Error.None)
+	sidecar := fmt.temp("{}/atelier-{}-{}.json", directory, version, platform)
+	testing.expect_value(test, os.write_entire_file(sidecar, transmute([]u8) text), os.Error.None)
+	digest, read := toolbox.sha256_file(path)
+	testing.expect(test, read)
+	checksum := fmt.temp("{}  {}\n", digest, name)
+	testing.expect_value(test, os.write_entire_file(fmt.temp("{}.sha256", path), transmute([]u8) checksum), os.Error.None)
+	return path
+}
+
+@(test)
+both_packages_must_match_the_snapshot :: proc(test: ^testing.T) {
+	// Atelier has its own version, independent of the selected programs.
+	VERSION :: "1.0.0"
+	sources := selection_fixture(test)
+	linux   := testkit.temp_folder(test, "release-linux")
+	windows := testkit.temp_folder(test, "release-windows")
+	_        = package_fixture(test, linux, VERSION, LINUX_PLATFORM, sources)
+	testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
+	_ = package_fixture(test, windows, VERSION, WINDOWS_PLATFORM, sources)
+	testing.expect(test, check_packages(linux, windows, VERSION, sources, false))
+	testing.expect(test, !check_packages(linux, windows, VERSION, sources, true))
+	sidecar := fmt.temp("{}/atelier-{}-{}.json", linux, VERSION, LINUX_PLATFORM)
+	testing.expect_value(test, os.write_entire_file(sidecar, nil), os.Error.None)
+	testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
+
+	for fault in ([]Package_Fault { .Duplicate, .Version, .Digest, .Size, .Contents, .Platform, .Missing, .Oversized }) {
+		path        := package_fixture(test, linux, VERSION, LINUX_PLATFORM, sources, fault)
+		_, accepted := check_catalogue(path, LINUX_PLATFORM, sources)
+		testing.expectf(test, !accepted, "catalogue accepted fault {}", int(fault))
+	}
+}
+
+@(test)
+bundle_writer_preserves_output_above_the_manifest_limit :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-manifest-limit")
+	path      := fmt.temp("{}/bundle.zip", directory)
+	// Both documents are valid JSON. Only the last byte exceeds the reader's budget.
+	EMPTY_OBJECT :: "{}"
+	padding  := strings.repeat(" ", bundle_format.BUNDLE_MANIFEST_LIMIT - len(EMPTY_OBJECT), context.temp_allocator) or_else ""
+	at_limit := fmt.temp("{}{}", EMPTY_OBJECT, padding)
+	if !testing.expect(test, write_bundle(path, "", at_limit, nil)) do return
+	before, readable := toolbox.sha256_file(path)
+	if !testing.expect(test, readable) do return
+	testing.expect(test, !write_bundle(path, "", fmt.temp("{} ", at_limit), nil))
+	after, preserved := toolbox.sha256_file(path)
+	testing.expect(test, preserved && after == before)
+}

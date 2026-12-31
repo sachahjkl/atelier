@@ -13,20 +13,22 @@ Suite_Program :: struct {
 	name:       string, // as people read it
 	tagline:    string,
 	site:       string,
+	public_key: string, // Pinned from this product's src/update/product.fm.
+	channel:    string,
 }
 
 OWNER :: "sachahjkl"
 
 PROGRAMS := [9]Suite_Program {
-	{slug = "papier", repository = "papier", name = "Papier", tagline = "Clipboard manager", site = "https://papier.froment.software/"},
-	{slug = "classeur", repository = "classeur", name = "Classeur", tagline = "File manager", site = "https://classeur.froment.software/"},
-	{slug = "cliche", repository = "cliche", name = "Cliche", tagline = "Screenshots and screen recorder", site = "https://cliche.froment.software/"},
-	{slug = "inspecteur", repository = "inspecteur", name = "Inspecteur", tagline = "System monitor", site = "https://inspecteur.froment.software/"},
-	{slug = "feuille", repository = "feuille", name = "Feuille", tagline = "PDF viewer and editor", site = "https://feuille.froment.software/"},
-	{slug = "plume", repository = "plume", name = "Plume", tagline = "Text editor", site = "https://plume.froment.software/"},
-	{slug = "galerie", repository = "galerie", name = "Galerie", tagline = "Image viewer", site = "https://galerie.froment.software/"},
-	{slug = "ardoise", repository = "ardoise", name = "Ardoise", tagline = "Terminal", site = "https://ardoise.froment.software/"},
-	{slug = "tower", repository = "tower", name = "Tower", tagline = "Coding agent client", site = "https://tower.froment.software/"},
+	{slug = "papier", public_key = "Y3GKcVMJsv11SEcIqZp2-A7KAtWbSzoVlZdIQz9fj88", repository = "papier", name = "Papier", tagline = "Clipboard manager", site = "https://papier.froment.software/"},
+	{slug = "classeur", public_key = "vkMGa5whMb_TgTOILT9yn5cHAbqIs5rLQkeflWyu3R8", repository = "classeur", name = "Classeur", tagline = "File manager", site = "https://classeur.froment.software/"},
+	{slug = "cliche", public_key = "B7n6qXsLD5glvtTW75Lx4vQw4F4rZ3hbr4xnE6qBGA8", repository = "cliche", name = "Cliche", tagline = "Screenshots and screen recorder", site = "https://cliche.froment.software/"},
+	{slug = "inspecteur", public_key = "N_-Hzrm7r1kq6BmNS_2X1rBYgUu8r_QLUT-xocmKrfk", repository = "inspecteur", name = "Inspecteur", tagline = "System monitor", site = "https://inspecteur.froment.software/"},
+	{slug = "feuille", public_key = "SKp-w9Kfz96jri-LT_Cze4P0Mukd_Wq5bh-vvi8f8fA", repository = "feuille", name = "Feuille", tagline = "PDF viewer and editor", site = "https://feuille.froment.software/"},
+	{slug = "plume", public_key = "6KFjdY-d0PrkD3CYmEmg2-FjQv1IoyQGJpVKSQbzUeE", repository = "plume", name = "Plume", tagline = "Text editor", site = "https://plume.froment.software/"},
+	{slug = "galerie", public_key = "aj1uvWx_Rs5vNEatWh8w0jzABdSMFTP50ZU9aJNccu4", repository = "galerie", name = "Galerie", tagline = "Image viewer", site = "https://galerie.froment.software/"},
+	{slug = "ardoise", public_key = "d6ZaDI3BWHESaHlk9X5egQqYvzAIc4Wb726zQ8A8XWI", repository = "ardoise", name = "Ardoise", tagline = "Terminal", site = "https://ardoise.froment.software/"},
+	{slug = "tower", public_key = "5ViMkRP9j2Kg8brqGfooJlpsLPAZZu3uvtIkYH-WYCs", channel = "stable", repository = "tower", name = "Tower", tagline = "Coding agent client", site = "https://tower.froment.software/"},
 }
 
 // The platforms a bundle is made for, as the releases name them.

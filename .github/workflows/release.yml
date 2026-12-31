@@ -1,12 +1,5 @@
 name: Release
 
-# A version tag vX.Y.Z (ateliertool ship makes it) builds atelier on Linux and Windows in parallel and publishes it:
-# on Linux and on Windows, the release build with that system's bundle after it (the programs' latest releases, each
-# checked against its SHA-256), its SHA-256, its manifest, and the update manifest of that whole file
-# (update-<platform>.json and .sig, signed by the secret UPDATE_SIGNING_KEY: what installed copies update themselves
-# from), on a GitHub release whose notes are the changelog's section of that version followed by the versions carried.
-# The tag must be APP_VERSION's (ateliertool package checks). refresh.yml calls it with the tag it shipped; by hand,
-# it builds without publishing.
 on:
   push:
     tags: ['v*']
@@ -23,158 +16,244 @@ on:
 permissions:
   contents: read
 
+# Refresh supplies the tag explicitly. A direct manual run always builds two unsigned packages.
 env:
   TAG: ${{ inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
-  GH_TOKEN: ${{ github.token }}
+
+# Prevent two Atelier tags from racing between the stable check and creation.
+concurrency:
+  group: atelier-release-${{ inputs.tag && 'publish' || (github.event_name == 'push' && 'publish') || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
-  # Linux: built in the flake shell (pinned Formula compiler, prebuilt trame_native, patchelf sets the system
-  # interpreter /lib64/ld-linux-x86-64.so.2 before appending the bundle).
-  release:
-    name: Linux x64
+  select:
+    name: Select stable releases
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
+    outputs:
+      snapshot: ${{ steps.upload.outputs.artifact-id }}
+      commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
+        id: source
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           submodules: recursive
+          persist-credentials: false
 
-      - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
+      - &setup-nix
+        uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      - name: Prepare the tool
+      - &build-tool
+        name: Build ateliertool
         run: |
-          nix develop --command sh -c '
-            set -e
+          nix develop --command sh -ec '
             mkdir -p build
             formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
             cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
-            rm -f build/ateliertool.o
           '
+
+      - name: Select all nine programs once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./build/ateliertool snapshot build/snapshot.json
+
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: atelier-selection-${{ github.run_attempt }}
+          path: build/snapshot.json
+          if-no-files-found: error
+
+  release:
+    name: Linux x64
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      package: ${{ steps.upload.outputs.artifact-id }}
+      notes: ${{ steps.notes.outputs.artifact-id }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.select.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - *setup-nix
+      - *build-tool
+      - &selection
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.select.outputs.snapshot }}
+          merge-multiple: true
+          path: build
 
       - name: Check builds without branch CI
         if: github.event_name != 'push'
         run: nix develop --command ./build/ateliertool check
 
-      # (the update manifest of the whole file, signed: the installed ateliers update themselves from it; a release
-      # without the key is refused, a try without a tag is unsigned)
-      - name: Package
+      - name: Package without signing
+        if: env.TAG == ''
+        run: nix develop --command ./build/ateliertool package --snapshot build/snapshot.json
+
+      - name: Package and sign
+        if: env.TAG != ''
         env:
-          UPDATE_SIGNING_KEY: ${{ env.TAG != '' && secrets.UPDATE_SIGNING_KEY || '' }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: nix develop --command ./build/ateliertool package "$TAG" --snapshot build/snapshot.json
+
+      - name: Prepare release notes
+        if: env.TAG != ''
         run: |
-          if [ -z "$TAG" ]; then
-            nix develop --command ./build/ateliertool package
-          else
-            nix develop --command ./build/ateliertool package "$TAG"
-            nix develop --command ./build/ateliertool notes "$TAG" > build/notes.md
-            {
-              echo
-              echo "### What this release carries"
-              echo
-              jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
-            } >> build/notes.md
-          fi
+          ./build/ateliertool notes "$TAG" > build/notes.md
+          {
+            echo
+            echo "### What this release carries"
+            echo
+            jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
+          } >> build/notes.md
 
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
-          name: ${{ env.TAG != '' && 'atelier-linux-x64' || 'atelier-linux-x64-try' }}
+          name: atelier-linux-x64-${{ github.run_attempt }}
           path: build/dist/*
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        id: notes
         if: env.TAG != ''
         with:
-          name: release-notes
+          name: release-notes-${{ github.run_attempt }}
           path: build/notes.md
+          if-no-files-found: error
 
   windows:
     name: Windows x64
-    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    needs: select
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
+    outputs:
+      package: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
-          submodules: recursive
-
+      - *checkout
       - uses: ./ext/trame/.github/actions/setup-formula
+      - *selection
 
       - name: Restore D3D12 runtime cache
         id: cache-d3d12
         uses: actions/cache/restore@v6
         with:
-          path: |
+          path: &runtime |
             build/D3D12
             build/d3d10warp.dll
             build/LICENSE-WARP.txt
-          key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
+          key: &runtime-key d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
 
-      - name: Build and package
+      - name: Build and check
         shell: pwsh
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          New-Item -ItemType Directory -Force build | Out-Null
           formula build --emit obj --target windows --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.obj
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           lld-link build/ateliertool.obj kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib bcrypt.lib ole32.lib winhttp.lib /SUBSYSTEM:CONSOLE /OUT:build/ateliertool.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Remove-Item -Force -ErrorAction SilentlyContinue build/ateliertool.obj
           if ($env:GITHUB_EVENT_NAME -ne 'push') {
             ./build/ateliertool.exe check
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          ./build/ateliertool.exe package $env:TAG
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Package without signing
+        if: env.TAG == ''
+        run: ./build/ateliertool.exe package --snapshot build/snapshot.json
+
+      - name: Package and sign
+        if: env.TAG != ''
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: ./build/ateliertool.exe package $env:TAG --snapshot build/snapshot.json
 
       - name: Save D3D12 runtime cache
         if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
-          path: |
-            build/D3D12
-            build/d3d10warp.dll
-            build/LICENSE-WARP.txt
-          key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
+          path: *runtime
+          key: *runtime-key
 
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
-          name: atelier-windows-x64
+          name: atelier-windows-x64-${{ github.run_attempt }}
           path: build/dist/*
+          if-no-files-found: error
 
-  publish:
-    name: Publish
-    needs: [release, windows]
-    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+  verify:
+    name: Verify both packages and current stables
+    needs: [select, release, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
-      contents: write
+      contents: read
       actions: read
       checks: read
+    outputs:
+      attempt: ${{ steps.verify.outputs.attempt }}
     steps:
       - uses: sachahjkl/trame/.github/actions/require-branch-ci@0b4312c064701a8ea7960d41c2d8f6e58551e73e
         if: github.event_name == 'push'
-      - uses: actions/download-artifact@v4
+      - *checkout
+      - *setup-nix
+      - *build-tool
+      - *selection
+      - &linux-package
+        uses: actions/download-artifact@v4
         with:
-          name: atelier-linux-x64
+          artifact-ids: ${{ needs.release.outputs.package }}
+          merge-multiple: true
           path: dist/linux
-
-      - uses: actions/download-artifact@v4
+      - &windows-package
+        uses: actions/download-artifact@v4
         with:
-          name: atelier-windows-x64
+          artifact-ids: ${{ needs.windows.outputs.package }}
+          merge-multiple: true
           path: dist/windows
 
+      - name: Verify the selected bytes and recheck all stable releases
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./build/ateliertool check-release build/snapshot.json dist/linux dist/windows ${TAG:+"$TAG"}
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Create a new release
+    needs: [select, release, windows, verify]
+    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # A retry of this job alone must not reuse a stale approval.
+      - name: Require verification in this attempt
+        env:
+          VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
+        run: test "$VERIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+      - *linux-package
+      - *windows-package
       - uses: actions/download-artifact@v4
         with:
-          name: release-notes
+          artifact-ids: ${{ needs.release.outputs.notes }}
+          merge-multiple: true
           path: dist/notes
 
-      - name: Publish
+      - name: Create only, with the verified artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ needs.select.outputs.commit }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/linux/* dist/windows/* --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" dist/linux/* dist/windows/* --verify-tag --title "atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
-          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_COMMIT"
+          gh release create "$TAG" dist/linux/* dist/windows/* --verify-tag --title "atelier ${TAG#v}" \
+            --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"

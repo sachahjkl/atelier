@@ -10,6 +10,24 @@ fmt :: #import "std:format"
 archive :: #import "trame:archive"
 testkit :: #import "trame:testkit"
 toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+
+// Tiny programs exercise Trame's platform magic and digest checks without running a program.
+@(private = "file")
+LINUX_FIXTURE :: "\x7fELF executable"
+@(private = "file")
+WINDOWS_FIXTURE :: "MZ executable"
+
+@(private = "file")
+fixture_manifest :: proc(platform, text: string) -> update.Manifest {
+	return {.platform, size = i64(len(text)), sha256 = toolbox.sha256_hex(transmute([]u8) text)}
+}
+
+@(private = "file")
+fixture_licences :: proc(directory: string, files: ^collections.Array(Bundle_File)) -> (collections.Array(Bundle_Licence), bool) {
+	path := fmt.temp("{}/papier-{}-linux-x64.tar.gz", directory, FIXTURE_VERSION)
+	return collect_linux_licences(path, "papier", directory, fixture_manifest(LINUX_PLATFORM, LINUX_FIXTURE), files)
+}
 
 // The tar fixture supplies the program's licence and its icon licence.
 @(private = "file")
@@ -39,15 +57,22 @@ bundle_fixture_zip :: proc(test: ^testing.T, path: string, members: []Archive_Fi
 
 @(private = "file")
 bundle_fixture_tar :: proc(test: ^testing.T, directory: string) {
-	writer := tar.tar_writer_init(context.temp_allocator)
-	defer tar.tar_writer_destroy(&writer)
 	members := Archive_Fixture_File.[
-		{"papier/papier", "Linux executable"},
+		{"papier/papier", LINUX_FIXTURE},
 		{"papier/README.md", "Linux readme"},
 		{"papier/CHANGELOG.md", "Linux changelog"},
 		{"papier/LICENSE", "MIT License\nCommon terms"},
 		{"papier/LUCIDE-LICENSE.txt", "ISC License\nCommon icon terms"},
 	]
+
+	path := fmt.temp("{}/papier-{}-linux-x64.tar.gz", directory, FIXTURE_VERSION)
+	write_fixture_tar(test, path, members)
+}
+
+@(private = "file")
+write_fixture_tar :: proc(test: ^testing.T, path: string, members: []Archive_Fixture_File) {
+	writer := tar.tar_writer_init(context.temp_allocator)
+	defer tar.tar_writer_destroy(&writer)
 
 	for member in members {
 		err := tar.tar_write_entry(&writer, {name = member.name, entry_type = .Regular, data = transmute([]u8) member.text})
@@ -58,7 +83,6 @@ bundle_fixture_tar :: proc(test: ^testing.T, directory: string) {
 	if !testing.expect_value(test, tar_error, tar.Tar_Error.None) do return
 	compressed, gzip_error := gzip.compress(data, allocator = context.temp_allocator)
 	if !testing.expect(test, gzip_error == .None) do return
-	path := fmt.temp("{}/papier-{}-linux-x64.tar.gz", directory, FIXTURE_VERSION)
 	testing.expect_value(test, os.write_entire_file(path, compressed), os.Error.None)
 }
 
@@ -67,7 +91,7 @@ windows_notices_join_common_licences :: proc(test: ^testing.T) {
 	directory := testkit.temp_folder(test, "bundle-licences")
 	bundle_fixture_tar(test, directory)
 	files := collections.array_make(Bundle_File, 0, context.temp_allocator)
-	licences, linux_ok := fetch_licences({slug = "papier"}, "", "", FIXTURE_VERSION, directory, &files)
+	licences, linux_ok := fixture_licences(directory, &files)
 	if !testing.expect(test, linux_ok) do return
 	if !testing.expect_value(test, licences.count, COMMON_LICENCE_COUNT) do return
 	testing.expect_value(test, files.count, COMMON_LICENCE_COUNT)
@@ -84,11 +108,11 @@ windows_notices_join_common_licences :: proc(test: ^testing.T) {
 			{"papier/docs/Third-Party-Licence", "Another Windows licence"},
 			{"papier/papier.com", LAUNCHER_TEXT},
 			{"papier/other/PAPIER.COM", LAUNCHER_TEXT},
-			{"papier/papier.exe", "Windows executable"},
+			{"papier/papier.exe", WINDOWS_FIXTURE},
 			{"papier/README.md", "Windows readme"},
 			{"papier/CHANGELOG.md", "Windows changelog"},
 		})
-	beside, windows_ok := collect_windows_assets(path, "papier", directory, &licences, &files)
+	beside, windows_ok := collect_windows_assets(path, "papier", directory, fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE), &licences, &files)
 	if !testing.expect(test, windows_ok) do return
 	expected := []string {
 		"papier/LICENSE", "papier/LUCIDE-LICENSE.txt", AGILITY_MEMBER,
@@ -116,18 +140,16 @@ windows_notices_join_common_licences :: proc(test: ^testing.T) {
 }
 
 @(test)
-windows_without_a_zip_keeps_common_licences :: proc(test: ^testing.T) {
-	directory := testkit.temp_folder(test, "bundle-without-windows-zip")
-	bundle_fixture_tar(test, directory)
-	files := collections.array_make(Bundle_File, 0, context.temp_allocator)
-	licences, linux_ok := fetch_licences({slug = "papier"}, "", "", FIXTURE_VERSION, directory, &files)
-	if !testing.expect(test, linux_ok) do return
-	assets := fmt.temp("update-windows-x64.json\npapier-{}-windows-x64.zip.sha256\n", FIXTURE_VERSION)
-	beside, windows_ok := fetch_windows_assets("papier", FIXTURE_VERSION, "", directory, assets, &licences, &files)
-	testing.expect(test, windows_ok)
-	testing.expect_value(test, len(beside), 0)
-	testing.expect_value(test, licences.count, COMMON_LICENCE_COUNT)
-	testing.expect_value(test, files.count, COMMON_LICENCE_COUNT)
+windows_zip_is_required_except_for_tower :: proc(test: ^testing.T) {
+	files    := collections.array_make(Bundle_File, 0, context.temp_allocator)
+	licences := collections.array_make(Bundle_Licence, 0, context.temp_allocator)
+	_, ok    := fetch_windows_assets("papier", {file = "papier-1.0.0-windows-x64.exe"}, {}, &licences, &files)
+	testing.expect(test, !ok)
+	// The last Tower with externally supplied SDK notices needs no release ZIP or separate licence.
+	_, legacy := fetch_windows_assets("tower", {version = "0.115.1"}, {}, &licences, &files)
+	testing.expect(test, legacy)
+	_, missing := fetch_windows_assets("tower", {version = "0.116.0"}, {}, &licences, &files)
+	testing.expect(test, !missing)
 }
 
 @(test)
@@ -135,11 +157,11 @@ windows_licence_with_conflicting_bytes_is_refused :: proc(test: ^testing.T) {
 	directory := testkit.temp_folder(test, "bundle-conflicting-licence")
 	bundle_fixture_tar(test, directory)
 	files := collections.array_make(Bundle_File, 0, context.temp_allocator)
-	licences, linux_ok := fetch_licences({slug = "papier"}, "", "", FIXTURE_VERSION, directory, &files)
+	licences, linux_ok := fixture_licences(directory, &files)
 	if !testing.expect(test, linux_ok) do return
 	path := fmt.temp("{}/conflict.zip", directory)
-	bundle_fixture_zip(test, path, []Archive_Fixture_File {{"papier/docs/license", "MIT License\nOther terms!"}})
-	_, windows_ok := collect_windows_assets(path, "papier", directory, &licences, &files)
+	bundle_fixture_zip(test, path, []Archive_Fixture_File {{"papier/papier.exe", WINDOWS_FIXTURE}, {"papier/docs/license", "MIT License\nOther terms!"}})
+	_, windows_ok := collect_windows_assets(path, "papier", directory, fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE), &licences, &files)
 	testing.expect(test, !windows_ok)
 	testing.expect_value(test, licences.count, COMMON_LICENCE_COUNT)
 	if !testing.expect_value(test, files.count, COMMON_LICENCE_COUNT) do return
@@ -156,10 +178,11 @@ windows_beside_with_conflicting_bytes_is_refused :: proc(test: ^testing.T) {
 	path      := fmt.temp("{}/conflict.zip", directory)
 	ORIGINAL_LAUNCHER :: "first launcher"
 	bundle_fixture_zip(test, path, []Archive_Fixture_File {
+			{"papier/papier.exe", WINDOWS_FIXTURE},
 			{"papier/papier.com", ORIGINAL_LAUNCHER},
 			{"papier/other/PAPIER.COM", "other launcher"},
 		})
-	beside, ok := collect_windows_assets(path, "papier", directory, &licences, &files)
+	beside, ok := collect_windows_assets(path, "papier", directory, fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE), &licences, &files)
 	testing.expect(test, !ok)
 	testing.expect_value(test, len(beside), 0)
 	testing.expect_value(test, licences.count, 0)
@@ -178,8 +201,8 @@ windows_zip_with_duplicate_members_is_refused :: proc(test: ^testing.T) {
 	for name in ([]string { "papier/LICENSE", "papier/papier.com" }) {
 		files    := collections.array_make(Bundle_File, 0, context.temp_allocator)
 		licences := collections.array_make(Bundle_Licence, 0, context.temp_allocator)
-		bundle_fixture_zip(test, path, []Archive_Fixture_File {{name, "first entry"}, {name, "other entry"}})
-		beside, ok := collect_windows_assets(path, "papier", directory, &licences, &files)
+		bundle_fixture_zip(test, path, []Archive_Fixture_File {{"papier/papier.exe", WINDOWS_FIXTURE}, {name, "first entry"}, {name, "other entry"}})
+		beside, ok := collect_windows_assets(path, "papier", directory, fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE), &licences, &files)
 		testing.expectf(test, !ok, "the ZIP repeats {}", name)
 		testing.expect_value(test, len(beside), 0)
 		testing.expect_value(test, licences.count, 0)
@@ -266,8 +289,8 @@ windows_sdk_notices_refuse_missing_wrong_and_conflicting_members :: proc(test: ^
 	}
 
 	windows_zip := fmt.temp("{}/tower.zip", directory)
-	bundle_fixture_zip(test, windows_zip, []Archive_Fixture_File {{"tower/license-fixture-sdk.txt", "Other terms"}})
-	_, windows_ok := collect_windows_assets(windows_zip, "tower", directory, &licences, &files)
+	bundle_fixture_zip(test, windows_zip, []Archive_Fixture_File {{"tower/tower.exe", WINDOWS_FIXTURE}, {"tower/license-fixture-sdk.txt", "Other terms"}})
+	_, windows_ok := collect_windows_assets(windows_zip, "tower", directory, fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE), &licences, &files)
 	if !testing.expect(test, windows_ok) do return
 	notices := []Windows_Notice {{"LICENSE.txt", NAME, "Fixture SDK licence", sha256}}
 	testing.expect(test, !collect_windows_notices(path, "tower", directory, notices, &licences, &files))
@@ -276,4 +299,78 @@ windows_sdk_notices_refuse_missing_wrong_and_conflicting_members :: proc(test: ^
 	original, error := os.read_entire_file(files.data[0].path, context.temp_allocator)
 	testing.expect_value(test, error, os.Error.None)
 	testing.expect_value(test, string(original), "Other terms")
+}
+
+@(test)
+linux_archive_requires_one_matching_program :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-linux-members")
+	path      := fmt.temp("{}/papier-{}-linux-x64.tar.gz", directory, FIXTURE_VERSION)
+	licence   := Archive_Fixture_File {"papier/LICENSE", "MIT License"}
+	program   := Archive_Fixture_File {"papier/papier", LINUX_FIXTURE}
+	// Keep the size and magic so the digest alone rejects the altered executable.
+	altered := Archive_Fixture_File {"papier/papier", "\x7fELF executablE"}
+
+	for members in ([][]Archive_Fixture_File {
+			{licence}, {licence, altered}, {program, licence, program},
+			{licence, program, {"other/papier", LINUX_FIXTURE}},
+		}) {
+		write_fixture_tar(test, path, members)
+		files       := collections.array_make(Bundle_File, 0, context.temp_allocator)
+		_, accepted := fixture_licences(directory, &files)
+		testing.expect(test, !accepted)
+	}
+}
+
+@(test)
+windows_archive_requires_one_matching_program :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-windows-members")
+	path      := fmt.temp("{}/program.zip", directory)
+	program   := Archive_Fixture_File {"papier/papier.exe", WINDOWS_FIXTURE}
+	manifest  := fixture_manifest(WINDOWS_PLATFORM, WINDOWS_FIXTURE)
+
+	for members in ([][]Archive_Fixture_File {
+			{{"papier/LICENSE", "MIT License"}},
+			{{"papier/papier.exe", "MZ executablE"}},
+			{{"papier/papier.exe", "MZ"}},
+			{program, program}, {program, {"other/PAPIER.EXE", WINDOWS_FIXTURE}},
+		}) {
+		bundle_fixture_zip(test, path, members)
+		files       := collections.array_make(Bundle_File, 0, context.temp_allocator)
+		licences    := collections.array_make(Bundle_Licence, 0, context.temp_allocator)
+		_, accepted := collect_windows_assets(path, "papier", directory, manifest, &licences, &files)
+		testing.expect(test, !accepted)
+	}
+}
+
+@(test)
+tower_preserves_common_notices_and_checks_the_separate_licence :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "tower-release-notices")
+	path      := fmt.temp("{}/tower.tar.gz", directory)
+	// Tower's inner folder omits the platform suffix.
+	COMMON :: "WebView2 redistribution notices"
+	write_fixture_tar(test, path, []Archive_Fixture_File {
+			{"tower-0.116.0/tower", LINUX_FIXTURE},
+			{"tower-0.116.0/THIRD-PARTY-NOTICES", COMMON},
+		})
+	files        := collections.array_make(Bundle_File, 0, context.temp_allocator)
+	licences, ok := collect_linux_licences(path, "tower", directory, fixture_manifest(LINUX_PLATFORM, LINUX_FIXTURE), &files)
+	if !testing.expect(test, ok) do return
+	// Test the staging path with local text and a matching test pin. The real SDK pin must refuse it.
+	NAME :: "LICENSE-Agility-SDK.txt"
+	TEXT :: "Fixture Agility SDK terms"
+	asset  := fixture_asset(test, directory, NAME, TEXT)
+	source := fixture_release(test, directory, asset)
+	testing.expect(test, !tower_windows_licence(source, "0.116.0", &licences, &files))
+	notice := Windows_Notice {name = NAME, sha256 = toolbox.sha256_hex(transmute([]u8) string(TEXT))}
+	if !testing.expect(test, stage_tower_notice(source, notice, &licences, &files)) do return
+	expected := []string {COMMON, TEXT}
+	if !testing.expect_value(test, licences.count, len(expected)) do return
+	if !testing.expect_value(test, files.count, len(expected)) do return
+
+	for text, position in expected {
+		contents, error := os.read_entire_file(files.data[position].path, context.temp_allocator)
+		testing.expect_value(test, error, os.Error.None)
+		testing.expect_value(test, string(contents), text)
+		testing.expect_value(test, licences.data[position].file, files.data[position].name)
+	}
 }

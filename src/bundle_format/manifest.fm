@@ -10,6 +10,10 @@ MANIFEST :: "atelier/bundle.json"
 // The schema of the manifest this atelier reads.
 SCHEMA :: 1
 
+// Linux and Windows allow formatted JSON for 16 programs, their notices and companion paths.
+// The macOS catalogue has a separate read limit.
+BUNDLE_MANIFEST_LIMIT :: 256 << 10
+
 // Atelier is not a carried program. Its slug is reserved by the installer.
 RESERVED_PROGRAM_SLUG :: "atelier"
 

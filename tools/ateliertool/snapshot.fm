@@ -1,0 +1,153 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+cli :: #import "trame:cli"
+fsx :: #import "trame:fsx"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+
+// The private workflow artifact contains metadata only. Leave room for both feeds and release notices.
+@(private)
+SNAPSHOT_LIMIT :: 1 << 20
+
+@(private)
+asset_size :: proc(assets: json.Array, name: string) -> i64 {
+	for asset in json.array_slice(&assets) {
+		if json.text(asset, "name") == name do return json.integer(asset, "size")
+	}
+
+	return 0
+}
+
+@(private)
+snapshot_program :: proc(program: Suite_Program, source: Program_Release, platform: string) -> update.Manifest {
+	version := strings.trim_prefix(source.tag, "v")
+	file    := update.expected_file_name({name = program.slug}, version, platform, context.temp_allocator)
+	return {
+		.version, .platform, .file, channel = program.channel,
+		size = asset_size(source.assets, file), sha256 = asset_digest(source.assets, file),
+	}
+}
+
+@(private)
+valid_selection :: proc(program: Suite_Program, source: Program_Release) -> bool {
+	// Bound the duplicate scan. The largest producer also publishes beta feeds and separate notices.
+	ASSET_LIMIT :: 128
+	if json.array_len(&source.assets) > ASSET_LIMIT do return false
+
+	for asset in json.array_slice(&source.assets) {
+		name := json.text(asset, "name")
+		if name == "" || asset_digest(source.assets, name) == "" do return false
+	}
+
+	for platform in update.PLATFORMS {
+		binary := snapshot_program(program, source, platform)
+		if binary.size < update.MIN_BINARY || binary.size > update.MAX_BINARY || binary.sha256 == "" do return false
+		manifest := update.manifest_name(platform, program.channel, context.temp_allocator)
+		if asset_digest(source.assets, manifest) == "" || asset_digest(source.assets, fmt.temp("{}.sig", manifest)) == "" do return false
+		if platform == WINDOWS_PLATFORM && program.slug == "tower" {
+			if !tower_licence_available(source, binary.version) do return false
+			continue
+		}
+		archive := platform == LINUX_PLATFORM ?fmt.temp("{}.tar.gz", binary.file): fmt.temp("{}.zip", strings.trim_suffix(binary.file, ".exe"))
+		if asset_digest(source.assets, archive) == "" do return false
+	}
+
+	return true
+}
+
+@(private)
+select_releases :: proc() -> (sources: []Program_Release, ok: bool) {
+	sources = memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or { return }
+
+	for program, index in PROGRAMS {
+		source, found := latest_program_release(fmt.temp("{}/{}", OWNER, program.repository), program.slug)
+		if !found || !valid_selection(program, source) {
+			fmt.eprintln("snapshot: {} has no complete stable release", program.slug)
+			return
+		}
+		sources[index] = source
+	}
+
+	return sources, true
+}
+
+@(private)
+snapshot_text :: proc(sources: []Program_Release) -> string {
+	builder := strings.builder_make(0, context.temp_allocator)
+	writer  := json.writer_make(&builder)
+	_        = json.write_array_begin(&writer)
+
+	for source, index in sources {
+		program := PROGRAMS[index]
+		_        = json.write_object_begin(&writer)
+		_ = json.write_key(&writer, "slug"); _ = json.write_string(&writer, program.slug)
+		_ = json.write_key(&writer, "channel"); _ = json.write_string(&writer, program.channel)
+		_ = json.write_key(&writer, "tag_name"); _ = json.write_string(&writer, source.tag)
+		_ = json.write_key(&writer, "assets"); _ = json.write_value(&writer, source.assets)
+		_ = json.write_object_end(&writer)
+	}
+
+	_ = json.write_array_end(&writer)
+	return strings.to_string(&builder)
+}
+
+@(private)
+parse_snapshot :: proc(text: string) -> (sources: []Program_Release, ok: bool) {
+	value, problem := json.parse(text, allocator = context.temp_allocator)
+	if problem.kind != .None do return
+	rows, array := json.as_array(value)
+	if !array || len(rows) != len(PROGRAMS) do return
+	sources = memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or { return }
+
+	// Catalogue order is fixed. Checking each position also excludes duplicates and unknown products.
+	for program, index in PROGRAMS {
+		row     := rows[index]
+		channel := json.get(row, "channel") or_return
+		channel_name := json.as_string(channel) or_return
+		if json.text(row, "slug") != program.slug || channel_name != program.channel do return
+		source, found := program_release_from_value(fmt.temp("{}/{}", OWNER, program.repository), program.slug, row)
+		if !found || !valid_selection(program, source) do return
+		sources[index] = source
+	}
+
+	return sources, true
+}
+
+@(private)
+read_snapshot :: proc(path: string) -> (sources: []Program_Release, ok: bool) {
+	data, loaded := fsx.read_all(path, context.temp_allocator, max_size = SNAPSHOT_LIMIT)
+	if loaded { sources, ok = parse_snapshot(string(data)) }
+	if !ok do fmt.eprintln("snapshot: {} is missing or invalid", path)
+	return
+}
+
+@(private)
+same_release :: proc(before, after: Program_Release) -> bool {
+	if before.tag != after.tag || json.array_len(&before.assets) != json.array_len(&after.assets) do return false
+
+	for asset in json.array_slice(&before.assets) {
+		name := json.text(asset, "name")
+		if asset_digest(before.assets, name) != asset_digest(after.assets, name) ||
+		json.integer(asset, "size") != asset_size(after.assets, name) do return false
+	}
+
+	return true
+}
+
+@(private)
+run_snapshot :: proc(args: []string) -> cli.Exit {
+	if len(args) != 1 || args[0] == "" do return .Usage
+	sources, ok := select_releases()
+	if !ok do return .Failed
+	text := snapshot_text(sources)
+	if len(text) > SNAPSHOT_LIMIT || os.write_entire_file(args[0], transmute([]u8) text) != .None {
+		return toolbox.done(fmt.temp("snapshot: cannot write {}", args[0]))
+	}
+	return .Done
+}

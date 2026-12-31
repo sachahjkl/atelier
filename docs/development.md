@@ -144,19 +144,43 @@ The private key (the file's text) is the repository's secret `UPDATE_SIGNING_KEY
 
 ## A program in the suite
 
-A program joins the suite with one line in `tools/ateliertool/programs.fm`. Its release must have:
+Register each program and its public update key in `tools/ateliertool/programs.fm`. Its release must have:
 
-- the single file that its updater downloads, named by `update-<platform>.json` (or `update-<platform>-stable.json`);
-- a Linux archive `<slug>-<version>-linux-x64.tar.gz` whose files beside the program are its licences;
+- the standalone executable and signed `update-<platform>.json` with its `.sig` (Tower uses `update-<platform>-stable.json`);
+- a Linux archive `<slug>-<version>-linux-x64.tar.gz` with the signed executable and common licences;
+- a Windows archive `<slug>-<version>-windows-x64.zip` with the signed executable, notices and companion files.
+  Tower has no ZIP. From 0.116.0, Tower publishes `LICENSE-Agility-SDK.txt` separately;
 - `assets/logo_64.png` in its repository at the release's tag;
 - `--install` and `--status` from Trame's `trame:setup`; `Setup_Options.quit` too, so that atelier closes the program
   cleanly before it installs it (without it, atelier ends the program's process).
 
 ## A release
 
-`ateliertool ship patch` (or `minor`, `major`) assembles the changelog's fragments, commits, tags and pushes. The tag
-starts `.github/workflows/release.yml`: on Linux and on Windows, `ateliertool package <tag>`, then the GitHub release
-with both files.
+`ateliertool ship patch` (or `minor`, `major`) assembles the changelog fragments, commits, tags and pushes.
+A tag push starts `.github/workflows/release.yml`. Refresh calls the same workflow with its new tag.
+To test both platforms without signing or publishing, run **Release** manually.
+
+The workflow selects the nine stable versions once. Its snapshot records each product, channel, tag and every
+GitHub asset's name, size, SHA-256 and upload state. Every asset must have the state `uploaded`.
+Both jobs download the same artifact by ID and build the same Atelier commit.
+Each job checks the embedded catalogue and reads back each executable before signing. The snapshot stays in Actions.
+
+To reproduce the unsigned check, use a clean output directory for each platform:
+
+1. Run `./build/ateliertool snapshot build/snapshot.json` once with an authenticated `gh`.
+2. Copy that exact file to `build/snapshot.json` on both builders.
+3. On Linux, run `nix develop --command ./build/ateliertool package --snapshot build/snapshot.json`.
+4. On Windows, run `./build/ateliertool.exe package --snapshot build/snapshot.json`.
+5. Copy each builder's `build/dist` contents into `dist/linux` or `dist/windows` on the checking machine.
+6. Run `./build/ateliertool check-release build/snapshot.json dist/linux dist/windows` with an authenticated `gh`.
+
+Without a tag, `package --snapshot` always builds an unsigned trial. Plain `package` selects current releases locally.
+For a signed release, the workflow uses `package <tag> --snapshot build/snapshot.json` and appends the same tag
+to `check-release`. Only the signing steps receive the signing key.
+
+The check requires both packages, their exact catalogues and checksums, and, for a tag, both signed update manifests.
+It reads the nine stable releases again. If a tag or asset changed, restart the entire workflow with a new selection.
+A signed release must advance Atelier's stable version. The publication job only creates a release for a new tag.
 
 ## The pictures
 

@@ -1,0 +1,135 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+archive :: #import "trame:archive"
+cli :: #import "trame:cli"
+fsx :: #import "trame:fsx"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+atelier_update :: #import "../../src/update"
+bundle_format :: #import "../../src/bundle_format"
+
+@(private)
+check_catalogue :: proc(path, platform: string, sources: []Program_Release) -> (data: []u8, ok: bool) {
+	if len(sources) != len(PROGRAMS) || platform != LINUX_PLATFORM && platform != WINDOWS_PLATFORM do return
+	index, problem := archive.open_as(path, .Zip, strict = true)
+	if problem != .None do return
+	defer archive.index_destroy(&index)
+	manifest_entry := archive.find(&index, bundle_format.MANIFEST)
+	if manifest_entry == nil || manifest_entry.packed > bundle_format.BUNDLE_MANIFEST_LIMIT do return
+	data, problem = archive.read(&index, bundle_format.MANIFEST, limit = bundle_format.BUNDLE_MANIFEST_LIMIT, allocator = context.temp_allocator)
+	if problem != .None do return
+	value, error := json.parse(string(data), allocator = context.temp_allocator)
+	if error.kind != .None || json.integer(value, "schema") != bundle_format.SCHEMA || json.text(value, "platform") != platform do return
+	rows := json.array(value, "programs")
+	if json.array_len(&rows) != len(PROGRAMS) do return
+
+	for row, position in json.array_slice(&rows) {
+		program    := PROGRAMS[position]
+		expected   := snapshot_program(program, sources[position], platform)
+		executable := platform == WINDOWS_PLATFORM ?fmt.temp("{}.exe", program.slug): program.slug
+		member     := fmt.temp("{}/{}", program.slug, executable)
+		if json.text(row, "slug") != program.slug || json.text(row, "name") != program.name ||
+		json.text(row, "repository") != fmt.temp("https://github.com/{}/{}", OWNER, program.repository) ||
+		json.text(row, "version") != expected.version || json.text(row, "file") != member ||
+		json.integer(row, "size") != expected.size || json.text(row, "sha256") != expected.sha256 {
+			fmt.eprintln("catalogue: {} does not match {} {}", path, program.slug, expected.version)
+			return
+		}
+		// Read one executable at a time. Never retain all nine in the temporary allocator.
+		bytes, read_error := archive.read(&index, member, limit = expected.size)
+		if read_error != .None do return
+		defer memory.free(bytes, context.allocator)
+		if !program_matches(expected, bytes) {
+			fmt.eprintln("catalogue: {} differs from the selected executable in {}", member, path)
+			return
+		}
+	}
+
+	return data, true
+}
+
+@(private = "file")
+check_package :: proc(directory, version, platform: string, sources: []Program_Release, signed: bool) -> bool {
+	// Each directory holds Atelier, its checksum and catalogue. Releases add the update manifest and signature.
+	BASE\    _FILES :: 3
+	SIGNATURE_FILES :: 2
+	entries := os.read_directory(directory, context.temp_allocator) or { return false }
+	if len(entries) != BASE_FILES + (signed ?SIGNATURE_FILES: 0) do return false
+	product   := atelier_update.PRODUCT
+	name      := update.expected_file_name(product, version, platform, context.temp_allocator)
+	path      := fmt.temp("{}/{}", directory, name)
+	catalogue := check_catalogue(path, platform, sources) or_return
+	sidecar   := fmt.temp("{}/atelier-{}-{}.json", directory, version, platform)
+	published := fsx.read_all(sidecar, context.temp_allocator, max_size = bundle_format.BUNDLE_MANIFEST_LIMIT) or_return
+	if !memory.bytes_equal(catalogue, published) do return false
+	data := fsx.read_all(path, context.allocator, max_size = product.max_binary) or_return
+	defer memory.free(data, context.allocator)
+	if !update.is_program(data, platform) do return false
+	digest   := update.sha256_hex(data, context.temp_allocator)
+	line     := fmt.temp("{}  {}\n", digest, name)
+	checksum := fsx.read_all(fmt.temp("{}.sha256", path), context.temp_allocator, max_size = i64(len(line))) or_return
+	if string(checksum) != line do return false
+	if !signed do return true
+	manifest_path := fmt.temp("{}/{}", directory, update.manifest_name(platform, "", context.temp_allocator))
+	text      := fsx.read_all(manifest_path, context.temp_allocator, max_size = update.MAX_MANIFEST) or_return
+	signature := fsx.read_all(fmt.temp("{}.sig", manifest_path), context.temp_allocator, max_size = update.MAX_SIGNATURE_TEXT) or_return
+	manifest  := update.verify(product, text, string(signature), { .platform }, context.temp_allocator) or { return false }
+	return manifest.version == version && manifest.file == name && manifest.sha256 == digest && manifest.size == i64(len(data))
+}
+
+@(private)
+check_packages :: proc(linux, windows, version: string, sources: []Program_Release, signed: bool) -> bool {
+	for directory, position in ([]string { linux, windows }) {
+		platform := position == 0 ?LINUX_PLATFORM: WINDOWS_PLATFORM
+		if !check_package(directory, version, platform, sources, signed) {
+			fmt.eprintln("check-release: incomplete or inconsistent {} package in {}", platform, directory)
+			return false
+		}
+	}
+
+	return true
+}
+
+@(private)
+new_release_tag :: proc(tag, current: string) -> bool {
+	if !strings.has_prefix(tag, "v") || !strings.has_prefix(current, "v") do return false
+	order := update.version_compare(tag[1:], current[1:]) or { return false }
+	return order > 0
+}
+
+@(private)
+run_check_release :: proc(args: []string) -> cli.Exit {
+	// The tag distinguishes a signed publication from a manual check of both unsigned packages.
+	REQUIRED_PATHS :: 3
+	if len(args) < REQUIRED_PATHS || len(args) > REQUIRED_PATHS + 1 do return .Usage
+	signed  := len(args) > REQUIRED_PATHS
+	version := toolbox.project_version(project())
+	if !update.version_valid(version) || signed && args[REQUIRED_PATHS] != fmt.temp("v{}", version) {
+		return toolbox.done("check-release: the tag must match the source version")
+	}
+	sources, loaded := read_snapshot(args[0])
+	if !loaded || !check_packages(args[1], args[2], version, sources, signed) do return .Failed
+	if signed {
+		current, found := latest_tag(fmt.temp("{}/atelier", OWNER))
+		if !found || !new_release_tag(args[REQUIRED_PATHS], current) {
+			return toolbox.done("check-release: cannot confirm that Atelier advances the published stable version")
+		}
+	}
+	// Check upstream last. An asset can change even when its tag stays the same.
+	current, found := select_releases()
+	if !found do return .Failed
+
+	for source, index in sources {
+		if !same_release(source, current[index]) {
+			return toolbox.done(fmt.temp("check-release: {} changed since selection; restart the release", PROGRAMS[index].slug))
+		}
+	}
+
+	return .Done
+}

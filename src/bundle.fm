@@ -22,8 +22,6 @@ SCHEMA :: bundle_format.SCHEMA
 // The cap for logos and the macOS manifest. The Linux and Windows manifest and notices have separate budgets.
 SMALL_FILE_LIMIT :: 16 << 20
 
-// Leave space for formatted JSON with up to 16 programs and their notice and companion paths.
-@(private) BUNDLE_MANIFEST_LIMIT :: 256 << 10
 // Windows currently carries a toolkit DLL and a console launcher beside a program.
 @(private) BUNDLE_BESIDE_LIMIT :: 16
 
@@ -89,7 +87,7 @@ bundle_open :: proc(path: string, strict: bool = false) -> (b: ^Bundle, err: Bun
 		memory.free(b)
 		return nil, .No_Bundle
 	}
-	manifest_limit := i64(MACOS ?SMALL_FILE_LIMIT: BUNDLE_MANIFEST_LIMIT)
+	manifest_limit := i64(MACOS ?SMALL_FILE_LIMIT: bundle_format.BUNDLE_MANIFEST_LIMIT)
 	#if !MACOS {
 		source := archive.find(&b.index, MANIFEST)
 		if source != nil && source.packed > manifest_limit {
@@ -120,7 +118,7 @@ bundle_destroy :: proc(b: ^Bundle) {
 // needs to install it.
 bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	#if !MACOS {
-		if len(data) > BUNDLE_MANIFEST_LIMIT do return false
+		if len(data) > bundle_format.BUNDLE_MANIFEST_LIMIT do return false
 	}
 	if b.arena.backing.procedure == nil { b.arena = memory.growing_arena_make(context.allocator) }
 	arena_alloc := memory.allocator(&b.arena)

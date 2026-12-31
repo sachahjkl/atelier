@@ -1,0 +1,122 @@
+#+build !darwin
+#module ateliertool
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:strings"
+bundle_format :: #import "../../src/bundle_format"
+fsx :: #import "trame:fsx"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+
+@(private)
+Program_Release :: struct {
+	tag, base, directory: string,
+	assets: json.Array,
+}
+
+// Read the tag and asset digests from the same published stable release.
+@(private)
+latest_program_release :: proc(repo, slug: string) -> (release: Program_Release, ok: bool) {
+	text, code := toolbox.capture({"gh", "api", fmt.temp("repos/{}/releases/latest", repo), "--jq",
+			`{tag_name, assets: [.assets[] | {name, digest, size, state}]}`})
+	if code != 0 do return
+	return parse_program_release(repo, slug, text)
+}
+
+@(private)
+parse_program_release :: proc(repo, slug, text: string) -> (release: Program_Release, ok: bool) {
+	value, problem := json.parse(text, allocator = context.temp_allocator)
+	if problem.kind != .None do return
+	return program_release_from_value(repo, slug, value)
+}
+
+@(private)
+program_release_from_value :: proc(repo, slug: string, value: json.Value) -> (release: Program_Release, ok: bool) {
+	tag     := json.text(value, "tag_name")
+	version := strings.trim_prefix(tag, "v")
+	if tag == version || !update.version_valid(version) do return
+	return {
+		.tag, assets = json.array(value, "assets"),
+		base      = fmt.temp("https://github.com/{}/releases/download/{}", repo, tag),
+		directory = fmt.temp("{}/{}-{}", DOWNLOADS, slug, version),
+	}, true
+}
+
+@(private)
+asset_digest :: proc(assets: json.Array, name: string) -> string {
+	result := ""
+
+	for asset in json.array_slice(&assets) {
+		if json.text(asset, "name") != name do continue
+		// A pending upload can already have both a size and a digest.
+		if json.text(asset, "state") != "uploaded" || json.integer(asset, "size") <= 0 do return ""
+		digest := json.text(asset, "digest")
+		if result != "" || !strings.has_prefix(digest, "sha256:") do return ""
+		result = strings.trim_prefix(digest, "sha256:")
+		if !bundle_format.sha256_ok(result) do return ""
+	}
+
+	return result
+}
+
+@(private)
+fetch_asset :: proc(release: Program_Release, name: string, required_digest := "") -> (path: string, ok: bool) {
+	digest := asset_digest(release.assets, name)
+	if digest == "" || required_digest != "" && digest != required_digest {
+		fmt.eprintln("bundle: {}: missing, incomplete or mismatched asset {}", release.base, name)
+		return
+	}
+	path = fmt.temp("{}/{}", release.directory, name)
+	if why := toolbox.download_pinned(fmt.temp("{}/{}", release.base, name), path, digest, quiet = true); why != "" {
+		fmt.eprintln("bundle: {}", why)
+		return
+	}
+	return path, true
+}
+
+@(private)
+verify_manifest :: proc(program: Suite_Program, tag, platform, text, signature: string) -> (manifest: update.Manifest, ok: bool) {
+	product := update.Product {
+		name = program.slug, public_key = program.public_key,
+		sign_context = fmt.temp("{}-update-v1\n", program.slug),
+	}
+	manifest, problem := update.verify(product, transmute([]u8) text, signature, {.platform, channel = program.channel}, context.temp_allocator)
+	if problem != .None {
+		fmt.eprintln("bundle: {} {} {}: {}", program.slug, tag, platform, update.error_text(problem))
+		return
+	}
+	if tag != fmt.temp("v{}", manifest.version) {
+		fmt.eprintln("bundle: {} {}: signed version {} differs from {}", program.slug, platform, manifest.version, tag)
+		return
+	}
+	return manifest, true
+}
+
+@(private)
+fetch_manifest :: proc(program: Suite_Program, release: Program_Release, platform: string) -> (update.Manifest, bool) {
+	name := update.manifest_name(platform, program.channel, context.temp_allocator)
+	// Keep the signed bytes, including the final newline. The asset digest also binds a cached
+	// pair to this release when a publisher replaces assets without changing the tag.
+	path, found := fetch_asset(release, name)
+	if !found do return {}, false
+	signature_path, paired := fetch_asset(release, fmt.temp("{}.sig", name))
+	if !paired do return {}, false
+	text, loaded := fsx.read_all(path, context.temp_allocator, max_size = update.MAX_MANIFEST)
+	if !loaded do return {}, false
+	signature, read := fsx.read_all(signature_path, context.temp_allocator, max_size = update.MAX_SIGNATURE_TEXT)
+	if !read do return {}, false
+	manifest, verified := verify_manifest(program, release.tag, platform, string(text), string(signature))
+	if !verified do return {}, false
+	// Windows also consumes the Linux executable from the TAR, without downloading it separately.
+	if asset_digest(release.assets, manifest.file) != manifest.sha256 || asset_size(release.assets, manifest.file) != manifest.size {
+		fmt.eprintln("bundle: {} differs from its signed size or digest", manifest.file)
+		return {}, false
+	}
+	return manifest, true
+}
+
+@(private)
+program_matches :: proc(manifest: update.Manifest, data: []u8) -> bool {
+	return update.check_binary(manifest, data) == .None && update.is_program(data, manifest.platform)
+}

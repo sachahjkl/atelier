@@ -53,7 +53,9 @@ commands :: proc() -> []toolbox.Command {
 		r := release.commands({ project = p, dist = DIST, check = proc() -> cli.Exit { return toolbox.ended(toolbox.program_check(build_options())) } })
 		_ = collections.append_slice(&list, []toolbox.Command {
 				{name = "bundle", usage = "[linux-x64|windows-x64] [--out file]: the programs' latest releases, checked, in build/bundle-<platform>.zip", run = run_bundle},
-				{name = "package", usage = "[version]: build/dist/atelier-<version>-<platform>: the release build with this platform's bundle after it, its .sha256, and its update manifest signed by $UPDATE_SIGNING_KEY (a release, with its version, needs the key)", run = run_package},
+				{name = "snapshot", usage = "<file>: select the stable releases and assets for both platforms", run = run_snapshot},
+				{name = "package", usage = "[version] [--snapshot file]: build this platform's package; a version requires the signing key", run = run_package},
+				{name = "check-release", usage = "<snapshot> <linux-dir> <windows-dir> [tag]: check both packages and current stables; a tag requires signatures", run = run_check_release},
 				{ name = "update", usage = "keygen <file> | pubkey | manifest <file> <version> - <out> | verify <manifest> -: atelier's update key and manifests", run = proc(args: []string) -> cli.Exit { return toolbox.update_command(atelier_update.PRODUCT, args) } },
 				{name = "behind", usage = "[--fragment]: whether the latest atelier carries each program's latest release (exit 3 when not; --fragment writes the changelog's fragment)", run = run_behind},
 				r[1], r[2],

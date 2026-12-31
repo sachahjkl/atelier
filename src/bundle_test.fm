@@ -83,10 +83,15 @@ licences_refuse_manifests_over_structural_limits :: proc(t: ^testing.T) {
 	too_many_programs := bundle_format.marshal_manifest(manifest, context.temp_allocator)
 	manifest.programs  = programs[:1]
 	published         := bundle_format.marshal_manifest(manifest, context.temp_allocator)
-	// Whitespace alone must not bypass the manifest cap.
-	padding   := strings.repeat(" ", BUNDLE_MANIFEST_LIMIT, context.temp_allocator) or_else ""
-	too_large := fmt.temp("{}{}", published, padding)
-	programs[0].beside   = beside[:]
+	// Keep the JSON valid at the exact limit and one byte over it.
+	padding       := strings.repeat(" ", bundle_format.BUNDLE_MANIFEST_LIMIT - len(published), context.temp_allocator) or_else ""
+	at\    _limit := fmt.temp("{}{}", published, padding)
+	path_at_limit := bundle_write(t, dir, at_limit, program)
+	accepted, read_error := bundle_open(path_at_limit)
+	bundle_destroy(accepted)
+	testing.expect_value(t, read_error, Bundle_Error.None)
+	too_large         := fmt.temp("{} ", at_limit)
+	programs[0].beside = beside[:]
 	too_many_companions := bundle_format.marshal_manifest(manifest, context.temp_allocator)
 
 	for text in ([]string { too_many_programs, too_large, too_many_companions }) {
