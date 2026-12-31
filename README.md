@@ -31,7 +31,7 @@ On an Apple Silicon Mac, Atelier links to each disk image and its SHA-256 file.
 | [Ardoise](https://ardoise.froment.software/) | Terminal |
 | [Tower](https://tower.froment.software/) | Coding agent client |
 
-Each release of Atelier carries the latest release of each program. Its notes say which versions.
+Atelier selects the same nine versions for all three systems. The release notes list the versions.
 
 ## Download on Mac
 

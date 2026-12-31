@@ -170,17 +170,22 @@ Register each program and its public update key in `tools/ateliertool/programs.f
 
 ## A release
 
-The daily **Refresh** workflow checks the published program versions and Mac pins. It has read access only.
+The daily **Refresh** workflow checks the published program versions and Mac pins when `master` matches the stable release.
+It has read access only. Its snapshot stays in the job.
 If a program changes, review its stable release, disk image, checksum and licences. Update `src/downloads/releases.fm`.
 Run `./build/ateliertool behind --fragment` to prepare a changelog entry. Commit the reviewed changes.
 
-Run `./build/ateliertool ship minor` to prepare the local commit and signed tag with Git signing enabled.
+Preview the changelog with `./build/ateliertool ship minor --dry-run`.
+Enable Git signing for commits and tags. Run `./build/ateliertool ship minor` from a clean checkout.
+After the checks pass, `ship` creates a local release commit and annotated tag. It pushes neither.
 Push the release commit to `master` first. Wait for branch CI and Apple Silicon to pass on that exact commit.
 Run **Release** manually on `master` to check the unsigned packages and the tested Apple Silicon artifact.
 Verify the tag and both installer contents. Push only the matching signed tag to start publication.
 
-The workflow selects the nine stable versions once. Its snapshot records each product, channel, tag and every
-GitHub asset's name, size, SHA-256 and upload state. Every asset must have the state `uploaded`.
+Each Release run selects the nine stable versions once against the reviewed Mac pins.
+The tag run verifies its own snapshot. Approval from a manual run does not carry over.
+The snapshot records each product, channel and tag. It lists each GitHub asset's name, size, SHA-256 and upload state.
+Every asset must have the state `uploaded`.
 Both jobs download the same artifact by ID and build the same Atelier commit.
 Each job checks the embedded catalogue and reads back each executable before signing. The snapshot stays in Actions.
 

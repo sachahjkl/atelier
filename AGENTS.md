@@ -1,7 +1,8 @@
 # atelier
 
-The suite of Froment Software's desktop programs as one download, in Formula, on the `ext/trame` submodule
-(Trame, collections `trame` and `vendor`). The release is the atelier program with a zip of the programs written after it.
+Atelier helps people choose and install Froment Software's desktop programs. It uses Formula and the `ext/trame`
+submodule (collections `trame` and `vendor`). Linux and Windows append a ZIP of the programs to the executable.
+On Apple Silicon, the public app links to disk images and checksums. Local catalogues support private inspection.
 
 Read first: [README.md](README.md), [src/md/README.md](src/md/README.md), [docs/development.md](docs/development.md).
 
@@ -18,18 +19,22 @@ Every step is a command of `tools/ateliertool` (`help` lists them). Build it onc
 - `build [release]` builds `build/atelier` (`build.sh` / `build.bat` are shortcuts). That build carries no programs:
   `build/atelier --bundle build/bundle-linux-x64.zip` reads them from a bundle.
 - `bundle [platform]` downloads the programs' latest releases, checks them, and writes `build/bundle-<platform>.zip`.
-- `package [version]` writes the release file: the release build with this system's bundle after it.
+- `snapshot <file>` checks the nine stable releases against the Mac download pins.
+- On Linux and Windows, `package [version] --snapshot <file>` builds the installer from that selection.
 - `build`, `test` and `check` are the toolkit's (`toolbox.build_commands`). `check`: the changelog's fragments and the
   roadmap, the scopes, the French catalogue, `formula check` (this system and Windows), the tool, the tests, a release
   build.
-- `shots` makes the pictures, `ship <patch|minor|major|x.y.z>` a release, `site build` the site, `changelog new` a fragment,
+- `ship <patch|minor|major|x.y.z>` prepares a local commit and tag. Push the commit first.
+  Wait for CI, Apple Silicon and the manual Release check on the exact commit before pushing the signed tag.
+- `shots` makes the pictures, `site build` the site, `changelog new` a fragment,
   `i18n` the catalogues, `logo` the logo's files.
 - Linux: `nix develop` first (`flake.nix`).
 
 ## Rules
 
-- A program of the suite is a line of `tools/ateliertool/programs.fm`. It must install itself with `--install` and
-  answer `--status` (Trame's `trame:setup`). atelier never installs a program in its own way.
+- Keep the Mac download pins in `src/downloads/releases.fm` consistent with `tools/ateliertool/programs.fm`.
+  On Linux and Windows, each program installs itself with `--install` and answers `--status` (`trame:setup`).
+  On Mac, the person installs the app in Finder. A local signature cannot approve an automatic installation.
 - What more than one program needs goes in trame, generic, with its docs, test and changelog fragment; atelier then
   points to the toolkit's new tag.
 - What changed is one fragment in `changelog.d/` (its README), never an edit of `CHANGELOG.md`.

@@ -51,7 +51,10 @@ commands :: proc() -> []toolbox.Command {
 		_ = collections.append(&list, catalogue_command())
 	}
 	#if target.OS != .Darwin {
-		r := release.commands({ project = p, dist = DIST, check = proc() -> cli.Exit { return toolbox.ended(toolbox.program_check(build_options())) } })
+		r := release.commands({
+				project = p, dist = DIST, prepare_only = true,
+				check = proc() -> cli.Exit { return toolbox.ended(toolbox.program_check(build_options())) },
+			})
 		_ = collections.append_slice(&list, []toolbox.Command {
 				{name = "bundle", usage = "[linux-x64|windows-x64] [--out file]: the programs' latest releases, checked, in build/bundle-<platform>.zip", run = run_bundle},
 				{name = "snapshot", usage = "<file>: select the stable releases and assets for both platforms", run = run_snapshot},

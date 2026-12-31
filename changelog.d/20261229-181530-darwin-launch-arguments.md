@@ -1,3 +1,3 @@
 type: Fixed
 
-**Finder startup**: Atelier opens its catalogue from Finder when macOS supplies a launch argument.
+**Finder startup**: When you open Atelier from Finder, the public app shows Downloads even if macOS passes a process serial number.

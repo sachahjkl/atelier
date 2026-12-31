@@ -130,12 +130,19 @@ invalidate the link between the version and the bytes already installed.
 
 A Linux or Windows installer has a catalogue and a signed update manifest. The Mac app has nine download pins.
 A new stable program can change all three. Refresh checks the current stable release daily. It reports differences
-and checks the public pins. It has read access only. A maintainer can prepare a fragment with `ateliertool behind --fragment`.
+and checks the public pins. It has read access only. Its local snapshot cannot approve a new release.
+The maintainer reviews the pins and licences before preparing a fragment with `ateliertool behind --fragment`.
 
 The release commit must include reviewed Mac pins. Its push to `master` must start branch CI and Apple Silicon.
 A push with the workflow token starts neither workflow. An automatic patch tag can therefore name an untested commit.
-Keep release preparation local until the maintainer pushes the commit. Push its signed tag only after both workflows succeed.
-The published DMG must come from the successful Apple Silicon run for that commit.
+`ateliertool ship` uses Trame's `prepare_only` option to create the release commit and annotated tag locally.
+The maintainer enables Git signing and pushes only the commit to `master`. The tag starts publication, so it must wait
+for both workflows and the manual Release check of the installers and Apple Silicon DMG on that exact commit.
+Publish the tested DMG. Rebuilding it at tag time loses the link to the tested app.
+
+Each Release run selects one snapshot against the reviewed pins. Both installer jobs use that same artifact by ID.
+Publication requires a fresh comparison with the stable releases. If an asset changes, discard the selection and
+repeat verification. Approval applies only to the snapshot and artifacts checked in the same attempt.
 
 ## The install of one program
 
