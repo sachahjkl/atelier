@@ -123,8 +123,12 @@ their executable bytes against the snapshot. A standalone local bundle can still
 Before publication, check both downloaded packages, their external catalogues, checksums and signed updates.
 A manual run checks unsigned packages on both platforms. Read the nine stable releases again after checking the
 packages. A different tag or asset requires a new run. GitHub has no atomic transaction across repositories:
-a stable can still change after the last read. Create a new release only. Replacing an existing release would
-invalidate the link between the version and the bytes already installed.
+a stable can still change after the last read.
+
+Publish all three platforms in one new release. Read every page of the authenticated release list before creation.
+A draft, prerelease or published release for the same tag blocks creation. Drafts for other tags stay untouched.
+Stop if the list cannot be read. Recheck the tag object immediately before creation: the same tag name can point
+to a different object even if the commit is unchanged.
 
 ## Keep the catalogue and installers on the same releases
 
@@ -140,9 +144,13 @@ The maintainer enables Git signing and pushes only the commit to `master`. The t
 for both workflows and the manual Release check of the installers and Apple Silicon DMG on that exact commit.
 Publish the tested DMG. Rebuilding it at tag time loses the link to the tested app.
 
-Each Release run selects one snapshot against the reviewed pins. Both installer jobs use that same artifact by ID.
+Each Release run selects one snapshot against the reviewed pins. Each checkout must match the event commit.
+Both installer jobs use the same snapshot by ID. An empty ID can make the download action fetch every artifact,
+so validate the IDs before any download. Publication uses the installer and notes IDs from verification.
+Verify the Apple Silicon image before uploading it for publication. Check its digest again before creation.
 Publication requires a fresh comparison with the stable releases. If an asset changes, discard the selection and
-repeat verification. Approval applies only to the snapshot and artifacts checked in the same attempt.
+repeat verification. Approval applies only to artifacts checked in the same attempt. A manual run cannot sign
+or publish, even when it runs on a tag.
 
 ## The install of one program
 

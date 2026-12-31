@@ -186,7 +186,7 @@ Each Release run selects the nine stable versions once against the reviewed Mac 
 The tag run verifies its own snapshot. Approval from a manual run does not carry over.
 The snapshot records each product, channel and tag. It lists each GitHub asset's name, size, SHA-256 and upload state.
 Every asset must have the state `uploaded`.
-Both jobs download the same artifact by ID and build the same Atelier commit.
+Both installer jobs download the same snapshot by ID. Every checkout must match the event commit.
 Each job checks the embedded catalogue and reads back each executable before signing. The snapshot stays in Actions.
 
 To reproduce the unsigned check, use a clean output directory for each platform:
@@ -198,19 +198,23 @@ To reproduce the unsigned check, use a clean output directory for each platform:
 5. Copy each builder's `build/dist` contents into `dist/linux` or `dist/windows` on the checking machine.
 6. Run `./build/ateliertool check-release build/snapshot.json dist/linux dist/windows` with an authenticated `gh`.
 
-Without a tag, `package --snapshot` always builds an unsigned trial. Plain `package` selects current releases locally.
+Without a tag argument, `package --snapshot` builds an unsigned trial. Plain `package` selects current releases locally.
+A manual Release run cannot sign or publish, even if you select a tag.
 For a signed release, the workflow uses `package <tag> --snapshot build/snapshot.json` and appends the same tag
 to `check-release`. Only the signing steps receive the signing key.
 
 The check requires both packages, their exact catalogues and checksums, and, for a tag, both signed update manifests.
 It reads the nine stable releases again. If a tag or asset changed, restart the entire workflow with a new selection.
-A signed release must advance Atelier's stable version. The publication job only creates a release for a new tag.
+A signed release must advance Atelier's stable version. Publication checks every page of the authenticated release list.
+Any release for the same tag, including a draft, blocks creation. Drafts for other tags stay untouched.
+If GitHub cannot list releases or the signed tag object changes, publication stops.
 
 The workflow also checks the signed tag against the source commit. It gets the DMG from the last successful
 Apple Silicon push for that commit. It verifies the archive digest and its single member. It records the image
-digest and checks the file again before publication. The release includes the Mac pair, both installers and
-their manifests, checksums and signatures. Keep `LICENSE-Agility-SDK.txt` beside the Windows executable.
-If publication stops, repeat verification in the same attempt as publication.
+digest and checks the file again before publication. Publication downloads only the artifact IDs from verification.
+One release includes the Mac pair, both installers and their manifests, checksums and signatures.
+Keep `LICENSE-Agility-SDK.txt` beside the Windows executable.
+If publication stops, rerun verification and publication in the same attempt.
 
 ## The pictures
 

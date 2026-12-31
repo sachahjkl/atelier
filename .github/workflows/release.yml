@@ -29,12 +29,11 @@ jobs:
       checks: read
     outputs:
       snapshot: ${{ steps.upload.outputs.artifact-id }}
-      commit: ${{ steps.source.outputs.commit }}
+      commit: ${{ steps.version.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
       tag-object: ${{ steps.version.outputs.tag-object }}
     steps:
       - uses: actions/checkout@v4
-        id: source
         with:
           submodules: recursive
           persist-credentials: false
@@ -48,7 +47,9 @@ jobs:
           version=$(sed -n 's/^APP_VERSION :: "\([^"]*\)"$/\1/p' src/main.fm)
           number='(0|[1-9][0-9]*)'
           [[ "$version" =~ ^$number\.$number\.$number$ ]]
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$GITHUB_SHA"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ -z "$TAG" ]]; then exit 0; fi
           test "$TAG" = "v$version"
@@ -92,6 +93,9 @@ jobs:
     needs: select
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env: &installer-artifacts
+      SNAPSHOT_ARTIFACT_ID: ${{ needs.select.outputs.snapshot }}
+      REQUIRED_ARTIFACT_IDS: SNAPSHOT_ARTIFACT_ID
     outputs:
       package: ${{ steps.upload.outputs.artifact-id }}
       notes: ${{ steps.notes.outputs.artifact-id }}
@@ -102,12 +106,32 @@ jobs:
           ref: ${{ needs.select.outputs.commit }}
           submodules: recursive
           persist-credentials: false
+      - &check-checkout
+        name: Require the selected source commit
+        env:
+          SELECTED_COMMIT: ${{ needs.select.outputs.commit }}
+        shell: bash
+        run: |
+          test "$SELECTED_COMMIT" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SELECTED_COMMIT"
+      - &check-downloads
+        name: Require artifact IDs
+        shell: bash
+        run: |
+          # An empty artifact-ids input can download every artifact in the run.
+          read -r -a artifacts <<< "${REQUIRED_ARTIFACT_IDS:?Missing required artifact names}"
+          for artifact in "${artifacts[@]}"; do
+            if [[ ! "${!artifact}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Missing or invalid artifact ID: $artifact" >&2
+              exit 1
+            fi
+          done
       - *setup-nix
       - *build-tool
       - &selection
         uses: actions/download-artifact@v4
         with:
-          artifact-ids: ${{ needs.select.outputs.snapshot }}
+          artifact-ids: ${{ env.SNAPSHOT_ARTIFACT_ID }}
           merge-multiple: true
           path: build
 
@@ -120,13 +144,13 @@ jobs:
         run: nix develop --command ./build/ateliertool package --snapshot build/snapshot.json
 
       - name: Package and sign
-        if: env.TAG != ''
+        if: github.event_name == 'push'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: nix develop --command ./build/ateliertool package "$TAG" --snapshot build/snapshot.json
 
       - name: Prepare release notes
-        if: env.TAG != ''
+        if: github.event_name == 'push'
         run: |
           ./build/ateliertool notes "$TAG" > build/notes.md
           {
@@ -152,7 +176,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         id: notes
-        if: env.TAG != ''
+        if: github.event_name == 'push'
         with:
           name: release-notes-${{ github.run_attempt }}
           path: build/notes.md
@@ -163,10 +187,13 @@ jobs:
     needs: select
     runs-on: windows-2025
     timeout-minutes: 40
+    env: *installer-artifacts
     outputs:
       package: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - *checkout
+      - *check-checkout
+      - *check-downloads
       - uses: ./ext/trame/.github/actions/setup-formula
       - *selection
 
@@ -197,7 +224,7 @@ jobs:
         run: ./build/ateliertool.exe package --snapshot build/snapshot.json
 
       - name: Package and sign
-        if: env.TAG != ''
+        if: github.event_name == 'push'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: ./build/ateliertool.exe package $env:TAG --snapshot build/snapshot.json
@@ -226,12 +253,23 @@ jobs:
       contents: read
       actions: read
       checks: read
+    env:
+      SNAPSHOT_ARTIFACT_ID: ${{ needs.select.outputs.snapshot }}
+      LINUX_ARTIFACT_ID: ${{ needs.release.outputs.package }}
+      WINDOWS_ARTIFACT_ID: ${{ needs.windows.outputs.package }}
+      NOTES_ARTIFACT_ID: ${{ needs.release.outputs.notes }}
+      REQUIRED_ARTIFACT_IDS: SNAPSHOT_ARTIFACT_ID LINUX_ARTIFACT_ID WINDOWS_ARTIFACT_ID${{ github.event_name == 'push' && ' NOTES_ARTIFACT_ID' || '' }}
     outputs:
       attempt: ${{ steps.verify.outputs.attempt }}
+      linux: ${{ env.LINUX_ARTIFACT_ID }}
+      windows: ${{ env.WINDOWS_ARTIFACT_ID }}
+      notes: ${{ env.NOTES_ARTIFACT_ID }}
       macos: ${{ steps.apple-upload.outputs.artifact-id }}
       macos-digest: ${{ steps.verify.outputs.macos-digest }}
     steps:
       - *checkout
+      - *check-checkout
+      - *check-downloads
       - name: Prepare the tested Apple Silicon download
         id: apple
         if: github.event_name == 'push' || github.ref == 'refs/heads/master'
@@ -240,29 +278,28 @@ jobs:
           name: Atelier
           version: ${{ needs.select.outputs.version }}
           commit: ${{ needs.select.outputs.commit }}
-      - uses: actions/upload-artifact@v4
-        id: apple-upload
-        if: github.event_name == 'push'
-        with:
-          name: atelier-macos-arm64-${{ github.run_attempt }}
-          path: ${{ steps.apple.outputs.directory }}/*
-          compression-level: 0
-          if-no-files-found: error
       - *setup-nix
       - *build-tool
       - *selection
       - &linux-package
         uses: actions/download-artifact@v4
         with:
-          artifact-ids: ${{ needs.release.outputs.package }}
+          artifact-ids: ${{ env.LINUX_ARTIFACT_ID }}
           merge-multiple: true
           path: dist/linux
       - &windows-package
         uses: actions/download-artifact@v4
         with:
-          artifact-ids: ${{ needs.windows.outputs.package }}
+          artifact-ids: ${{ env.WINDOWS_ARTIFACT_ID }}
           merge-multiple: true
           path: dist/windows
+      - &release-notes
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.NOTES_ARTIFACT_ID }}
+          merge-multiple: true
+          path: dist/notes
 
       - name: Verify the selected bytes and recheck all stable releases
         id: verify
@@ -272,49 +309,67 @@ jobs:
           VERSION: ${{ needs.select.outputs.version }}
         shell: bash
         run: |
-          if [[ -n "$MACOS_DIRECTORY" ]]; then
+          if [[ -n "$TAG" ]]; then
+            test -s dist/notes/notes.md
+          fi
+          if [[ -n "$TAG" || "$GITHUB_REF" == refs/heads/master ]]; then
             (
-              cd -- "$MACOS_DIRECTORY"
+              cd -- "${MACOS_DIRECTORY:?Missing tested Apple Silicon download}"
               image="atelier-$VERSION-macos-arm64.dmg"
-              sha256sum -- "$image" | cmp - "$image.sha256"
-              echo "macos-digest=$(cut -d' ' -f1 "$image.sha256")" >> "$GITHUB_OUTPUT"
+              checksum=$(sha256sum -- "$image")
+              printf '%s\n' "$checksum" | cmp - "$image.sha256"
+              echo "macos-digest=${checksum%% *}" >> "$GITHUB_OUTPUT"
             )
           fi
           ./build/ateliertool check-release build/snapshot.json dist/linux dist/windows ${TAG:+"$TAG"}
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: apple-upload
+        if: github.event_name == 'push'
+        with:
+          name: atelier-macos-arm64-${{ github.run_attempt }}
+          path: ${{ steps.apple.outputs.directory }}/*
+          compression-level: 0
+          if-no-files-found: error
 
   publish:
     name: Create a new release
-    needs: [select, release, windows, verify]
+    needs: [select, verify]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
+    env:
+      LINUX_ARTIFACT_ID: ${{ needs.verify.outputs.linux }}
+      WINDOWS_ARTIFACT_ID: ${{ needs.verify.outputs.windows }}
+      NOTES_ARTIFACT_ID: ${{ needs.verify.outputs.notes }}
+      MACOS_ARTIFACT_ID: ${{ needs.verify.outputs.macos }}
+      REQUIRED_ARTIFACT_IDS: LINUX_ARTIFACT_ID WINDOWS_ARTIFACT_ID NOTES_ARTIFACT_ID MACOS_ARTIFACT_ID
+      MACOS_DIGEST: ${{ needs.verify.outputs.macos-digest }}
     steps:
       # A retry of this job alone must not reuse a stale approval.
       - name: Require verification in this attempt
         env:
           VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
-        run: test "$VERIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+        shell: bash
+        run: |
+          test "$VERIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          [[ "$MACOS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+      - *check-downloads
       - *linux-package
       - *windows-package
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ needs.release.outputs.notes }}
-          merge-multiple: true
-          path: dist/notes
+      - *release-notes
 
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: ${{ needs.verify.outputs.macos }}
+          artifact-ids: ${{ env.MACOS_ARTIFACT_ID }}
           merge-multiple: true
           path: dist/macos
       - name: Create only, with the verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_OBJECT: ${{ needs.select.outputs.tag-object }}
-          MACOS_DIGEST: ${{ needs.verify.outputs.macos-digest }}
         shell: bash
         run: |
           image="atelier-${TAG#v}-macos-arm64.dmg"
@@ -323,6 +378,22 @@ jobs:
             printf '%s  %s\n' "$MACOS_DIGEST" "$image" | cmp - "$image.sha256"
             sha256sum --check --strict "$image.sha256"
           )
+          if ! exists=$(
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate |
+              jq -ser --arg tag "$TAG" '
+                if length == 0 or any(.[]; type != "array") or any(.[][]; (.tag_name | type) != "string")
+                then error("Invalid release list")
+                else any(.[][]; .tag_name == $tag) | tostring
+                end
+              '
+          ); then
+            echo "Cannot confirm that no release exists for $TAG." >&2
+            exit 1
+          fi
+          if [[ "$exists" != false ]]; then
+            echo "A release already exists for $TAG." >&2
+            exit 1
+          fi
           object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
           test "$object" = "${TAG_OBJECT:?Missing verified tag}"
           gh release create "$TAG" dist/linux/* dist/windows/* "dist/macos/$image" "dist/macos/$image.sha256" \
