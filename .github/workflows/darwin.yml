@@ -5,19 +5,9 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
-    inputs:
-      recipient:
-        description: Public age recipient for an encrypted private test image on master
-        type: string
-        required: false
-      catalogue:
-        description: Include the pinned development images for private review
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: darwin-${{ github.ref }}
@@ -25,7 +15,7 @@ concurrency:
 
 jobs:
   compiler:
-    name: Cross-compile Formula
+    name: Cross-compile Formula and verify notices
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -34,6 +24,19 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@942e4fcca1f1b13e99c3338903e95fa75ddec9b1 # v6.2.0
+      - name: Check that the generated notices match the source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Darwin compiler archive has no licence file. Use the same pin's full Nix package.
+          formula_package=$(cd ext/trame && nix build --no-link --print-out-paths .#formula)
+          tool="$RUNNER_TEMP/ateliertool"
+          "$formula_package/bin/formula" build --emit obj \
+            --collection trame=ext/trame/src --collection vendor=ext/trame/vendor \
+            tools/ateliertool -o "$tool.o"
+          cc -no-pie "$tool.o" -lm -ldl -lpthread -o "$tool"
+          test -s THIRD-PARTY-NOTICES
+          FORMULA_ROOT="$formula_package" "$tool" notices --check
       - uses: ./ext/trame/.github/actions/build-formula-darwin
         with:
           trame: ext/trame
@@ -55,8 +58,9 @@ jobs:
         id: app
         with:
           program: atelier
-      - name: Check the catalogue, offscreen wizard and native install transaction
+      - name: Check the catalogue, downloads window and native install transaction
         timeout-minutes: 20
+        shell: bash
         env:
           APP_VERSION: ${{ steps.app.outputs.version }}
         run: |
@@ -66,113 +70,178 @@ jobs:
           export CFFIXED_USER_HOME="$HOME" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache"
           export XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state"
           mkdir -m 700 "$HOME" "$TMPDIR"
+
           # Synthetic LaunchServices process serial number. Only its format matters.
           launchservices_process_number="-psn_0_1"
           nice -n 16 ./build/atelier "$launchservices_process_number" --version | cmp - <(printf 'atelier %s\n' "$APP_VERSION")
-          # Keep the transaction tests independent of the catalogue selected for review.
-          export ATELIER_TEST_RESOURCES="$PWD/build/catalogue-resources"
-          FORMULA_TEST_FILTER=catalogue_ nice -n 16 ./build/ateliertool test | tee "$RUNNER_TEMP/catalogue.log"
-          # Six reader/approval tests, six producer tests and eight macOS catalogue tests.
-          grep -Fx 'PASS 20 FAIL 0 TOTAL 20' "$RUNNER_TEMP/catalogue.log"
-          file="$ATELIER_TEST_RESOURCES/bundle-darwin-arm64.zip"
-          test -s "$file"
-          ./build/atelier --bundle "$file" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
-          ./build/atelier --bundle "$file" show fixture > "$RUNNER_TEMP/licences"
-          grep -Fx 'Fixture licence' "$RUNNER_TEMP/licences"
-          grep -Fx 'Notice: é' "$RUNNER_TEMP/licences"
+
+          check_tests() {
+            local filter=$1 expected=$2
+            shift 2
+            FORMULA_TEST_FILTER="$filter" nice -n 16 "$@" | tee "$TMPDIR/$filter.log"
+            grep -Fx "PASS $expected FAIL 0 TOTAL $expected" "$TMPDIR/$filter.log"
+          }
+
+          # Six reader and approval tests, six producer tests and eight macOS catalogue tests.
+          catalogue_test_count=20
+          export ATELIER_TEST_RESOURCES="$TMPDIR/catalogue-fixture"
+          check_tests catalogue_ "$catalogue_test_count" ./build/ateliertool test
+          fixture="$ATELIER_TEST_RESOURCES/bundle-darwin-arm64.zip"
+          test -s "$fixture"
+          ./build/atelier --bundle "$fixture" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
+          ./build/atelier --bundle "$fixture" show fixture > "$TMPDIR/licences"
+          grep -Fx 'Fixture licence' "$TMPDIR/licences"
+          grep -Fx 'Notice: é' "$TMPDIR/licences"
+          # Exit 2 means the CLI refuses to perform a wizard action.
+          unsupported_command_exit=2
           refusal=0
-          ./build/atelier --bundle "$file" install fixture 2>"$RUNNER_TEMP/refusal.log" || refusal=$?
-          test "$refusal" = 2
-          grep -Fx 'Use the Atelier window to review licences and confirm installation or removal.' "$RUNNER_TEMP/refusal.log"
+          ./build/atelier --bundle "$fixture" install fixture 2>"$TMPDIR/refusal.log" || refusal=$?
+          test "$refusal" = "$unsupported_command_exit"
+          grep -Fx 'Use the Atelier window to review licences and confirm installation or removal.' "$TMPDIR/refusal.log"
           unset ATELIER_TEST_RESOURCES
-          FORMULA_TEST_FILTER=darwin_native_ nice -n 16 ./build/test_src | tee "$RUNNER_TEMP/native.log"
+
+          for test_name in public_downloads_list_and_show public_downloads_rejects_wizard_actions \
+            public_downloads_window_offscreen public_downloads_controls_open_direct_assets \
+            public_downloads_cli_rejects_missing_products_and_install; do
+            check_tests "$test_name" 1 ./build/test_src
+          done
           # The private signed fixture transaction, shutdown drain and native menu order.
-          grep -Fx 'PASS 3 FAIL 0 TOTAL 3' "$RUNNER_TEMP/native.log"
-          FORMULA_TEST_FILTER=wizard_shutdown_retires_an_unopened_window ./build/test_src | tee "$RUNNER_TEMP/unopened.log"
-          grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$RUNNER_TEMP/unopened.log"
-      - name: Prepare the private catalogue from the pinned builds
-        if: github.event_name == 'workflow_dispatch' && inputs.catalogue
+          native_test_count=3
+          check_tests darwin_native_ "$native_test_count" ./build/test_src
+          # The Darwin fixture saves and reopens palette history and view state around the private inspection.
+          check_tests inspection_does_not_open_the_normal_profile 1 ./build/test_src
+          check_tests wizard_shutdown_retires_an_unopened_window 1 ./build/test_src
+      - name: Verify the application version and licence files before signing
+        id: source
+        shell: bash
         env:
-          RECIPIENT: ${{ inputs.recipient }}
-          GH_TOKEN: ${{ github.token }}
+          BUILT_VERSION: ${{ steps.app.outputs.version }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/master
-          [[ "$RECIPIENT" =~ ^age1[a-z0-9]+$ ]]
-          mkdir -p build/inputs/{galerie,feuille}
-          gh run download 52568183352 --repo sachahjkl/galerie --name galerie-darwin-arm64 --dir build/inputs/galerie
-          gh run download 52568185710 --repo sachahjkl/feuille --name feuille-darwin-arm64 --dir build/inputs/feuille
-          for file in LICENSE THIRD-PARTY-NOTICES; do
-            curl --fail --silent --show-error --output "build/inputs/galerie/$file" \
-              "https://raw.githubusercontent.com/sachahjkl/galerie/6d4d3ca9a4f95b6e78b0cb02f69e0e0ea816ec86/$file"
-            curl --fail --silent --show-error --output "build/inputs/feuille/$file" \
-              "https://raw.githubusercontent.com/sachahjkl/feuille/66b7146f0cd3191f451ad15fc19de0b8e55e5678/$file"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=$(git show "$GITHUB_SHA:src/main.fm" |
+            sed -nE 's/^APP_VERSION[[:space:]]*::[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p')
+          test -n "$version"
+          test "$version" = "$BUILT_VERSION"
+          for name in LICENSE THIRD-PARTY-NOTICES; do
+            [[ -f "$name" && ! -L "$name" && -s "$name" ]]
+            git show "$GITHUB_SHA:$name" | cmp - "$name"
           done
-          ./build/ateliertool catalogue build/inputs build/catalogue-resources
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: ./ext/trame/.github/actions/package-darwin
         timeout-minutes: 20
         with:
           executable: build/atelier
           name: Atelier
           id: software.froment.atelier
-          version: ${{ steps.app.outputs.version }}
+          version: ${{ steps.source.outputs.version }}
           icon: assets/logo.png
-          resources: build/catalogue-resources
           launch-test: list
           window-test: "true"
-          # Starting with only a process serial number must open the loaded wizard.
+          # Starting with only a process serial number must open the ready downloads window.
           window-test-argument: "-psn_0_1"
           window-screenshot: "true"
-      - name: Read the signed resource outside the project directory
+      - name: Verify the signed app, disk image and detached installation
+        shell: bash
         env:
-          REVIEW: ${{ inputs.catalogue }}
+          APP_VERSION: ${{ steps.source.outputs.version }}
+          LC_ALL: C
         run: |
           set -euo pipefail
-          app="$PWD/build/macos/Atelier.app"
-          dmg="$PWD/build/macos/Atelier.dmg"
-          png="$PWD/build/macos/window.png"
+          source="$PWD"
+          app="$source/build/macos/Atelier.app"
+          dmg="$source/build/macos/Atelier.dmg"
+          png="$source/build/macos/window.png"
           test -s "$dmg"
           test -s "$png"
           /usr/bin/hdiutil verify "$dmg"
           /usr/bin/sips -g format "$png" | grep -Fx '  format: png'
-          /usr/bin/codesign --verify --deep --strict "$app"
-          cmp build/catalogue-resources/bundle-darwin-arm64.zip "$app/Contents/Resources/bundle-darwin-arm64.zip"
-          export HOME="$RUNNER_TEMP/atelier-home" TMPDIR="$RUNNER_TEMP/atelier-temp"
-          cd "$RUNNER_TEMP"
-          if [[ "$REVIEW" == true ]]; then
-            "$app/Contents/MacOS/atelier" list | cmp - <(printf 'galerie\t0.6.0\tGalerie\nfeuille\t0.23.0\tFeuille\n')
-            for name in galerie feuille; do
-              "$app/Contents/MacOS/atelier" show "$name" > "$name.txt"
-              test -s "$name.txt"
+
+          # Nine public products, excluding Atelier itself. SHA-256 uses 64 hexadecimal digits.
+          public_product_count=9
+          sha256_hex_length=64
+          proof=$(mktemp -d "$RUNNER_TEMP/atelier-public.XXXXXXXX")
+          pins="$proof/downloads.tsv"
+          git show "$GITHUB_SHA:src/downloads/releases.fm" |
+            awk -F '"' -v count="$public_product_count" -v hash_length="$sha256_hex_length" '
+              /^PRODUCTS :: \[Product_Id\]Product \{$/ { in_table = 1; next }
+              in_table && /^\}$/ { in_table = 0; next }
+              in_table {
+                if (NF != 9 || $2 !~ /^[a-z][a-z0-9-]*$/ || $4 == "" || $4 ~ /\t/ ||
+                    $6 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || $8 !~ /^[0-9a-f]+$/ ||
+                    length($8) != hash_length || seen[$2]++) exit 1
+                printf "%s\t%s\t%s\t%s\n", $2, $6, $4, $8
+                rows++
+              }
+              END { if (in_table || rows != count) exit 1 }
+            ' > "$pins"
+          cut -f 1-3 "$pins" > "$proof/list"
+
+          require_no_zip() {
+            local paths
+            paths=$(find "$1" -iname '*.zip' -print)
+            if [[ -n "$paths" ]]; then
+              printf 'Unexpected ZIP in %s:\n%s\n' "$1" "$paths" >&2
+              return 1
+            fi
+          }
+
+          verify_app() {
+            local bundle=$1 name
+            /usr/bin/codesign --verify --deep --strict "$bundle"
+            require_no_zip "$bundle"
+            for name in LICENSE THIRD-PARTY-NOTICES; do
+              cmp "$source/$name" "$bundle/Contents/Resources/$name"
             done
-          else
-            "$app/Contents/MacOS/atelier" list | cmp - <(printf 'fixture\t1.0.0\tFixture\n')
-            "$app/Contents/MacOS/atelier" show fixture | cmp - licences
-          fi
+            for name in CFBundleShortVersionString CFBundleVersion; do
+              /usr/bin/plutil -extract "$name" raw -o - "$bundle/Contents/Info.plist" |
+                cmp - <(printf '%s\n' "$APP_VERSION")
+            done
+          }
+
+          verify_cli() {
+            local binary="$1/Contents/MacOS/atelier" slug version label digest url
+            local -a clean=(/usr/bin/env -i "HOME=$proof/home" "CFFIXED_USER_HOME=$proof/home" \
+              "TMPDIR=$proof/tmp" PATH=/usr/bin:/bin LC_ALL=C)
+            "${clean[@]}" "$binary" --version | cmp - <(printf 'atelier %s\n' "$APP_VERSION")
+            "${clean[@]}" "$binary" list | cmp - "$proof/list"
+            while IFS=$'\t' read -r slug version label digest; do
+              url="https://github.com/sachahjkl/$slug/releases/download/v$version/$slug-$version-macos-arm64.dmg"
+              "${clean[@]}" "$binary" show "$slug" |
+                cmp - <(printf '%s %s\n%s\n%s.sha256\n%s\n' "$label" "$version" "$url" "$url" "$digest")
+            done < "$pins"
+          }
+
+          mount="$proof/volume"
+          installed="$proof/Applications/Atelier.app"
+          mkdir -m 700 "$mount" "$proof/Applications" "$proof/home" "$proof/tmp"
+          cd "$proof"
+
+          verify_app "$app"
+          verify_cli "$app"
+
+          /usr/bin/hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$dmg"
+          trap '/usr/bin/hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          require_no_zip "$mount"
+          verify_app "$mount/Atelier.app"
+          diff -qr "$app" "$mount/Atelier.app"
+          /usr/bin/ditto "$mount/Atelier.app" "$installed"
+          /usr/bin/hdiutil detach "$mount"
+          trap - EXIT
+
+          verify_app "$installed"
+          diff -qr "$app" "$installed"
+          verify_cli "$installed"
       - name: Keep the installed window with its AppKit frame
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: atelier-window
           path: build/macos/window.png
           if-no-files-found: error
-      - name: Encrypt the verified test image for its reviewer
-        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
-        env:
-          RECIPIENT: ${{ inputs.recipient }}
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/master
-          [[ "$RECIPIENT" =~ ^age1[a-z0-9]+$ ]]
-          if ! command -v age >/dev/null; then brew install age; fi
-          cd build/macos
-          shasum -a 256 Atelier.dmg
-          age --encrypt --recipient "$RECIPIENT" --output Atelier.dmg.age Atelier.dmg
-      - name: Keep only the encrypted image for one day
-        if: github.event_name == 'workflow_dispatch' && inputs.recipient != ''
+      - name: Keep the verified Apple Silicon disk image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: atelier-private-darwin-arm64
-          path: build/macos/Atelier.dmg.age
-          retention-days: 1
+          name: atelier-darwin-arm64
+          path: build/macos/Atelier.dmg
           if-no-files-found: error

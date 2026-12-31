@@ -89,6 +89,10 @@ run_package :: proc(arguments: []string) -> cli.Exit {
 		fmt.eprintln("package: {} does not match the selected releases", out)
 		return .Failed
 	}
+	#if target.OS == .Windows {
+		// Trame prepares this directory before compiling the embedded Agility runtime.
+		if !stage_atelier_agility_licence("build/D3D12", DIST) do return .Failed
+	}
 	if os.write_entire_file(fmt.temp("{}/atelier-{}-{}.json", DIST, version, THIS_PLATFORM), manifest) != .None { return .Failed }
 	update_manifest := fmt.temp("{}/{}", DIST, update.manifest_name(update.PLATFORM, "", context.temp_allocator))
 	if signed {

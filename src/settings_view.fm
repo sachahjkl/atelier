@@ -102,6 +102,9 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		options.pages   = INSTALL_SETTINGS_PAGES[:]
 		options.install = nil
 		options.restart = nil
+		if app.mode == .Downloads {
+			options.pages = DOWNLOAD_SETTINGS_PAGES[:download_settings_page_count]
+		}
 	}
 	return options
 }

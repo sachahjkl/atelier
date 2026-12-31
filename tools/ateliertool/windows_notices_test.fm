@@ -1,0 +1,79 @@
+#+build !darwin
+#module ateliertool
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:testing"
+testkit :: #import "trame:testkit"
+
+// Size of the original NuGet licence with CRLF line endings.
+@(private = "file")
+RAW_LICENCE_SIZE :: 13152
+
+@(test)
+atelier_agility_staging_rejects_bad_runtime_licences :: proc(test: ^testing.T) {
+	runtime := testkit.temp_folder(test, "agility-runtime")
+	package := testkit.temp_folder(test, "agility-package")
+	licence := fmt.temp("{}/LICENSE-Agility-SDK.txt", runtime)
+	staged  := fmt.temp("{}/LICENSE-Agility-SDK.txt", package)
+	testing.expect(test, !stage_atelier_agility_licence(runtime, package))
+	testing.expect(test, !os.exists(staged))
+
+	// A same-size file must fail the digest check. Exercise both sides of the read bound too.
+	data := memory.make_slice(u8, RAW_LICENCE_SIZE + 1, context.temp_allocator) or_else nil
+	if !testing.expect(test, data != nil) do return
+	testing.expect_value(test, os.write_entire_file(staged, data[:1]), os.Error.None)
+
+	for size in RAW_LICENCE_SIZE - 1..=RAW_LICENCE_SIZE + 1 {
+		testing.expect_value(test, os.write_entire_file(licence, data[:size]), os.Error.None)
+		testing.expect(test, !stage_atelier_agility_licence(runtime, package))
+		info, error := os.stat(staged, context.temp_allocator)
+		testing.expect_value(test, error, os.Error.None)
+		testing.expect_value(test, info.size, i64(1))
+	}
+}
+
+@(test)
+atelier_agility_gate_requires_the_exact_notice :: proc(test: ^testing.T) {
+	package     := testkit.temp_folder(test, "agility-gate")
+	runtime     := os.get_env("ATELIER_TEST_AGILITY_DIRECTORY", context.temp_allocator)
+	wrong_bytes := memory.make_slice(u8, RAW_LICENCE_SIZE, context.temp_allocator) or_else nil
+	if !testing.expect(test, wrong_bytes != nil) do return
+
+	// Stand-ins for the executable, checksum and catalogue isolate the file count and notice check.
+	for name in ([]string { "atelier.exe", "atelier.exe.sha256", "atelier.json" }) {
+		testing.expect_value(test, os.write_entire_file(fmt.temp("{}/{}", package, name), nil), os.Error.None)
+	}
+
+	for signed in ([]bool { false, true }) {
+		if signed {
+			for name in ([]string { "update-windows-x64.json", "update-windows-x64.json.sig" }) {
+				testing.expect_value(test, os.write_entire_file(fmt.temp("{}/{}", package, name), nil), os.Error.None)
+			}
+		}
+		testing.expect(test, !check_package_files(package, WINDOWS_PLATFORM, signed))
+		// Copy the actual notice when a local proof is available to isolate the case check from the digest.
+		correct := fmt.temp("{}/LICENSE-Agility-SDK.txt", package)
+		renamed := fmt.temp("{}/license-agility-sdk.txt", package)
+		if runtime != "" {
+			testing.expect(test, stage_atelier_agility_licence(runtime, package))
+			testing.expect(test, check_package_files(package, WINDOWS_PLATFORM, signed))
+			extra := fmt.temp("{}/extra.txt", package)
+			testing.expect_value(test, os.write_entire_file(extra, nil), os.Error.None)
+			testing.expect(test, !check_package_files(package, WINDOWS_PLATFORM, signed))
+			testing.expect_value(test, os.remove(extra), os.Error.None)
+			raw, error := os.read_entire_file(correct, context.temp_allocator)
+			testing.expect_value(test, error, os.Error.None)
+			testing.expect_value(test, os.remove(correct), os.Error.None)
+			testing.expect_value(test, os.write_entire_file(renamed, raw), os.Error.None)
+		} else {
+			testing.expect_value(test, os.write_entire_file(renamed, nil), os.Error.None)
+		}
+		testing.expect(test, !check_package_files(package, WINDOWS_PLATFORM, signed))
+		testing.expect_value(test, os.remove(renamed), os.Error.None)
+		testing.expect_value(test, os.write_entire_file(correct, wrong_bytes), os.Error.None)
+		testing.expect(test, !check_package_files(package, WINDOWS_PLATFORM, signed))
+		testing.expect_value(test, os.remove(correct), os.Error.None)
+	}
+}

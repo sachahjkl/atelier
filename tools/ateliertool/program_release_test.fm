@@ -7,6 +7,7 @@ fmt :: #import "std:format"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
+downloads :: #import "../../src/downloads"
 signing :: #import "trame:signing"
 testkit :: #import "trame:testkit"
 toolbox :: #import "trame:toolbox"
@@ -25,6 +26,22 @@ fixture_release :: proc(test: ^testing.T, directory, assets: string) -> Program_
 	value, error := json.parse(fmt.temp(`{{"assets":[{}]}}`, assets), allocator = context.temp_allocator)
 	testing.expect(test, error.kind == .None)
 	return {.directory, assets = json.array(value, "assets")}
+}
+
+@(test)
+suite_uses_public_product_order_and_descriptors :: proc(test: ^testing.T) {
+	// Nine products form the public suite. Atelier itself is not a product row.
+	SUITE_PRODUCT_COUNT :: 9
+	if !testing.expect_value(test, len(PROGRAMS), SUITE_PRODUCT_COUNT) do return
+	for id in downloads.Product_Id {
+		program := PROGRAMS[int(id)]
+		product := downloads.PRODUCTS[id]
+		testing.expect_value(test, program.slug, product.slug)
+		testing.expect_value(test, program.repository, product.slug)
+		testing.expect_value(test, program.name, product.name)
+		testing.expect_value(test, program.tagline, downloads.TAGLINES[id])
+		testing.expect(test, program.tagline != "")
+	}
 }
 
 @(test)

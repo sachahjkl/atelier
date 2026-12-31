@@ -3,6 +3,7 @@
 
 #import "std:collections"
 #import "std:memory"
+#import "std:os"
 bundle_format :: #import "../../src/bundle_format"
 fsx :: #import "trame:fsx"
 update :: #import "trame:update"
@@ -35,12 +36,51 @@ Windows_Notice_Release :: struct {
 }
 
 @(private = "file")
+AGILITY_NOTICE :: Windows_Notice {"LICENSE.txt", "LICENSE-Agility-SDK.txt", "Microsoft Direct3D 12 Agility SDK licence", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"}
+
+@(private = "file")
 AGILITY_PACKAGE :: Windows_Notice_Package {
-	url    = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
-	sha256 = "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc",
-	notices = {
-		{"LICENSE.txt", "LICENSE-Agility-SDK.txt", "Microsoft Direct3D 12 Agility SDK licence", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"},
-	},
+	url     = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+	sha256  = "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc",
+	notices = {AGILITY_NOTICE},
+}
+
+// Bound the read to the original NuGet member, including its CRLF line endings.
+@(private = "file")
+AGILITY_LICENCE_SIZE :: 13152
+
+@(private = "file")
+read_agility_licence :: proc(path: string) -> ([]u8, bool) {
+	data, read := fsx.read_all(path, context.temp_allocator, max_size = AGILITY_LICENCE_SIZE)
+	if !read || len(data) != AGILITY_LICENCE_SIZE || toolbox.sha256_hex(data) != AGILITY_NOTICE.sha256 {
+		fmt.eprintln("Agility SDK licence: {} must match the pinned NuGet member", path)
+		return nil, false
+	}
+	return data, true
+}
+
+@(private)
+stage_atelier_agility_licence :: proc(runtime_directory, package_directory: string) -> bool {
+	data := read_agility_licence(fmt.temp("{}/{}", runtime_directory, AGILITY_NOTICE.name)) or_return
+	path := fmt.temp("{}/{}", package_directory, AGILITY_NOTICE.name)
+	if !fsx.write_atomic(path, data) {
+		fmt.eprintln("Agility SDK licence: {} cannot be written", path)
+		return false
+	}
+	return true
+}
+
+@(private)
+check_atelier_agility_licence :: proc(directory: string, entries: []os.File_Info) -> bool {
+	// Match the listed name byte for byte, even on a case-insensitive filesystem.
+	for entry in entries {
+		if entry.name != AGILITY_NOTICE.name || entry.type != .Regular do continue
+		_, verified := read_agility_licence(fmt.temp("{}/{}", directory, entry.name))
+		return verified
+	}
+
+	fmt.eprintln("Agility SDK licence: {} must contain {}", directory, AGILITY_NOTICE.name)
+	return false
 }
 
 @(private = "file")

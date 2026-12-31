@@ -8,15 +8,18 @@ toolbox :: #import "trame:toolbox"
 
 VERSION_MARK :: "{{version}}"
 
-// The home page's download, for the reader's system (Windows first: what a phone or an unknown system is offered).
-SITE_DOWNLOADS := [2]tk_site.Download {
-	{os = "windows", label = "Windows", href = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-windows-x64.exe", detail = "v{{version}} · Windows 10 / 11 · x64 · .exe"},
-	{os = "linux", label = "Linux", href = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-linux-x64", detail = "v{{version}} · x64 · one executable"},
+SITE_DOWNLOADS := [3]tk_site.Download {
+	{os = "macos", label = "Mac", detail = "Apple Silicon · .dmg",
+		href = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-macos-arm64.dmg"},
+	{os = "linux", label = "Linux", detail = "x64 · executable",
+		href = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-linux-x64"},
+	{os = "windows", label = "Windows", detail = "x64 · .exe",
+		href = "https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-windows-x64.exe"},
 }
 
 SITE_LD := [3][2]string {
 	{"applicationCategory", "UtilitiesApplication"},
-	{"operatingSystem", "Windows, Linux"},
+	{"operatingSystem", "macOS, Linux, Windows"},
 	{"license", "https://opensource.org/license/mit"},
 }
 

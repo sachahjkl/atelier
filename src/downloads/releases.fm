@@ -1,0 +1,50 @@
+#module downloads
+
+fmt :: #import "std:format"
+
+Product :: struct {
+	slug, name: string,
+	version, sha256: string,
+}
+
+// Keep suite order so the public list and the release snapshot can be compared row by row.
+Product_Id :: enum { Papier, Classeur, Cliche, Inspecteur, Feuille, Plume, Galerie, Ardoise, Tower }
+
+PRODUCTS :: [Product_Id]Product {
+	.Papier = {"papier", "Papier", "0.49.0", "bb3e95593f288a5d2fa4d4cede68e9bb233ceecf8a6827bf9b6241c13c9a0df8"},
+	.Classeur = {"classeur", "Classeur", "0.70.0", "3f4d92e6b8a1cca5a3e6a6e051f05e5cb879cff21f070fc147c231d103c32bc5"},
+	.Cliche = {"cliche", "Cliche", "0.40.0", "8f843e523449a19435def99f8340aa3f666fe4958dc29e513a548c8b2264d2f8"},
+	.Inspecteur = {"inspecteur", "Inspecteur", "0.38.0", "a99882472ed2f1241bc7c8f249497550b8c51f0c5a2bd0fbd84b77f9f2efeade"},
+	.Feuille = {"feuille", "Feuille", "0.24.0", "35852e61f5bf6192c8aa11f6da2beaf5b23749d2c8727b5f52d1ba7858f7282b"},
+	.Plume = {"plume", "Plume", "0.21.0", "982ecbe88c951cabca947f3e03a5a5469c81adeb89503e4e4653818d1da795b5"},
+	.Galerie = {"galerie", "Galerie", "0.7.0", "41da27fa92b1b15f1db67d7ad8182e569e38140e37d2fb2eb6d776a42d76290c"},
+	.Ardoise = {"ardoise", "Ardoise", "0.18.0", "04df31d010b95f39a4bdc121986734281c23ade2c5ba7f15e250f441578a4f8f"},
+	.Tower = {"tower", "Tower", "0.116.0", "c1fb7c0a7dba9b64039f19e02e368b4ba4e4c852c9da939f9e8386cf5efb5345"},
+}
+
+Asset :: enum { Disk_Image, Checksum }
+
+find :: proc(slug: string) -> Maybe(Product_Id) {
+	for id in Product_Id {
+		if PRODUCTS[id].slug == slug do return id
+	}
+	return nil
+}
+
+// Only an ID from the public pins can select a target.
+release_url :: proc(id: Product_Id, asset: Asset, allocator: Allocator = context.temp_allocator) -> string {
+	product := PRODUCTS[id]
+	suffix := asset == .Checksum ?".sha256": ""
+	return fmt.to_string("https://github.com/sachahjkl/{}/releases/download/v{}/{}-{}-macos-arm64.dmg{}",
+		product.slug, product.version, product.slug, product.version, suffix, allocator = allocator)
+}
+
+list_line :: proc(product: Product, allocator: Allocator = context.temp_allocator) -> string {
+	return fmt.to_string("{}\t{}\t{}\n", product.slug, product.version, product.name, allocator = allocator)
+}
+
+show_text :: proc(id: Product_Id, allocator: Allocator = context.temp_allocator) -> string {
+	product := PRODUCTS[id]
+	return fmt.to_string("{} {}\n{}\n{}\n{}\n", product.name, product.version,
+		release_url(id, .Disk_Image), release_url(id, .Checksum), product.sha256, allocator = allocator)
+}

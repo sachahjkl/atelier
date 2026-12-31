@@ -8,10 +8,11 @@
   --weak: #a7a199;
   --faint: #76716a;
   --accent: #ec7a43;              /* the toolbox's orange (assets/logo.png) */
-  --accent-top: #f39662;          /* the download button's gradient, top to bottom */
-  --accent-bottom: #c4532a;
-  --accent-ink: #1f0c04;          /* the text on the accent */
-  --accent-glow: rgba(236, 122, 67, 0.28);
+  --download-text: #1f0c04;
+  --download-top: #f39662;
+  --download-bottom: #e57440;
+  --download-glow: rgba(236, 122, 67, 0.28);
+  --download-focus: var(--text);
   --code: #eccab2;
   --cyan: #b9c0c8;                /* the steel of the handle */
   --edge: rgba(0, 0, 0, 0.85);
@@ -68,7 +69,8 @@ main { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
 .hero .mark { filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.6)); }
 .hero h1 { font: 700 clamp(2.2rem, 6vw, 3.6rem) var(--mono); margin: 18px 0 8px; letter-spacing: -0.02em; }
 .lead { max-width: 640px; margin: 0 auto 28px; color: var(--weak); font-size: 1.12rem; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 14px; }
+.actions { margin-bottom: 14px; }
+.hero .small { max-width: 42rem; margin: 0 auto; }
 
 /* machined buttons: a bevel (light along the top, dark along the bottom), sunk when pressed */
 .btn {
@@ -78,29 +80,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
 }
 .btn:hover { text-decoration: none; background: linear-gradient(#3a3a3a, #262626); }
 .btn:active { background: #1a1a1a; box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.8); }
-.btn.accent { color: var(--accent-ink); background: linear-gradient(var(--accent-top), var(--accent-bottom)); }
-.btn.accent:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 10px var(--accent-glow); }
-/* the download: the system's logo, what it gets, under it the file (version, system, architecture, kind); larger than the other
-   buttons, its glow the accent's, lifted under the pointer */
-.actions { align-items: center; }
-.btn.get {
-  display: inline-flex; align-items: center; justify-content: center; gap: 14px; min-width: min(19rem, 100%);
-  padding: 14px 30px 14px 24px; border-radius: 12px; text-align: center;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 22px var(--accent-glow), 0 2px 4px rgba(0, 0, 0, 0.6);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.btn.get:hover { transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 10px 32px var(--accent-glow), 0 2px 4px rgba(0, 0, 0, 0.6); }
-.btn.get:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35); }
-.get-icon svg { display: block; width: 30px; height: 30px; }
-/* (the download of another system than the reader's: a .btn's display would show it) */
 [hidden] { display: none !important; }
-.get-icon svg[hidden] { display: none; }
-.get-text { display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
-.get-main { font-size: 1.2rem; font-weight: 700; }
-.get-sub { margin-top: 3px; font-size: 0.86rem; font-weight: 500; opacity: 0.75; font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .btn.get, .btn.get:hover, .btn.get:active { transition: none; transform: none; } }
-/* a phone: the buttons one under the other, as wide as each other */
-@media (max-width: 520px) { .actions .btn { width: 100%; text-align: center; } }
 
 /* screenshots in a plate */
 .shot { margin: 0; }
@@ -123,7 +103,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
 
 .download { text-align: center; margin-bottom: 72px; }
 .download h2 { font: 700 1.6rem var(--mono); }
-.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; text-align: left; margin-bottom: 24px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 16px; text-align: left; margin-bottom: 24px; }
 /* a sunken well: darker face, the shadow of its rim from above, a lit lip under it */
 .well {
   padding: 18px 20px; border-radius: 10px; background: #080808; border: 1px solid #000;

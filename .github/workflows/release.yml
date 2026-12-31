@@ -3,26 +3,18 @@ name: Release
 on:
   push:
     tags: ['v*']
-  workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
-    secrets:
-      UPDATE_SIGNING_KEY:
-        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Refresh supplies the tag explicitly. A direct manual run always builds two unsigned packages.
+# A manual check never signs or publishes, even when run on a tag.
 env:
-  TAG: ${{ inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+  TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
 
-# Prevent two Atelier tags from racing between the stable check and creation.
+# Keep publication serial from the stable check through release creation.
 concurrency:
-  group: atelier-release-${{ inputs.tag && 'publish' || (github.event_name == 'push' && 'publish') || github.run_id }}
+  group: atelier-release-${{ github.event_name == 'push' && 'publish' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -30,16 +22,46 @@ jobs:
     name: Select stable releases
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    if: github.event_name != 'push' || (github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced)
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     outputs:
       snapshot: ${{ steps.upload.outputs.artifact-id }}
       commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.version.outputs.version }}
+      tag-object: ${{ steps.version.outputs.tag-object }}
     steps:
       - uses: actions/checkout@v4
         id: source
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           submodules: recursive
           persist-credentials: false
+
+      - name: Match the source version and signed tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(sed -n 's/^APP_VERSION :: "\([^"]*\)"$/\1/p' src/main.fm)
+          number='(0|[1-9][0-9]*)'
+          [[ "$version" =~ ^$number\.$number\.$number$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ -z "$TAG" ]]; then exit 0; fi
+          test "$TAG" = "v$version"
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
+          [[ "$object" =~ ^[0-9a-f]{40}$ ]]
+          after=$(jq -er '.after' "$GITHUB_EVENT_PATH")
+          [[ "$after" == "$object" || "$after" == "$GITHUB_SHA" ]]
+          signed=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq '[.tag,.verification.verified,.object.type,.object.sha] | @tsv')
+          test "$signed" = "$TAG"$'\ttrue\tcommit\t'"$GITHUB_SHA"
+          echo "tag-object=$object" >> "$GITHUB_OUTPUT"
+
+      - uses: ./ext/trame/.github/actions/require-branch-ci
+        if: github.event_name == 'push'
 
       - &setup-nix
         uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
@@ -109,7 +131,14 @@ jobs:
           ./build/ateliertool notes "$TAG" > build/notes.md
           {
             echo
-            echo "### What this release carries"
+            echo "### Apple Silicon"
+            echo
+            echo "On macOS 13 or later, open the DMG and drag Atelier to Applications."
+            echo "Choose a program in Atelier to download its disk image and SHA-256 file. Install each program in Finder."
+            echo "Apple has not notarized this locally signed app. macOS can block the first launch."
+            echo "[About Mac security alerts](https://support.apple.com/102445)"
+            echo
+            echo "### Programs in this release"
             echo
             jq -r '.programs[] | "- **\(.name)** \(.version)"' build/dist/atelier-*-linux-x64.json
           } >> build/notes.md
@@ -189,7 +218,7 @@ jobs:
           if-no-files-found: error
 
   verify:
-    name: Verify both packages and current stables
+    name: Verify all downloads and current stables
     needs: [select, release, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -199,10 +228,26 @@ jobs:
       checks: read
     outputs:
       attempt: ${{ steps.verify.outputs.attempt }}
+      macos: ${{ steps.apple-upload.outputs.artifact-id }}
+      macos-digest: ${{ steps.verify.outputs.macos-digest }}
     steps:
-      - uses: sachahjkl/trame/.github/actions/require-branch-ci@0b4312c064701a8ea7960d41c2d8f6e58551e73e
-        if: github.event_name == 'push'
       - *checkout
+      - name: Prepare the tested Apple Silicon download
+        id: apple
+        if: github.event_name == 'push' || github.ref == 'refs/heads/master'
+        uses: ./ext/trame/.github/actions/prepare-macos-download
+        with:
+          name: Atelier
+          version: ${{ needs.select.outputs.version }}
+          commit: ${{ needs.select.outputs.commit }}
+      - uses: actions/upload-artifact@v4
+        id: apple-upload
+        if: github.event_name == 'push'
+        with:
+          name: atelier-macos-arm64-${{ github.run_attempt }}
+          path: ${{ steps.apple.outputs.directory }}/*
+          compression-level: 0
+          if-no-files-found: error
       - *setup-nix
       - *build-tool
       - *selection
@@ -223,14 +268,25 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          MACOS_DIRECTORY: ${{ steps.apple.outputs.directory }}
+          VERSION: ${{ needs.select.outputs.version }}
+        shell: bash
         run: |
+          if [[ -n "$MACOS_DIRECTORY" ]]; then
+            (
+              cd -- "$MACOS_DIRECTORY"
+              image="atelier-$VERSION-macos-arm64.dmg"
+              sha256sum -- "$image" | cmp - "$image.sha256"
+              echo "macos-digest=$(cut -d' ' -f1 "$image.sha256")" >> "$GITHUB_OUTPUT"
+            )
+          fi
           ./build/ateliertool check-release build/snapshot.json dist/linux dist/windows ${TAG:+"$TAG"}
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   publish:
     name: Create a new release
     needs: [select, release, windows, verify]
-    if: inputs.tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -249,11 +305,25 @@ jobs:
           merge-multiple: true
           path: dist/notes
 
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.verify.outputs.macos }}
+          merge-multiple: true
+          path: dist/macos
       - name: Create only, with the verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_COMMIT: ${{ needs.select.outputs.commit }}
+          TAG_OBJECT: ${{ needs.select.outputs.tag-object }}
+          MACOS_DIGEST: ${{ needs.verify.outputs.macos-digest }}
+        shell: bash
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_COMMIT"
-          gh release create "$TAG" dist/linux/* dist/windows/* --verify-tag --title "atelier ${TAG#v}" \
-            --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
+          image="atelier-${TAG#v}-macos-arm64.dmg"
+          (
+            cd dist/macos
+            printf '%s  %s\n' "$MACOS_DIGEST" "$image" | cmp - "$image.sha256"
+            sha256sum --check --strict "$image.sha256"
+          )
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
+          test "$object" = "${TAG_OBJECT:?Missing verified tag}"
+          gh release create "$TAG" dist/linux/* dist/windows/* "dist/macos/$image" "dist/macos/$image.sha256" \
+            --verify-tag --title "Atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"

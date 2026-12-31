@@ -1,13 +1,11 @@
 #+build !darwin
 #module ateliertool
 
-// behind: whether atelier's latest release carries the latest release of each program. The daily workflow
-// (.github/workflows/refresh.yml) runs it; when a program is newer, it writes the changelog fragment that says so, and
-// the workflow ships a patch release, which carries the new versions.
+// The daily check compares the published Linux catalogue with the latest stable program versions.
+// Prepare a fragment locally after reviewing the Mac pins. Refresh never publishes a tag.
 //
-//   ateliertool behind               exit 0: up to date; 1: behind, or the releases cannot be read
-//   ateliertool behind --fragment    exit 0: up to date, or behind and the fragment written (changelog.d/*-programs.md:
-//                                    the workflow sees the new file); 1: failed
+//   ateliertool behind               exit 0: current; 1: behind or missing release data
+//   ateliertool behind --fragment    write a fragment when a program changed
 
 #import "std:collections"
 fmt :: #import "std:format"

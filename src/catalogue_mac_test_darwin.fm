@@ -25,6 +25,15 @@ catalogue_uses_the_app_resources_without_reading_the_executable :: proc(t: ^test
 	testing.expect_value(t, os.make_directory_all(resources), os.Error.None)
 	executable := path.join(contents, "MacOS", APP_NAME, allocator = context.temp_allocator)
 	packaged   := path.join(resources, CATALOGUE_RESOURCE, allocator = context.temp_allocator)
+	// A missing explicit ZIP and a damaged embedded ZIP both stay out of public downloads mode.
+	CATALOGUE_ERROR_EXIT :: 1
+	INVALID_ZIP :: "Not a ZIP"
+	testing.expect_value(t, window_mode("", executable), App_Mode.Downloads)
+	testing.expect_value(t, window_mode(packaged, executable), App_Mode.Wizard)
+	testing.expect_value(t, run_darwin({"--bundle", packaged, "list"}), CATALOGUE_ERROR_EXIT)
+	testing.expect_value(t, os.write_entire_file(packaged, transmute([]u8) INVALID_ZIP), os.Error.None)
+	testing.expect_value(t, window_mode("", executable), App_Mode.Wizard)
+	testing.expect_value(t, run_darwin({"--bundle", packaged, "list"}), CATALOGUE_ERROR_EXIT)
 	digest     := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
 	catalogue_fixture(t, packaged, CATALOGUE_PLATFORM, "two", digest, "Second notice")
 
@@ -35,6 +44,7 @@ catalogue_uses_the_app_resources_without_reading_the_executable :: proc(t: ^test
 	testing.expect_value(t, catalogue_path(native_executable), packaged)
 	testing.expect_value(t, catalogue_path(foreign_layout), "")
 	testing.expect_value(t, resource_path, packaged)
+	testing.expect_value(t, window_mode("", executable), App_Mode.Wizard)
 	testing.expect_value(t, catalogue_path(path.join(root, APP_NAME, allocator = context.temp_allocator)), "")
 	catalogue, problem := catalogue_open(resource_path)
 	defer catalogue_destroy(&catalogue)
@@ -43,6 +53,7 @@ catalogue_uses_the_app_resources_without_reading_the_executable :: proc(t: ^test
 	if testing.expect(t, entry != nil) { testing.expect_value(t, entry.program.slug, "two") }
 	testing.expect_value(t, run_darwin({"--bundle", packaged, "list"}), 0)
 	testing.expect_value(t, run_darwin({"--bundle", packaged, "show", "two"}), 0)
+	testing.expect_value(t, run_darwin({"--bundle", packaged, "show", "galerie"}), CATALOGUE_ERROR_EXIT)
 }
 
 // Fit the normal wizard's controls and licence pane without requiring WindowServer.

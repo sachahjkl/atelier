@@ -13,7 +13,7 @@
   <a class="brand" href="#"><img src="img/logo.png" alt="" width="28" height="28"><span>Atelier</span></a>
   <button class="burger" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"><span></span></button>
   <nav id="nav">
-    <a href="#apps">Apps</a>
+    <a href="index.html#apps">Apps</a>
     <a href="#download">Download</a>
     <a href="changelog/">Changelog</a>
     <a href="https://github.com/sachahjkl/atelier">GitHub</a>
@@ -27,39 +27,43 @@
     <p class="lead">High power tools for your desktop.</p>
     <div class="actions">
       <!-- download -->
-      <a class="btn" href="https://github.com/sachahjkl/atelier">GitHub</a>
     </div>
-    <p class="small"><!-- download-others --> &nbsp;·&nbsp; offline &nbsp;·&nbsp; MIT</p>
+    <p class="small">
+      <a href="https://github.com/sachahjkl/atelier">Source on GitHub</a> · MIT<br>
+      Apple has not notarized this locally signed app. macOS can block the first launch.
+      <a href="https://support.apple.com/102445">How macOS checks apps</a>.
+    </p>
   </section>
 
   <figure class="shot wide">
     <a class="frame" href="img/main.png"><img src="img/main.png" alt="Atelier: Programs" loading="lazy"></a>
+    <figcaption>Bundled installer for Linux and Windows</figcaption>
   </figure>
 
   <h2 id="apps" class="section-title">Apps</h2>
   <section class="suite">
-    <a class="tool" href="https://papier.froment.software/"><img src="img/programs/papier.png" alt=""><strong>Papier</strong><span>Clipboard manager</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://classeur.froment.software/"><img src="img/programs/classeur.png" alt=""><strong>Classeur</strong><span>File manager</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://cliche.froment.software/"><img src="img/programs/cliche.png" alt=""><strong>Cliche</strong><span>Screenshots and screen recorder</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://inspecteur.froment.software/"><img src="img/programs/inspecteur.png" alt=""><strong>Inspecteur</strong><span>System monitor</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://feuille.froment.software/"><img src="img/programs/feuille.png" alt=""><strong>Feuille</strong><span>PDF viewer and editor</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://plume.froment.software/"><img src="img/programs/plume.png" alt=""><strong>Plume</strong><span>Text editor</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://galerie.froment.software/"><img src="img/programs/galerie.png" alt=""><strong>Galerie</strong><span>Image viewer</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://ardoise.froment.software/"><img src="img/programs/ardoise.png" alt=""><strong>Ardoise</strong><span>Terminal</span><em>Linux · Windows</em></a>
-    <a class="tool" href="https://tower.froment.software/"><img src="img/programs/tower.png" alt=""><strong>Tower</strong><span>Coding agent client</span><em>Linux · Windows</em></a>
+    <a class="tool" href="https://papier.froment.software/"><img src="img/programs/papier.png" alt=""><strong>Papier</strong><span>Clipboard manager</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://classeur.froment.software/"><img src="img/programs/classeur.png" alt=""><strong>Classeur</strong><span>File manager</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://cliche.froment.software/"><img src="img/programs/cliche.png" alt=""><strong>Cliche</strong><span>Screenshots and screen recorder</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://inspecteur.froment.software/"><img src="img/programs/inspecteur.png" alt=""><strong>Inspecteur</strong><span>System monitor</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://feuille.froment.software/"><img src="img/programs/feuille.png" alt=""><strong>Feuille</strong><span>PDF viewer and editor</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://plume.froment.software/"><img src="img/programs/plume.png" alt=""><strong>Plume</strong><span>Text editor</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://galerie.froment.software/"><img src="img/programs/galerie.png" alt=""><strong>Galerie</strong><span>Image viewer</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://ardoise.froment.software/"><img src="img/programs/ardoise.png" alt=""><strong>Ardoise</strong><span>Terminal</span><em>Mac · Linux · Windows</em></a>
+    <a class="tool" href="https://tower.froment.software/"><img src="img/programs/tower.png" alt=""><strong>Tower</strong><span>Coding agent client</span><em>Mac · Linux · Windows</em></a>
   </section>
 
   <section id="features" class="grid">
     <article class="card">
-      <h3>Offline</h3>
-      <p>Single executable bundle. No network required.</p>
+      <h3>Offline installers</h3>
+      <p>On Linux and Windows, one executable contains all nine apps. Install them without an internet connection.</p>
     </article>
     <article class="card">
       <h3>User profile</h3>
-      <p>Installs per user. No administrator privileges.</p>
+      <p>On Linux and Windows, Atelier installs apps in your user profile without administrator privileges.</p>
     </article>
     <article class="card">
-      <h3>CLI</h3>
+      <h3>Linux and Windows CLI</h3>
       <p><code>atelier list</code> · <code>atelier install all</code> · <code>atelier uninstall</code></p>
     </article>
   </section>
@@ -67,22 +71,29 @@
   <!-- whats-new -->
 
   <section class="gallery">
-    <figure class="shot"><a class="frame" href="img/licences.png"><img src="img/licences.png" alt="Licences" loading="lazy"></a><figcaption>Licences</figcaption></figure>
-    <figure class="shot"><a class="frame" href="img/installing.png"><img src="img/installing.png" alt="Install" loading="lazy"></a><figcaption>Install</figcaption></figure>
-    <figure class="shot"><a class="frame" href="img/done.png"><img src="img/done.png" alt="Done" loading="lazy"></a><figcaption>Done</figcaption></figure>
+    <figure class="shot"><a class="frame" href="img/licences.png"><img src="img/licences.png" alt="Licences" loading="lazy"></a><figcaption>Licences in the bundled installer</figcaption></figure>
+    <figure class="shot"><a class="frame" href="img/installing.png"><img src="img/installing.png" alt="Install" loading="lazy"></a><figcaption>Installing bundled apps</figcaption></figure>
+    <figure class="shot"><a class="frame" href="img/done.png"><img src="img/done.png" alt="Done" loading="lazy"></a><figcaption>Bundled installation results</figcaption></figure>
   </section>
 
   <section id="download" class="download">
-    <h2>Download</h2>
+    <h2>Download Atelier {{version}}</h2>
     <div class="cols">
       <div class="well">
+        <h3>Mac</h3>
+        <p>Apple Silicon · macOS 13 or later. Open the DMG and drag Atelier to Applications.</p>
+        <p>Atelier is a public catalogue of nine apps with download links and SHA-256 files. Download each app over the internet and install it manually.</p>
+        <code><a href="https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-macos-arm64.dmg">atelier-{{version}}-macos-arm64.dmg</a></code>
+        · <a href="https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-macos-arm64.dmg.sha256">SHA-256</a>
+      </div>
+      <div class="well">
         <h3>Windows</h3>
-        <p>Windows 10 / 11 (x64)</p>
+        <p>Windows 10 / 11 (x64) · Bundled offline installer</p>
         <code><a href="https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-windows-x64.exe">atelier-{{version}}-windows-x64.exe</a></code>
       </div>
       <div class="well">
         <h3>Linux</h3>
-        <p>Linux x64 (<code>chmod +x</code>)</p>
+        <p>Linux x64 (<code>chmod +x</code>) · Bundled offline installer</p>
         <code><a href="https://github.com/sachahjkl/atelier/releases/download/v{{version}}/atelier-{{version}}-linux-x64">atelier-{{version}}-linux-x64</a></code>
       </div>
       <div class="well">

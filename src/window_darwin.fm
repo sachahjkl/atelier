@@ -9,6 +9,7 @@ time :: #import "std:temporal"
 #import "trame:i18n"
 lucide :: #import "trame:lucide"
 #import "trame:platform"
+#import "trame:process"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
 
@@ -55,6 +56,7 @@ stop_app :: proc(work: proc(data: rawptr), data: rawptr) -> bool {
 
 window_start :: proc(app: ^App, path: string) {
 	menu_attach(&app.main)
+	if app.mode == .Downloads do return
 	app.bundle_loading = true
 	job := memory.new_clone(Darwin_Load { .app, .path }, os.heap_allocator()) or {
 		app.bundle_loading = false
@@ -70,7 +72,9 @@ window_start :: proc(app: ^App, path: string) {
 @(private = "file")
 darwin_load_work :: proc(data: rawptr) {
 	job := (^Darwin_Load)(data)
-	job.catalogue, job.problem = bundle_catalogue_open(job.path)
+	source := job.path
+	if source == "" { source = catalogue_path(process.executable_path()) }
+	job.catalogue, job.problem = catalogue_open(source)
 	if job.catalogue.backing != nil { job.catalogue.backing.embedded = job.path == "" }
 }
 
@@ -92,9 +96,6 @@ darwin_load_done :: proc(data: rawptr, _: u64) {
 	app.known = true
 
 	for index in 0..<len(app.rows) { status_ask(app, index) }
-
-	// The package test must capture the loaded wizard rather than a loading or error frame.
-	platform.window_test_ready(app.main.win)
 }
 
 @(private = "file")
@@ -154,19 +155,22 @@ darwin_update_menu :: proc(h: ^host.Host) {
 	app.menu_serial == app.wizard.serial do return
 	items: [MENU_ACTION_COUNT + 1]platform.Menu_Command
 
-	for entry, index in DARWIN_MENU_ITEMS {
+	count := 0
+	for entry in DARWIN_MENU_ITEMS {
+		if app.mode == .Downloads && DOWNLOAD_ACTIONS_HIDDEN[entry.action] do continue
 		command   := ACTIONS[entry.action]
 		key, mods := ui.command_menu_key(command, &app.keymap)
-		items[index] = {menu = entry.group, title = i18n.tr(command.label), command = darwin_menu_id(app, entry.action),
+		items[count] = {menu = entry.group, title = i18n.tr(command.label), command = darwin_menu_id(app, entry.action),
 			.key, .mods, disabled = entry.action not_in enabled}
 		// Command-A belongs to the native Edit menu when a text control has focus.
-		if entry.action == .Select_All { items[index].key = "" }
+		if entry.action == .Select_All { items[count].key = "" }
+		count += 1
 	}
 
 	palette   := ui.palette_command()
 	key, mods := ui.command_menu_key(palette, &app.keymap)
-	items[len(DARWIN_MENU_ITEMS)] = {menu = .View, title = i18n.tr(palette.label), command = palette.id, .key, .mods}
-	if platform.set_menu_commands(h.win, items) {
+	items[count] = {menu = .View, title = i18n.tr(palette.label), command = palette.id, .key, .mods}
+	if platform.set_menu_commands(h.win, items[:count + 1]) {
 		app.menu_ready, app.menu_enabled, app.menu_language, app.menu_keymap = true, enabled, language, app.keymap.version
 		app.menu_step, app.menu_serial = current_step(app), app.wizard.serial
 	}
@@ -210,9 +214,16 @@ settings_pages_init :: proc "contextless" () {
 		if page.category != "update" do continue
 		page = {category = INSTALL_PAGE, title = "Installation", icon = lucide.PACKAGE, build = darwin_install_page}
 	}
+	for page in SETTINGS_PAGES {
+		if page.category == "programs" || page.category == "update" do continue
+		DOWNLOAD_SETTINGS_PAGES[download_settings_page_count] = page
+		download_settings_page_count += 1
+	}
 }
 
 INSTALL_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
+DOWNLOAD_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
+download_settings_page_count: int
 
 install_settings_command :: proc(app: ^App) {
 	app.settings_open = true

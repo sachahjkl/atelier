@@ -6,6 +6,7 @@ fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
+downloads :: #import "../../src/downloads"
 cli :: #import "trame:cli"
 fsx :: #import "trame:fsx"
 toolbox :: #import "trame:toolbox"
@@ -58,17 +59,18 @@ valid_selection :: proc(program: Suite_Program, source: Program_Release) -> bool
 		if asset_digest(source.assets, archive) == "" do return false
 	}
 
-	return true
+	id, found := downloads.find(program.slug).?
+	return found && valid_mac_release(id, source)
 }
 
 @(private)
-select_releases :: proc() -> (sources: []Program_Release, ok: bool) {
+select_releases :: proc(command := "package") -> (sources: []Program_Release, ok: bool) {
 	sources = memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or { return }
 
 	for program, index in PROGRAMS {
 		source, found := latest_program_release(fmt.temp("{}/{}", OWNER, program.repository), program.slug)
 		if !found || !valid_selection(program, source) {
-			fmt.eprintln("snapshot: {} has no complete stable release", program.slug)
+			fmt.eprintln("{}: {} has no complete stable release matching the public Mac download pin (found {})", command, program.slug, source.tag)
 			return
 		}
 		sources[index] = source
@@ -143,7 +145,7 @@ same_release :: proc(before, after: Program_Release) -> bool {
 @(private)
 run_snapshot :: proc(args: []string) -> cli.Exit {
 	if len(args) != 1 || args[0] == "" do return .Usage
-	sources, ok := select_releases()
+	sources, ok := select_releases("snapshot")
 	if !ok do return .Failed
 	text := snapshot_text(sources)
 	if len(text) > SNAPSHOT_LIMIT || os.write_entire_file(args[0], transmute([]u8) text) != .None {

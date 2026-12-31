@@ -67,8 +67,8 @@
     formatter.${system} = pkgs.alejandra;
 
     devShells.${system}.default = pkgs.mkShell {
-      # (sway and dbus: ateliertool shots and live; gh, curl and jq: the programs' releases, ateliertool bundle; libwebp: site build; patchelf: Linux release interpreter)
-      packages = [formula] ++ (with pkgs; [sway dbus gh curl jq libwebp patchelf]) ++ preCommitCheck.enabledPackages;
+      # The notice check reads Cargo metadata even when Trame's native library is prebuilt.
+      packages = [formula] ++ (with pkgs; [cargo rustc sway dbus gh curl jq libwebp patchelf]) ++ preCommitCheck.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       shellHook =
         preCommitCheck.shellHook

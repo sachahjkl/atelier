@@ -4,11 +4,19 @@
 #import "std:testing"
 
 @(test)
-own_row_includes_the_icon_licence :: proc(t: ^testing.T) {
-	testing.expect_value(t, len(OWN_LICENCE_TEXTS), len(own_program().licences))
+own_row_includes_the_complete_notices :: proc(t: ^testing.T) {
+	// The reader must show both files even when Atelier has no installer catalogue.
+	licences := own_program().licences
+	if !testing.expect_value(t, len(licences), len(OWN_LICENCE_TEXTS)) do return
+	testing.expect_value(t, licences[0].title, "MIT License")
+	testing.expect_value(t, licences[1].title, "Third-party notices")
+	testing.expect(t, OWN_LICENCE_TEXTS[0] == #load("../LICENSE", string))
+	notices := OWN_LICENCE_TEXTS[1]
+	testing.expect(t, notices == #load("../THIRD-PARTY-NOTICES", string))
 
-	testing.expect(t, strings.contains(OWN_LICENCE_TEXTS[1], "ISC License") &&
-		strings.contains(OWN_LICENCE_TEXTS[1], "Lucide Icons and Contributors"))
+	for credit in ["Trame (MIT)", "Formula standard library", "Trame's native/text", "ISC License", "Lucide Icons and Contributors"] {
+		testing.expectf(t, strings.contains(notices, credit), "The reader must include {}", credit)
+	}
 }
 
 // What a newer atelier carries against this copy: a newer version, a program this copy lacks; never the same version,

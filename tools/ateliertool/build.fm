@@ -15,7 +15,7 @@ DIST :: "build/dist"
 // The toolkit runs these checks so the tool tests also run during release validation.
 build_options :: proc() -> toolbox.Build_Options {
 	p       := project()
-	options := toolbox.Build_Options {project = p, changelog_command = changelog.command(p), catalogues = I18N}
+	options := toolbox.Build_Options {project = p, changelog_command = changelog.command(p), catalogues = I18N, notices = true}
 	#if target.OS != .Darwin {
 		options.tests = TEST_PACKAGES[:]
 	}

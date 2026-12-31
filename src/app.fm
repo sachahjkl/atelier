@@ -21,7 +21,6 @@ fmt :: #import "std:format"
 #import "std:log"
 #import "std:memory"
 #import "std:os"
-#import "std:slice"
 #import "std:strings"
 #import "std:threads"
 time :: #import "std:temporal"
@@ -56,6 +55,7 @@ LOGO_PNG :: #load("../assets/logo_128.png")
 VENDOR_MARK_PNG :: #load("../assets/froment-software-64.png")
 
 App :: struct {
+	mode:         App_Mode,
 	shared:       host.Shared,
 	main:         host.Host,
 	bundle:       ^Bundle, // nil: this copy carries no programs (bundle_error says why)
@@ -110,7 +110,8 @@ App :: struct {
 	changelog:        prefs_page.Changelog, // the embedded CHANGELOG.md (Settings > What's new)
 	about_open:       bool, // ui.about_modal
 	announcer:        ui.Announcer, // where the update's notices are said (general.messages)
-	placement:        prefs_page.Placement_Keeper, // the window's place, the toolkit's window.placement
+	download_open_url: proc(url: string) -> bool, // nil uses the system browser
+	placement:         prefs_page.Placement_Keeper, // the window's place, the toolkit's window.placement
 
 	// the palette and the dialogs
 	views:         ui.Views,
@@ -182,6 +183,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	app.asking = collections.array_make(int, 8, context.allocator)
 	app.demo, app.demo_case, app.after_update, app.copied, app.uninstall_row = opts.demo, opts.demo_case, opts.after_update, -1, -1
 	app.files      = opts.files
+	app.mode       = opts.mode
 	app.save_prefs = !app.demo && (!MACOS || opts.bundle == "")
 	app.instance_owner = opts.owner
 	app.setup_due      = setup_asked
@@ -212,8 +214,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	ui.set_views(&h.state, &app.views)
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
 	// the programs' "Open" lines are known when their table is made, action handling)
-	ui.keymap_known(&app.keymap, slice.enumerated_array(&ACTIONS))
-	ui.keymap_use(&h.state, &app.keymap)
+	actions_keys_init(app)
 	app.announcer = {mode = app.settings.messages, window = h.win, state = &h.state}
 	#if !MACOS { prefs_page.install_init(&app.install, &app.prefs, setup_options(), &app.announcer) }
 	// (the zoom, the density, the scrolling, the delays, the text's rendering, the person's keys...: applied now, then
@@ -254,7 +255,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 		prefs_page.changelog_after_update(&app.changelog, &app.prefs, APP_VERSION, &app.announcer, proc(user: rawptr) { open_whats_new((^App)(user)) }, app)
 	}
 	palette_init(app)
-	debug_panels(&h.state, app)
+	if app.mode == .Wizard { debug_panels(&h.state, app) }
 	// (a second start hands its launcher's token: this window comes to the front; --quit closes it)
 	if app.instance_owner.state == .Claimed {
 		#if MACOS { connect_app(app) }

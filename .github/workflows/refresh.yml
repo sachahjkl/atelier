@@ -1,6 +1,6 @@
 name: Refresh
 
-# Refresh updates the bundles of the latest stable release when that release is still at the tip of master.
+# Report version or Mac pin changes only when master still matches the published stable release.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -13,26 +13,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ship:
+  check:
     if: github.repository == 'sachahjkl/atelier' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-    outputs:
-      tag: ${{ steps.ship.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      - name: Refresh the stable bundle if needed
-        id: ship
+      - name: Check the published catalogue and the nine public Mac pins
         shell: bash
         run: |
           stable_base() {
@@ -69,53 +67,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "Refresh base: $base_tag ($GITHUB_SHA)."
 
-          nix develop --command sh -c '
-            set -e
+          # A new upstream release needs reviewed Mac pins and a tested commit on master.
+          nix develop --command sh -ec '
             mkdir -p build
             formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/ateliertool -o build/ateliertool.o
             cc -no-pie build/ateliertool.o -lm -ldl -lpthread -o build/ateliertool
-            rm -f build/ateliertool.o
-            ./build/ateliertool behind --fragment
+            ./build/ateliertool behind
+            ./build/ateliertool snapshot build/snapshot.json
           '
-          if [[ -z "$(git status --porcelain -- changelog.d)" ]]; then
-            exit 0
-          fi
-
-          # Ship retries against its origin. Give it a fixed base so it cannot merge a newer master.
-          snapshot="$RUNNER_TEMP/refresh-origin.git"
-          git clone --quiet --bare --branch master . "$snapshot"
-          test "$(git --git-dir="$snapshot" rev-parse refs/heads/master)" = "$GITHUB_SHA"
-          official_origin=$(git remote get-url origin)
-
-          git config user.name sachahjkl
-          git config user.email sacha@sacha.house
-          git add changelog.d
-          git commit -q -m "The programs' latest versions"
-          git remote set-url origin "$snapshot"
-          nix develop --command ./build/ateliertool ship patch
-          git remote set-url origin "$official_origin"
-
-          current_tag=$(stable_base) || exit 0
-          if [[ "$current_tag" != "$base_tag" ]]; then
-            echo "Skip refresh: the latest stable release changed from $base_tag to $current_tag."
-            exit 0
-          fi
-          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
-          tag=$(git describe --tags --exact-match HEAD)
-          git push --atomic --force-with-lease="refs/heads/master:$GITHUB_SHA" origin \
-            HEAD:refs/heads/master "refs/tags/$tag:refs/tags/$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-  # (the release signs the update manifests: it gets UPDATE_SIGNING_KEY by name)
-  release:
-    needs: ship
-    if: needs.ship.outputs.tag != ''
-    uses: ./.github/workflows/release.yml
-    permissions:
-      contents: write
-      actions: read
-      checks: read
-    with:
-      tag: ${{ needs.ship.outputs.tag }}
-    secrets:
-      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}

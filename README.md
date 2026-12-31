@@ -11,26 +11,44 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-555" alt="MIT"></a>
 </p>
 
-Every desktop program of [Froment Software](https://froment.software) in one download. Choose the programs, read their
-licences, and they install at once.
+Choose from nine desktop programs by [Froment Software](https://froment.software).
+On Linux and Windows, one installer includes all nine programs and their licences.
+On an Apple Silicon Mac, Atelier links to each disk image and its SHA-256 file.
 
 ![Atelier's window: the programs, each with its version and a box to tick](docs/screenshots/main.png)
 
 ## What it carries
 
-| Program | What it does | Systems |
-|---|---|---|
-| [Papier](https://papier.froment.software/) | Clipboard manager | Linux, Windows |
-| [Classeur](https://classeur.froment.software/) | File manager | Linux, Windows |
-| [Cliche](https://cliche.froment.software/) | Screenshots and screen recorder | Linux, Windows |
-| [Inspecteur](https://inspecteur.froment.software/) | System monitor | Linux, Windows |
-| [Feuille](https://feuille.froment.software/) | PDF viewer and editor | Linux, Windows |
-| [Plume](https://plume.froment.software/) | Text editor | Linux, Windows |
-| [Galerie](https://galerie.froment.software/) | Image viewer | Linux, Windows |
-| [Ardoise](https://ardoise.froment.software/) | Terminal | Linux, Windows |
-| [Tower](https://tower.froment.software/) | Coding agent client | Linux, Windows |
+| Program | What it does |
+|---|---|
+| [Papier](https://papier.froment.software/) | Clipboard manager |
+| [Classeur](https://classeur.froment.software/) | File manager |
+| [Cliche](https://cliche.froment.software/) | Screenshots and screen recording |
+| [Inspecteur](https://inspecteur.froment.software/) | System monitor |
+| [Feuille](https://feuille.froment.software/) | PDF viewer and editor |
+| [Plume](https://plume.froment.software/) | Text editor |
+| [Galerie](https://galerie.froment.software/) | Image viewer |
+| [Ardoise](https://ardoise.froment.software/) | Terminal |
+| [Tower](https://tower.froment.software/) | Coding agent client |
 
 Each release of Atelier carries the latest release of each program. Its notes say which versions.
+
+## Download on Mac
+
+Use an Apple Silicon Mac with macOS 13 or later.
+
+1. Download `atelier-<version>-macos-arm64.dmg` and its `.dmg.sha256` file from the [latest release](https://github.com/sachahjkl/atelier/releases/latest).
+2. In the download folder, run `shasum -a 256 -c atelier-<version>-macos-arm64.dmg.sha256`. Replace `<version>` with the release number.
+3. If the check succeeds, open the disk image. Drag Atelier to Applications.
+4. Open Atelier. Select **Download DMG** and **Download SHA-256 file** for the program you want.
+5. Check the program's disk image. Open it and drag the program to Applications.
+
+Apple has not notarized these locally signed apps. macOS can block the first launch.
+See [Apple's advice about security alerts](https://support.apple.com/102445).
+
+Atelier opens these links in your browser. You need an internet connection to download each program.
+To list the nine programs from Terminal, run `/Applications/Atelier.app/Contents/MacOS/atelier list`.
+Use `show papier` in place of `list` to see Papier's version, links and expected SHA-256.
 
 ## Install on Linux and Windows
 
@@ -53,7 +71,7 @@ Each release of Atelier carries the latest release of each program. Its notes sa
 | ![Programs that are open](docs/screenshots/close.png) | ![A failed install: its reason, its output and its Retry](docs/screenshots/retry.png) |
 | A program that is open is closed first | A failed install says why, on its own line |
 
-## Atelier itself
+## Atelier on Linux and Windows
 
 Atelier is one more program of the suite: its own title bar, its settings (Ctrl+,), its command palette (Ctrl+K).
 
@@ -73,15 +91,11 @@ Atelier is one more program of the suite: its own title bar, its settings (Ctrl+
 | ![Settings](docs/screenshots/settings.png) | ![Command palette](docs/screenshots/palette.png) |
 | The settings | The command palette |
 
-## Download
-
-On Apple Silicon, a development build uses the same wizard to browse a local catalogue and review notices. The macOS
-installer needs an approved catalogue embedded in the application bundle. The approval list is empty, and the release
-workflow publishes no macOS download. See [macOS development](docs/development.md#the-macos-catalogue).
+## Download on Linux and Windows
 
 From the [releases](https://github.com/sachahjkl/atelier/releases/latest):
 
-- **Windows** 10 and 11 (x64): `atelier-<version>-windows-x64.exe`. Start it.
+- **Windows** 10 and 11 (x64): download `atelier-<version>-windows-x64.exe` and `LICENSE-Agility-SDK.txt` to the same folder. Start the installer.
 - **Linux** (x64): `atelier-<version>-linux-x64`. Make it executable (`chmod +x`), then start it. The programs need a
   Wayland or X11 desktop, Vulkan and fontconfig.
 - **NixOS**: Nix installs each program from its flake (`nix profile add github:sachahjkl/papier`). Atelier shows the

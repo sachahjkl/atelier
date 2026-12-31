@@ -2,8 +2,9 @@
 
 ## The tools
 
-- Linux: `nix develop` gives Formula (pinned), prebuilt `trame_native`, sway (the pictures), `gh`, `curl`, `jq`, `patchelf`, and `libwebp`.
-- Windows: Formula (pinned in `ext/trame/.github/actions/setup-formula`), Visual Studio's C++ tools (`lld-link`), `gh` and `curl` on the PATH (`trame build_native` fetches the prebuilt native library; Rust is needed only to rebuild it locally with `TRAME_NATIVE_BUILD_LOCAL=1`).
+- Linux: `nix develop` provides Formula, Cargo, Rust, the prebuilt `trame_native` library, Sway, `gh`, `curl`, `jq`, `patchelf` and `libwebp`.
+- Windows: use the Formula version in `ext/trame/.github/actions/setup-formula` and Visual Studio's C++ tools (`lld-link`).
+  Put `gh` and `curl` on the PATH. Install Cargo and Rust to verify the notices.
 - macOS: Apple Silicon with macOS 13 or later. Use the pinned Darwin-capable Formula, the Xcode Command Line Tools,
   and Rust for `aarch64-apple-darwin`. See [Build for Apple Silicon](../ext/trame/docs/macos-build.md).
 
@@ -16,6 +17,20 @@ Every step is a command of `tools/ateliertool`. On Linux, build the tool with:
     ./build/ateliertool <command>
 
 `TRAME=<folder>` builds against another checkout of Trame (`trame`, its root).
+
+## Atelier's third-party notices
+
+Run `./build/ateliertool notices` to update `THIRD-PARTY-NOTICES` after a dependency change.
+Run `./build/ateliertool notices --check` to verify it. The `check` command also verifies it.
+Use Cargo and the pinned Formula distribution. Set `FORMULA_ROOT` to the Formula checkout if you built the compiler from source.
+The same file covers Linux x64, Windows x64 and Apple Silicon.
+
+On Windows, `ateliertool package` copies the verified `LICENSE-Agility-SDK.txt` from `build/D3D12` to `build/dist`
+beside Atelier's self-extracting `.exe`. Trame stages the original licence with the embedded runtime's files.
+`ateliertool check-release` requires the exact filename and original bytes for unsigned and signed packages.
+
+The Trame packaging action copies Atelier's `LICENSE` and `THIRD-PARTY-NOTICES` into `Atelier.app/Contents/Resources`
+before signing. If you run `trame macos` directly, pass `-application-root:.` from the repository root.
 
 ## The macOS catalogue
 
@@ -35,7 +50,14 @@ clang -arch arm64 -mmacosx-version-min=13.0 build/ateliertool.o \
 Trame builds the text library, prepares the Lucide subset, and links the application's AppKit and Metal frameworks.
 `ateliertool check` also checks the Darwin source when run on Linux or Windows.
 
-Atelier uses the same wizard, settings and command palette on macOS. The Go menu follows the wizard's steps.
+Without a catalogue ZIP, the Mac app opens Downloads. It uses the versions and checksums in
+`src/downloads/releases.fm`. Run `./build/atelier list` to see all nine programs. Run `./build/atelier show papier`
+to see Papier's version, two public links and SHA-256. The download buttons open the browser on a worker.
+The person checks and installs each disk image in Finder. The public package cannot install or update another app.
+
+### Inspect a private catalogue
+
+A development catalogue uses the wizard and its licence viewer. The Go menu follows the wizard's steps.
 The View menu opens the command palette. The licence view has page controls for long notices.
 It reads `Contents/Resources/bundle-darwin-arm64.zip` when it runs from an application bundle. To inspect an
 existing catalogue with a development executable, pass `--bundle <zip>`. Add `list` or `show <slug>` to avoid opening a window.
@@ -78,41 +100,33 @@ Use `ext/trame/tools/trame` as the package and `build/trame` as the executable. 
 ```sh
 ./build/trame macos build/atelier -name:Atelier -id:software.froment.atelier \
   "-version:$(./build/atelier --version | cut -d ' ' -f 2)" -icon:assets/logo.png \
-  -resources:build/catalogue-resources -out:build/macos
+  -application-root:. -resources:build/catalogue-resources -out:build/macos
 ```
 
 Trame copies the ZIP before signing the app. Keep the local catalogue private. An ad hoc signature checks package
-integrity. Public distribution requires a rights review, Developer ID signing and notarization.
+integrity. Installing a bundled program requires separate approval, redistribution rights, Developer ID signing and notarization.
 
 ### Verify macOS
 
-On Apple Silicon, run these tests with a temporary home. The second command reuses the test executable built by the first.
+On Apple Silicon, run these tests with a temporary home. Reuse the test executable for each filter.
 
 ```sh
 FORMULA_TEST_FILTER=catalogue_ ./build/ateliertool test
+FORMULA_TEST_FILTER=public_downloads_ ./build/test_src
 FORMULA_TEST_FILTER=darwin_native_ ./build/test_src
+FORMULA_TEST_FILTER=inspection_does_not_open_the_normal_profile ./build/test_src
+FORMULA_TEST_FILTER=wizard_shutdown_retires_an_unopened_window ./build/test_src
 ```
 
-Expect 20 catalogue tests and three native tests. The catalogue tests exercise the reader, writer and offscreen wizard.
-The native tests use private synthetic disk images and ad hoc signed bundles to check copy, signature, quarantine,
-replacement and rollback. They also check that the worker queue drains before shutdown.
+The catalogue tests exercise the reader, writer and offscreen wizard. The download tests check URL selection,
+keyboard shortcuts and the error message when the browser cannot open. Native tests use private synthetic disk
+images to check signatures, quarantine, copy, replacement and rollback.
 
-The [Apple Silicon workflow](../.github/workflows/darwin.yml) uses the pinned Trame actions to build and install Atelier.
-Automatic builds package the inert catalogue generated by the producer test. On the macOS 26 runner, Trame mounts the disk image,
-copies Atelier to a temporary directory, verifies its signature and launches it through LaunchServices.
-The test waits for the loaded wizard and requires a normal exit. Automatic builds retain only the screenshot.
-The tests do not establish Gatekeeper acceptance or redistribution rights.
-
-### Request a private test image
-
-Use `age-keygen -o review.key` on the review machine. Keep `review.key` private.
-Run the Apple Silicon workflow on `master`. Enter only the public `age1…` recipient in `recipient`.
-For a review of Galerie and Feuille, select `catalogue`. Both pinned artifacts must still be available.
-If you leave it clear, the wizard shows the inert test entry. Neither catalogue permits installation.
-
-Download `atelier-private-darwin-arm64` within one day. Extract `Atelier.dmg.age`.
-Run `age --decrypt -i review.key -o Atelier.dmg Atelier.dmg.age`.
-Compare `shasum -a 256 Atelier.dmg` with the digest in the encryption step. Keep the image private.
+The [Apple Silicon workflow](../.github/workflows/darwin.yml) builds and installs Atelier without a catalogue ZIP.
+It verifies the signed app, the mounted volume and the installed copy. It compares both licence files with the sources.
+It checks the nine programs and their links before and after copying the app. LaunchServices opens the installed app.
+The window must appear and the process must exit normally. CI keeps the decorated window and the verified DMG
+in separate artifacts. This test does not establish Gatekeeper acceptance.
 
 ## The Linux and Windows program and bundle
 
@@ -156,9 +170,14 @@ Register each program and its public update key in `tools/ateliertool/programs.f
 
 ## A release
 
-`ateliertool ship patch` (or `minor`, `major`) assembles the changelog fragments, commits, tags and pushes.
-A tag push starts `.github/workflows/release.yml`. Refresh calls the same workflow with its new tag.
-To test both platforms without signing or publishing, run **Release** manually.
+The daily **Refresh** workflow checks the published program versions and Mac pins. It has read access only.
+If a program changes, review its stable release, disk image, checksum and licences. Update `src/downloads/releases.fm`.
+Run `./build/ateliertool behind --fragment` to prepare a changelog entry. Commit the reviewed changes.
+
+Run `./build/ateliertool ship minor` to prepare the local commit and signed tag with Git signing enabled.
+Push the release commit to `master` first. Wait for branch CI and Apple Silicon to pass on that exact commit.
+Run **Release** manually on `master` to check the unsigned packages and the tested Apple Silicon artifact.
+Verify the tag and both installer contents. Push only the matching signed tag to start publication.
 
 The workflow selects the nine stable versions once. Its snapshot records each product, channel, tag and every
 GitHub asset's name, size, SHA-256 and upload state. Every asset must have the state `uploaded`.
@@ -181,6 +200,12 @@ to `check-release`. Only the signing steps receive the signing key.
 The check requires both packages, their exact catalogues and checksums, and, for a tag, both signed update manifests.
 It reads the nine stable releases again. If a tag or asset changed, restart the entire workflow with a new selection.
 A signed release must advance Atelier's stable version. The publication job only creates a release for a new tag.
+
+The workflow also checks the signed tag against the source commit. It gets the DMG from the last successful
+Apple Silicon push for that commit. It verifies the archive digest and its single member. It records the image
+digest and checks the file again before publication. The release includes the Mac pair, both installers and
+their manifests, checksums and signatures. Keep `LICENSE-Agility-SDK.txt` beside the Windows executable.
+If publication stops, repeat verification in the same attempt as publication.
 
 ## The pictures
 

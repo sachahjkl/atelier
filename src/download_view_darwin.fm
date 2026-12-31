@@ -1,0 +1,99 @@
+#module atelier
+
+downloads :: #import "downloads"
+fmt :: #import "std:format"
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+download_view :: proc(app: ^App, em: f32) {
+	// Scale the primary heading with the user's text size and let it wrap in a narrow window.
+	HEADING_SCALE :: 1.3
+	title := i18n.tr("Downloads for Apple Silicon")
+	ui.next({width = ui.fill(), text_pad = 0, font_size = math.round(em * HEADING_SCALE)})
+	heading := ui.paragraph(fmt.temp("{}###downloads", title), selectable = false)
+	ui.a11y_set(heading.box, {role = .Heading, name = title, level = 1})
+	ui.space(ui.LINE_GAP)
+	ui.next({width = ui.fill(), text_pad = 0})
+	ui.paragraph(i18n.tr("Links open GitHub in your browser. To install an app, open its DMG and drag the app to Applications."))
+	ui.space(ui.LINE_GAP)
+	ui.next({width = ui.fill(), text_pad = 0})
+	ui.paragraph(i18n.tr("The apps are locally signed. macOS can block them on first launch because Apple has not notarized them."))
+	ui.space(ui.GROUP_GAP)
+
+	for id in downloads.Product_Id { download_row(app, id) }
+}
+
+@(private = "file")
+download_row :: proc(app: ^App, id: downloads.Product_Id) {
+	product := downloads.PRODUCTS[id]
+	if ui.card("", id = fmt.temp("###download_{}", product.slug)) {
+		title := fmt.temp("{} · {}", product.name, product.version)
+		ui.next({width = ui.fill(), text_pad = 0})
+		heading := ui.paragraph(title, selectable = false)
+		ui.a11y_set(heading.box, {role = .Heading, name = title, level = 2})
+		ui.next({width = ui.fill(), text_pad = 0})
+		ui.paragraph(i18n.tr(downloads.TAGLINES[id]), selectable = false)
+		ui.space(ui.CONTROL_GAP)
+		disk := ui.button("###disk_image", i18n.tr("Download DMG"), lucide.DOWNLOAD,
+			{width = ui.fill(), left = true, intent = .Primary, icon_font = ui.lucide_icons()})
+		ui.a11y_set(disk.box, {name = fmt.temp(i18n.tr("Download DMG: {}"), product.name)})
+		if disk.clicked { download_ask(app, id, .Disk_Image) }
+		ui.space(ui.CONTROL_GAP)
+		checksum := ui.button("###checksum", i18n.tr("Download SHA-256 file"), lucide.FILE_TEXT,
+			{width = ui.fill(), left = true, face = .Link, icon_font = ui.lucide_icons()})
+		ui.a11y_set(checksum.box, {name = fmt.temp(i18n.tr("Download SHA-256 file: {}"), product.name)})
+		if checksum.clicked { download_ask(app, id, .Checksum) }
+	}
+	ui.space(ui.LINE_GAP)
+}
+
+@(private = "file")
+Download_Job :: struct {
+	app:      ^App,
+	id:       downloads.Product_Id,
+	asset:    downloads.Asset,
+	open_url: proc(url: string) -> bool,
+	opened:   bool,
+}
+
+@(private = "file")
+download_ask :: proc(app: ^App, id: downloads.Product_Id, asset: downloads.Asset) {
+	if app.closing || app.mode != .Downloads do return
+	open_url := app.download_open_url
+	if open_url == nil && platform.is_offscreen(app.main.win) do return
+	job := memory.new_clone(Download_Job { .app, .id, .asset, .open_url }, os.heap_allocator()) or {
+		download_failed(app, id)
+		return
+	}
+	if !ui.task(&app.main.state, download_work, download_done, job, download_lost) {
+		download_failed(app, id)
+	}
+}
+
+@(private = "file")
+download_work :: proc(data: rawptr) {
+	job       := (^Download_Job)(data)
+	url       := downloads.release_url(job.id, job.asset)
+	job.opened = job.open_url != nil ?job.open_url(url): platform.open_url(url)
+}
+
+@(private = "file")
+download_done :: proc(data: rawptr, _: u64) {
+	job := (^Download_Job)(data)
+	defer download_lost(job)
+	if !job.opened && !job.app.closing { download_failed(job.app, job.id) }
+}
+
+@(private = "file")
+download_lost :: proc(data: rawptr) { memory.free((^Download_Job)(data), os.heap_allocator()) }
+
+@(private = "file")
+download_failed :: proc(app: ^App, id: downloads.Product_Id) {
+	ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Cannot open the download for {}. Check your default browser and try again."),
+			downloads.PRODUCTS[id].name), in_window = true)
+}

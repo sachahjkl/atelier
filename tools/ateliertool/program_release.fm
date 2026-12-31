@@ -4,7 +4,9 @@
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:strings"
+#import "std:text/ascii"
 bundle_format :: #import "../../src/bundle_format"
+downloads :: #import "../../src/downloads"
 fsx :: #import "trame:fsx"
 toolbox :: #import "trame:toolbox"
 update :: #import "trame:update"
@@ -19,7 +21,7 @@ Program_Release :: struct {
 @(private)
 latest_program_release :: proc(repo, slug: string) -> (release: Program_Release, ok: bool) {
 	text, code := toolbox.capture({"gh", "api", fmt.temp("repos/{}/releases/latest", repo), "--jq",
-			`{tag_name, assets: [.assets[] | {name, digest, size, state}]}`})
+			`{tag_name, assets: [.assets[] | {name, digest, size, state, browser_download_url}]}`})
 	if code != 0 do return
 	return parse_program_release(repo, slug, text)
 }
@@ -58,6 +60,35 @@ asset_digest :: proc(assets: json.Array, name: string) -> string {
 	}
 
 	return result
+}
+
+@(private)
+valid_mac_release :: proc(id: downloads.Product_Id, source: Program_Release) -> bool {
+	pin := downloads.PRODUCTS[id]
+	if source.tag != fmt.temp("v{}", pin.version) || !bundle_format.sha256_ok(pin.sha256) do return false
+
+	DISK_SUFFIX :: ".dmg"
+	CHECKSUM_SUFFIX :: DISK_SUFFIX + ".sha256"
+	disk_name := fmt.temp("{}-{}-macos-arm64{}", pin.slug, pin.version, DISK_SUFFIX)
+	checksum_name := fmt.temp("{}.sha256", disk_name)
+	disk_url := downloads.release_url(id, .Disk_Image)
+	checksum_url := downloads.release_url(id, .Checksum)
+	if fmt.temp("{}/{}", source.base, disk_name) != disk_url ||
+	fmt.temp("{}/{}", source.base, checksum_name) != checksum_url do return false
+
+	// Match suffixes without regard to case so alternate names cannot hide an extra image or checksum.
+	for asset in json.array_slice(&source.assets) {
+		name := json.text(asset, "name")
+		url := json.text(asset, "browser_download_url")
+		if ascii.has_suffix_fold(name, DISK_SUFFIX) && (name != disk_name || url != disk_url) do return false
+		if ascii.has_suffix_fold(name, CHECKSUM_SUFFIX) && (name != checksum_name || url != checksum_url) do return false
+	}
+
+	// asset_digest requires one uploaded asset with positive size and a canonical SHA-256 digest.
+	if asset_digest(source.assets, disk_name) != pin.sha256 do return false
+	line := fmt.temp("{}  {}\n", pin.sha256, disk_name)
+	return asset_size(source.assets, checksum_name) == i64(len(line)) &&
+		asset_digest(source.assets, checksum_name) == update.sha256_hex(transmute([]u8) line, context.temp_allocator)
 }
 
 @(private)

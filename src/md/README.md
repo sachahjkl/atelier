@@ -12,7 +12,7 @@ The Windows runtime belongs to Atelier's build directory. Its toolkit checkout i
 2. The person chooses what to install. A program that is already there at the same version is not installed again.
 3. The person sees the licence of each program chosen, and of what each one includes, before anything is written.
 4. On Linux and Windows, each program installs itself with Trame's `<program> --install`. On macOS, the installed unit
-   is an application bundle. The [macOS adapter](macos-catalogue.md) shares the wizard but handles that unit directly.
+   is an application bundle. The [public Mac app](macos-catalogue.md) links to disk images for manual installation.
 5. atelier looks and behaves like the programs it installs: trame's window, theme and widgets. It is a program of
    the suite itself: its title bar, its settings, its command palette, its install and its updates are the toolkit's,
    made the way papier makes them (below, "A program like the others").
@@ -109,6 +109,9 @@ Require `uploaded` for every asset at selection, when reading the snapshot and a
 The product list fixes the order, repositories, channels and public keys. A workflow artifact carries the snapshot
 between jobs. Only the release jobs need it. It adds no public download.
 
+The selection also binds each stable release to the [public Mac download pins](macos-catalogue.md#public-release-verification).
+The tool checks the two Mac asset records when selecting, loading and rechecking releases. It downloads neither Mac file.
+
 The Linux and Windows producer, release checker and installer share one limit for the uncompressed catalogue JSON.
 Reject oversized output before opening the destination. An installer must be able to read what the producer writes.
 The separate macOS catalogue keeps its own budget.
@@ -123,23 +126,16 @@ packages. A different tag or asset requires a new run. GitHub has no atomic tran
 a stable can still change after the last read. Create a new release only. Replacing an existing release would
 invalidate the link between the version and the bytes already installed.
 
-## Never behind a program
+## Keep the catalogue and installers on the same releases
 
-A release of atelier publishes, beside each file, its manifest (`atelier-<version>-<platform>.json`) and the signed
-update manifest of that file (`update-<platform>.json` and `.sig`: the installed ateliers read it).
+A Linux or Windows installer has a catalogue and a signed update manifest. The Mac app has nine download pins.
+A new stable program can change all three. Refresh checks the current stable release daily. It reports differences
+and checks the public pins. It has read access only. A maintainer can prepare a fragment with `ateliertool behind --fragment`.
 
-Refresh runs only on `master` of the official repository. It requires the event commit, the current tip of `master`
-and the commit of GitHub's latest published stable release to be identical. If the identity cannot be verified or
-`master` has unpublished changes, Refresh logs the reason and skips the update before it writes a changelog fragment.
-
-On that stable commit, `ateliertool behind` compares the latest Linux manifest with each program's latest release.
-If a program is newer, the tool writes a fragment and `ateliertool ship` prepares a patch release in a local snapshot.
-This keeps the tool's automatic merge and retry from importing unpublished changes. Refresh checks the base again.
-It then pushes the release commit and tag together, with a lease on the original tip of `master`.
-A tag pushed with a workflow token starts no workflow, so Refresh calls Release explicitly after the push.
-
-Refused: a release of atelier from each program's own release workflow. Each program would need a token for atelier's
-repository, and two programs released the same day would race for the same version number.
+The release commit must include reviewed Mac pins. Its push to `master` must start branch CI and Apple Silicon.
+A push with the workflow token starts neither workflow. An automatic patch tag can therefore name an untested commit.
+Keep release preparation local until the maintainer pushes the commit. Push its signed tag only after both workflows succeed.
+The published DMG must come from the successful Apple Silicon run for that commit.
 
 ## The install of one program
 
@@ -297,7 +293,7 @@ Its row differs from a carried program's in what runs, not in what it shows:
   | `Nix_Package` | `Current`, without a box: the Nix configuration installs it |
 
 - **Its licences** are in atelier itself. The bundle does not carry atelier.
-  Read the MIT text locally. Import the icon licence from Lucide so it always matches the selected toolkit.
+  Embed the MIT text and the generated third-party notices in the executable. The licence reader works without a catalogue.
 - **Its install** has the same three phases. Unpack is `Skipped`: the source is the running file, which holds nothing to
   take out, and a stepper that marks it done would claim work that never ran. Install is "Copy":
   `setup.install(setup_options(), desktop_shortcut = false)` copies the running file (the program and its bundle) into
@@ -459,7 +455,7 @@ installed copy would then carry no programs, or the programs of its first instal
 
 The person updates the programs from atelier in two moves: atelier updates itself, then installs what its new bundle
 carries. The only trusted channel is atelier's own signed update: a new atelier release carries the programs' latest
-versions (the daily `refresh.yml` makes sure of it), and its file is signed and checked (signature, SHA-256) by
+versions. Each release checks its selection. The installed Atelier verifies the signature and SHA-256 through
 `trame:update`.
 
 1. **Check.** "Check for updates" (a button in the Programs step's head, the palette's command) asks the updater now.
@@ -540,7 +536,7 @@ thread: each act that does is a task, as the buttons' are.
 - `atelier --version`, `atelier --help`.
 
 These installer and updater commands describe Linux and Windows. On macOS, `list` and `show <slug>` read the
-catalogue; installation and removal require the wizard. See [macOS distribution and installation](macos-catalogue.md).
+public download pins or a private catalogue. See [macOS distribution and installation](macos-catalogue.md).
 
 ## The layout
 
@@ -587,13 +583,18 @@ carved lip; that is the toolkit's well, the same as the licences'.
 - Only the installed copy updates itself (`update.auto`), as in every program: a file run where it was downloaded is
   updated by the settings' Check now.
 
-On a tag push, publication requires the master CI run for the same commit.
-Refresh runs its own checks because its token does not trigger branch CI.
+A tag push must name a signed annotated tag and the source version. Check the tag object again before publication.
 A manual Release run checks both packages without signing or publishing them, even on a tag.
+On master, it also verifies the Apple Silicon artifact for the selected commit.
+The final job must use the same verification attempt and the exact package artifacts that passed verification.
+Create one release with the Linux and Windows files, the DMG and its checksum.
 
-The site takes its version from the changelog. Keep the current site until both installers and their signed updates are public.
-Refresh publishes through a reusable workflow. Recheck master after either Release or Refresh finishes.
+The site takes its version from the changelog. Trame uses one download list for the modern chooser and the classic links.
+Both pages distinguish the bundled Linux and Windows installers from the Mac catalogue, where each app needs a separate download and manual installation.
+Keep the current site until the release files, the Mac checksum and the Linux and Windows signed updates are public.
+Recheck master after Release finishes.
 
 ## File Index
 
-- [macos-catalogue.md](macos-catalogue.md): the shared wizard, application-bundle adapter and macOS trust boundary.
+- [macos-catalogue.md](macos-catalogue.md): public downloads, private catalogue and macOS trust boundary.
+- [third-party-notices.md](third-party-notices.md): Atelier's executable notices and their inclusion in the Mac package.

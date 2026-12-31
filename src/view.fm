@@ -31,6 +31,7 @@ TEXT_VIEW_EM :: 12
 view_build :: proc(h: ^host.Host, _: host.Vec2) {
 	app := (^App)(h.user)
 	if app.closing do return
+	#if MACOS { platform.window_test_ready(h.win, false) }
 	em := ui.font_size()
 	// (the user's themes file: a task looks at it now and then, and reads it when it changed; app_params shows it)
 	if prefs_page.themes_file_poll(&app.themes_file, &h.state) { host.host_settle(h) }
@@ -41,9 +42,11 @@ view_build :: proc(h: ^host.Host, _: host.Vec2) {
 		page := ui.build_box({.Draw_Background}, "###page")
 		if ui.parent(page) { build_page(app, em) }
 		actions_build(app)
-		setup_build(app)
-		ask_build(app)
-		uninstall_build(app)
+		if app.mode == .Wizard {
+			setup_build(app)
+			ask_build(app)
+			uninstall_build(app)
+		}
 		about_build(app)
 	}
 }
@@ -55,7 +58,7 @@ view_keys :: proc(app: ^App) {
 	window_keys(app)
 	if ui.views_hold_keys(&app.views) do return // (a dialog has the keyboard)
 	if app.settings_open { settings_keys(app); return }
-	actions_keys(app)
+	if app.mode == .Wizard { actions_keys(app) }
 }
 
 @(private = "file")
@@ -80,7 +83,9 @@ build_page :: proc(app: ^App, em: f32) {
 			ui.space(ui.PAGE_MARGIN)
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 			if ui.column(id = "###step") {
-				if app.bundle == nil && !MACOS {
+				if app.mode == .Downloads {
+					#if MACOS { download_view(app, em) }
+				} else if app.bundle == nil && !MACOS {
 					no_bundle_view(app, em)
 				} else {
 					switch current_step(app) {
@@ -90,6 +95,10 @@ build_page :: proc(app: ^App, em: f32) {
 					case .Installing: installing_view(app, em)
 					}
 				}
+				// Only a frame that builds the real content can satisfy the package test.
+				#if MACOS {
+					platform.window_test_ready(app.main.win, app.mode == .Downloads || app.known && app.bundle != nil)
+				}
 			}
 			// (the scroll bar sits in the right margin, so the cards end where the bottom buttons end whether the body
 			// scrolls or not; a hand-made gap, as it is the margin less the bar)
@@ -98,8 +107,10 @@ build_page :: proc(app: ^App, em: f32) {
 		// (the last card's edge never touches the scroll view's)
 		ui.space(ui.SPACE_4)
 	}
-	buttons(app)
-	ui.space(ui.PAGE_MARGIN)
+	if app.mode == .Wizard {
+		buttons(app)
+		ui.space(ui.PAGE_MARGIN)
+	}
 }
 
 ////////////////////////////////
@@ -138,7 +149,8 @@ title_bar :: proc(app: ^App, em: f32) {
 			if prefs_page.update_badge(app.updates.updater, proc(user: rawptr) { app_restart((^App)(user)) }, app) != nil { ui.space(ui.CONTROL_GAP) }
 		}
 		if app.settings_open {
-			if bar_button("###back", lucide.ARROW_LEFT, ui.key_tip(i18n.tr("Back to the steps"), { .Escape, {} }), em) { app.settings_open = false }
+			back := app.mode == .Downloads ?i18n.tr("Back to downloads"): i18n.tr("Back to the steps")
+			if bar_button("###back", lucide.ARROW_LEFT, ui.key_tip(back, { .Escape, {} }), em) { app.settings_open = false }
 		} else {
 			if bar_button("###palette", lucide.COMMAND, ui.command_tip(ui.palette_command()), em) { palette_show(app) }
 			ui.space(ui.TOOL_GAP)

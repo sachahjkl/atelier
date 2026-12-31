@@ -135,6 +135,57 @@ fr un fichier qui accompagne le programme est endommagé dans le paquet
 en a file that goes beside the program cannot be written to the scratch folder
 fr un fichier qui accompagne le programme ne peut pas être écrit dans le dossier de travail
 
+en Downloads for Apple Silicon
+fr Téléchargements pour Apple Silicon
+
+en Links open GitHub in your browser. To install an app, open its DMG and drag the app to Applications.
+fr Les liens ouvrent GitHub dans votre navigateur. Pour installer une app, ouvrez son fichier DMG et faites glisser l’app dans Applications.
+
+en The apps are locally signed. macOS can block them on first launch because Apple has not notarized them.
+fr Les apps portent une signature locale. macOS peut les bloquer au premier lancement, car Apple ne les a pas notarisées.
+
+en Download DMG
+fr Télécharger le DMG
+
+en Download DMG: {}
+fr Télécharger le DMG : {}
+
+en Download SHA-256 file
+fr Télécharger le fichier SHA-256
+
+en Download SHA-256 file: {}
+fr Télécharger le fichier SHA-256 : {}
+
+en Cannot open the download for {}. Check your default browser and try again.
+fr Téléchargement inaccessible : {}. Vérifiez votre navigateur par défaut, puis réessayez.
+
+en Clipboard manager
+fr Gestionnaire de presse-papiers
+
+en File manager
+fr Gestionnaire de fichiers
+
+en Screenshots and screen recorder
+fr Capture et enregistrement de l’écran
+
+en System monitor
+fr Moniteur système
+
+en PDF viewer and editor
+fr Lecteur et éditeur de PDF
+
+en Text editor
+fr Éditeur de texte
+
+en Image viewer
+fr Visionneuse d’images
+
+en Terminal
+fr Terminal
+
+en Coding agent client
+fr Client pour agents de programmation
+
 en this system names no cache folder
 fr ce système n'indique aucun dossier de cache
 
@@ -352,6 +403,9 @@ fr Impossible de rechercher les mises à jour : {}
 
 en Atelier is up to date.
 fr Atelier est à jour.
+
+en Back to downloads
+fr Retour aux téléchargements
 
 en Back to the steps
 fr Retour aux étapes

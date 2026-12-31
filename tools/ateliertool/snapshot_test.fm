@@ -12,10 +12,7 @@ testkit :: #import "trame:testkit"
 toolbox :: #import "trame:toolbox"
 update :: #import "trame:update"
 bundle_format :: #import "../../src/bundle_format"
-
-// Use the last Tower release without the separate SDK asset. The SDK pins have their own tests.
-@(private = "file")
-SELECTION_VERSION :: "0.115.1"
+downloads :: #import "../../src/downloads"
 
 @(private = "file")
 selection_binary :: proc(platform: string) -> []u8 {
@@ -26,16 +23,68 @@ selection_binary :: proc(platform: string) -> []u8 {
 }
 
 @(private = "file")
-selection_fixture :: proc(test: ^testing.T) -> []Program_Release {
+Mac_Asset_Fault :: enum {
+	None, Missing_Disk, Missing_Checksum, Disk_Name, Checksum_Name, Checksum_Line, Checksum_Size,
+	Disk_Digest, Disk_Url, Checksum_Url, Checksum_State, Duplicate_Disk, Duplicate_Checksum,
+	Extra_Disk, Extra_Checksum,
+}
+
+@(private = "file")
+fixture_mac_assets :: proc(id: downloads.Product_Id, fault: Mac_Asset_Fault) -> string {
+	// No disk image is materialised. The validator needs only a positive size.
+	DISK_SIZE :: 1
+	pin := downloads.PRODUCTS[id]
+	disk_name := fmt.temp("{}-{}-macos-arm64.dmg", pin.slug, pin.version)
+	checksum_name := fmt.temp("{}.sha256", disk_name)
+	disk_url := downloads.release_url(id, .Disk_Image)
+	checksum_url := downloads.release_url(id, .Checksum)
+	disk_digest := pin.sha256
+	checksum_state := "uploaded"
+	line := fmt.temp("{}  {}\n", pin.sha256, disk_name)
+	checksum_size := len(line)
+
+	switch fault {
+	case .Disk_Name: disk_name = "renamed.dmg"
+	case .Checksum_Name: checksum_name = "renamed.dmg.sha256"
+	// Change the separator and line ending without changing the length.
+	case .Checksum_Line: line = fmt.temp("{} {}\r\n", pin.sha256, disk_name)
+	case .Checksum_Size: checksum_size += 1
+	case .Disk_Digest: disk_digest = toolbox.sha256_hex(nil)
+	case .Disk_Url: disk_url = strings.trim_prefix(disk_url, "https://")
+	case .Checksum_Url: checksum_url = disk_url
+	case .Checksum_State: checksum_state = "starter"
+	case .None, .Missing_Disk, .Missing_Checksum, .Duplicate_Disk, .Duplicate_Checksum, .Extra_Disk, .Extra_Checksum:
+	}
+
+	ASSET_RECORD :: `{{"name":"{}","state":"{}","size":{},"digest":"sha256:{}","browser_download_url":"{}"}}`
+	disk := fmt.temp(ASSET_RECORD, disk_name, "uploaded", DISK_SIZE, disk_digest, disk_url)
+	checksum := fmt.temp(ASSET_RECORD, checksum_name, checksum_state, checksum_size, toolbox.sha256_hex(transmute([]u8) line), checksum_url)
+	switch fault {
+	case .Missing_Disk: return checksum
+	case .Missing_Checksum: return disk
+	case .Duplicate_Disk: return fmt.temp("{},{},{}", disk, checksum, disk)
+	case .Duplicate_Checksum: return fmt.temp("{},{},{}", disk, checksum, checksum)
+	case .Extra_Disk: return fmt.temp("{},{},{}", disk, checksum, fixture_metadata("other.DMG", "another image"))
+	case .Extra_Checksum: return fmt.temp("{},{},{}", disk, checksum, fixture_metadata("other.DMG.SHA256", "another checksum"))
+	case .None, .Disk_Name, .Checksum_Name, .Checksum_Line, .Checksum_Size, .Disk_Digest, .Disk_Url, .Checksum_Url, .Checksum_State:
+		return fmt.temp("{},{}", disk, checksum)
+	}
+	return ""
+}
+
+@(private = "file")
+selection_fixture :: proc(test: ^testing.T, fault: Mac_Asset_Fault = .None) -> []Program_Release {
 	linux   := toolbox.sha256_hex(selection_binary(LINUX_PLATFORM))
 	windows := toolbox.sha256_hex(selection_binary(WINDOWS_PLATFORM))
 	sources := memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or_else nil
 
 	for program, index in PROGRAMS {
+		id := downloads.Product_Id(index)
+		version := downloads.PRODUCTS[id].version
 		assets := strings.builder_make(0, context.temp_allocator)
 
 		for platform in update.PLATFORMS {
-			name     := update.expected_file_name({name = program.slug}, SELECTION_VERSION, platform, context.temp_allocator)
+			name     := update.expected_file_name({name = program.slug}, version, platform, context.temp_allocator)
 			manifest := update.manifest_name(platform, program.channel, context.temp_allocator)
 			package  := platform == LINUX_PLATFORM ?fmt.temp("{}.tar.gz", name): fmt.temp("{}.zip", strings.trim_suffix(name, ".exe"))
 
@@ -47,8 +96,19 @@ selection_fixture :: proc(test: ^testing.T) -> []Program_Release {
 			}
 		}
 
-		sources[index]     = fixture_release(test, "", strings.to_string(&assets))
-		sources[index].tag = "v" + SELECTION_VERSION
+		if id == .Tower {
+			// Use the separate Windows SDK licence digest required by the release check. No licence bytes are read here.
+			NOTICE_NAME :: "LICENSE-Agility-SDK.txt"
+			NOTICE_SHA256 :: "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"
+			// A positive size is sufficient for the separate licence record.
+			NOTICE_SIZE :: 1
+			_ = fmt.write(&assets, `,{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, NOTICE_NAME, NOTICE_SIZE, NOTICE_SHA256)
+		}
+		_ = fmt.write(&assets, ",{}", fixture_mac_assets(id, id == .Papier ?fault: .None))
+		source, parsed := parse_program_release(fmt.temp("{}/{}", OWNER, program.repository), program.slug,
+			fmt.temp(`{{"tag_name":"v{}","assets":[{}]}}`, version, strings.to_string(&assets)))
+		testing.expect(test, parsed)
+		sources[index] = source
 	}
 
 	return sources
@@ -66,10 +126,13 @@ snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
 	_, short := parse_snapshot(snapshot_text(sources[:len(sources) - 1]))
 	testing.expect(test, !short)
 	// Change one asset only. Its positive size and valid SHA-256 must not make it selectable.
-	ARCHIVE :: `"name":"papier-0.115.1-linux-x64.tar.gz"`
+	papier := downloads.PRODUCTS[.Papier]
+	binary := update.expected_file_name({name = papier.slug}, papier.version, LINUX_PLATFORM, context.temp_allocator)
+	archive_name := fmt.temp("{}.tar.gz", binary)
+	archive_field := fmt.temp(`"name":"{}"`, archive_name)
 
 	for state in ([]string { `"state":"uploading"`, `"state":"starter"`, `"other":"uploaded"` }) {
-		broken, _   := strings.replace_all(text, ARCHIVE + `,"state":"uploaded"`, fmt.temp("{},{}", ARCHIVE, state), context.temp_allocator)
+		broken, _   := strings.replace_all(text, fmt.temp(`{},"state":"uploaded"`, archive_field), fmt.temp("{},{}", archive_field, state), context.temp_allocator)
 		_, accepted := parse_snapshot(broken)
 		testing.expectf(test, broken != text && !accepted, "snapshot must reject {}", state)
 	}
@@ -80,14 +143,40 @@ snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
 			{`"slug":"papier"`, `"slug":"classeur"`},
 			{`"channel":"stable"`, `"channel":"beta"`},
 			{`"channel":""`, `"other":""`},
-			{`"tag_name":"v0.115.1"`, `"tag_name":"v0.115.2"`},
+			{fmt.temp(`"tag_name":"v{}"`, papier.version), fmt.temp(`"tag_name":"v1{}"`, papier.version)},
 			{"update-windows-x64-stable.json.sig", "update-windows-x64-stable.json"},
-			{"papier-0.115.1-linux-x64.tar.gz", "missing.tar.gz"},
+			{archive_name, "missing.tar.gz"},
+			{archive_field, `"name":""`},
+			{"LICENSE-Agility-SDK.txt", "missing.txt"},
 			{"sha256:", "sha1:"},
 		}) {
 		broken, _   := strings.replace_all(text, change.before, change.after, context.temp_allocator)
 		_, accepted := parse_snapshot(broken)
 		testing.expectf(test, broken != text && !accepted, "snapshot must reject {}", change.after)
+	}
+}
+
+@(test)
+snapshot_requires_the_pinned_mac_image_and_checksum :: proc(test: ^testing.T) {
+	sources := selection_fixture(test)
+	papier := sources[int(downloads.Product_Id.Papier)]
+	if !testing.expect(test, valid_mac_release(.Papier, papier)) do return
+	// A valid release at the same suite position must still belong to the requested product.
+	tower := sources[int(downloads.Product_Id.Tower)]
+	tower.tag = papier.tag
+	testing.expect(test, !valid_mac_release(.Papier, tower))
+	// Preserve the base and assets to isolate the version check.
+	papier.tag = fmt.temp("v1{}", downloads.PRODUCTS[.Papier].version)
+	testing.expect(test, !valid_mac_release(.Papier, papier))
+	// Even correct asset names and digests cannot authorize a different download base.
+	papier = sources[int(downloads.Product_Id.Papier)]
+	papier.base = strings.trim_prefix(papier.base, "https://")
+	testing.expect(test, !valid_mac_release(.Papier, papier))
+
+	for fault in Mac_Asset_Fault {
+		if fault == .None do continue
+		_, accepted := parse_snapshot(snapshot_text(selection_fixture(test, fault)))
+		testing.expectf(test, !accepted, "snapshot accepted Mac asset fault {}", int(fault))
 	}
 }
 
@@ -142,7 +231,7 @@ package_fixture :: proc(test: ^testing.T, directory, version, platform: string, 
 		if index == 0 {
 			switch fault {
 			case .Duplicate: row.slug = PROGRAMS[1].slug
-			case .Version: row.version = "0.116.0"
+			case .Version: row.version = fmt.temp("1{}", expected.version)
 			case .Digest: row.sha256 = toolbox.sha256_hex(nil)
 			case .Size: row.size += 1
 			case .Contents: data[len(data) - 1] = 1
@@ -183,11 +272,27 @@ both_packages_must_match_the_snapshot :: proc(test: ^testing.T) {
 	_        = package_fixture(test, linux, VERSION, LINUX_PLATFORM, sources)
 	testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
 	_ = package_fixture(test, windows, VERSION, WINDOWS_PLATFORM, sources)
-	testing.expect(test, check_packages(linux, windows, VERSION, sources, false))
+	testing.expect(test, check_package_files(linux, LINUX_PLATFORM, false))
+	testing.expect(test, check_package_contents(linux, VERSION, LINUX_PLATFORM, sources, false))
+	testing.expect(test, check_package_contents(windows, VERSION, WINDOWS_PLATFORM, sources, false))
+	testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
+	// A local copy of the original NuGet member permits the full positive check without vendoring the licence.
+	if runtime := os.get_env("ATELIER_TEST_AGILITY_DIRECTORY", context.temp_allocator); runtime != "" {
+		testing.expect(test, stage_atelier_agility_licence(runtime, windows))
+		testing.expect(test, check_packages(linux, windows, VERSION, sources, false))
+		extra := fmt.temp("{}/extra.txt", windows)
+		testing.expect_value(test, os.write_entire_file(extra, nil), os.Error.None)
+		testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
+		testing.expect_value(test, os.remove(extra), os.Error.None)
+	}
 	testing.expect(test, !check_packages(linux, windows, VERSION, sources, true))
+	extra := fmt.temp("{}/LICENSE-Agility-SDK.txt", linux)
+	testing.expect_value(test, os.write_entire_file(extra, nil), os.Error.None)
+	testing.expect(test, !check_package_files(linux, LINUX_PLATFORM, false))
+	testing.expect_value(test, os.remove(extra), os.Error.None)
 	sidecar := fmt.temp("{}/atelier-{}-{}.json", linux, VERSION, LINUX_PLATFORM)
 	testing.expect_value(test, os.write_entire_file(sidecar, nil), os.Error.None)
-	testing.expect(test, !check_packages(linux, windows, VERSION, sources, false))
+	testing.expect(test, !check_package_contents(linux, VERSION, LINUX_PLATFORM, sources, false))
 
 	for fault in ([]Package_Fault { .Duplicate, .Version, .Digest, .Size, .Contents, .Platform, .Missing, .Oversized }) {
 		path        := package_fixture(test, linux, VERSION, LINUX_PLATFORM, sources, fault)

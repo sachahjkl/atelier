@@ -1,0 +1,16 @@
+#module downloads
+
+i18n :: #import "trame:i18n"
+
+// Keep the bundle text in English so the view can change language without reopening the bundle.
+TAGLINES := [Product_Id]string {
+	.Papier = i18n.later("Clipboard manager"),
+	.Classeur = i18n.later("File manager"),
+	.Cliche = i18n.later("Screenshots and screen recorder"),
+	.Inspecteur = i18n.later("System monitor"),
+	.Feuille = i18n.later("PDF viewer and editor"),
+	.Plume = i18n.later("Text editor"),
+	.Galerie = i18n.later("Image viewer"),
+	.Ardoise = i18n.later("Terminal"),
+	.Tower = i18n.later("Coding agent client"),
+}

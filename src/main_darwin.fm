@@ -1,5 +1,6 @@
 #module atelier
 
+downloads :: #import "downloads"
 fmt :: #import "std:format"
 #import "std:os"
 time :: #import "std:temporal"
@@ -15,14 +16,15 @@ tasks :: #import "trame:tasks"
 
 BUNDLE_USAGE :: `Atelier on macOS
 
-  atelier [--bundle <zip>]             choose programs and review their licences
-  atelier [--bundle <zip>] list        list the programs and their versions
-  atelier [--bundle <zip>] show <slug> show the program's version, source and licences
+  atelier                            browse downloads for Apple Silicon
+  atelier list                       list the public programs and their versions
+  atelier show <slug>                show the download URL, checksum URL and SHA-256
+  atelier --bundle <zip> [list | show <slug>]
+                                     inspect a local catalogue
   atelier --version
   atelier --help
 
-Install approved programs from the embedded catalogue in the window.
-Use --bundle to inspect a development catalogue.
+Install public downloads manually in Finder.
 `
 
 main :: proc() { os.exit(run_darwin(cli.launch_arguments(process.command_line_args()))) }
@@ -49,11 +51,12 @@ run_darwin :: proc(arguments: []string) -> int {
 	case len(args) == 0:
 		return darwin_app_run(path)
 	case len(args) == 1 && args[0] == "list":
-		return catalogue_command(path)
+		return path == "" ?download_command(): catalogue_command(path)
 	case len(args) == 2 && args[0] == "show" && args[1] != "":
-		return catalogue_command(path, args[1])
+		return path == "" ?download_command(args[1]): catalogue_command(path, args[1])
 	case len(args) > 0 && (args[0] == "install" || args[0] == "uninstall" || args[0] == "--install" || args[0] == "--uninstall"):
-		process.console_error("Use the Atelier window to review licences and confirm installation or removal.\n")
+		if path == "" { process.console_error("Install or remove public downloads manually in Finder.\n") }
+		else { process.console_error("Use the Atelier window to review licences and confirm installation or removal.\n") }
 		return 2
 	case:
 		process.console_error(BUNDLE_USAGE)
@@ -104,13 +107,16 @@ darwin_startup :: proc(data: rawptr) {
 		if outcome != .First { startup.problem = "Atelier could not reserve its application instance.\n"; return }
 		startup.start = host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
 	}
+	startup.options.mode = window_mode(startup.options.bundle, process.executable_path())
 	profile_open(startup)
 }
 
 profile_open :: proc(startup: ^Darwin_Startup) {
 	startup.options.files = prefs_page.program_files(APP_FOLDER, memory = startup.options.bundle != "")
+	extras: [][]config.Def
+	if startup.options.mode == .Wizard { extras = {PREF_DEFS[:]} }
 	prefs_page.prefs_open(&startup.prefs, startup.options.files, prefs_page.STANDARD_ALL - {.Update},
-		standard_defaults(), {PREF_DEFS[:]}, nil)
+		standard_defaults(), extras, nil)
 }
 
 @(private)
@@ -134,15 +140,33 @@ catalogue_path :: proc(executable: string) -> string {
 	return filepath.join(contents, "Resources", CATALOGUE_RESOURCE, allocator = context.temp_allocator, syntax = .Native)
 }
 
-bundle_catalogue_open :: proc(path: string) -> (Catalogue, string) {
-	source := path
-	if source == "" { source = catalogue_path(process.executable_path()) }
-	return catalogue_open(source)
+// Probe on startup before opening the window. Only a missing implicit resource selects downloads.
+window_mode :: proc(explicit, executable: string) -> App_Mode {
+	if explicit != "" do return .Wizard
+	resource := catalogue_path(executable)
+	if resource == "" do return .Downloads
+	_, error := os.lstat(resource, context.temp_allocator)
+	if error == .Not_Found do return .Downloads
+	return .Wizard
+}
+
+@(private = "file")
+download_command :: proc(slug: string = "") -> int {
+	if slug == "" {
+		for product in downloads.PRODUCTS { process.console_write(downloads.list_line(product)) }
+		return 0
+	}
+	if id, found := downloads.find(slug).?; found {
+		process.console_write(downloads.show_text(id))
+		return 0
+	}
+	process.console_error("No public download has that slug. Run atelier list to see the available programs.\n")
+	return 1
 }
 
 @(private = "file")
 catalogue_command :: proc(path: string, slug: string = "") -> int {
-	catalogue, problem := bundle_catalogue_open(path)
+	catalogue, problem := catalogue_open(path)
 	if problem != "" { process.console_error(fmt.temp("{}\n", problem)); return 1 }
 	defer catalogue_destroy(&catalogue)
 

@@ -32,6 +32,7 @@ project :: proc() -> toolbox.Project {
 		launcher = {default_rule = "wait", others = "(none)", refuses_exit = 2},
 		title = "Atelier", description = "High power tools for your desktop",
 		publisher = "Froment Software", copyright = "Copyright (c) 2026 Froment Software",
+		systems  = {.Linux, .Windows, .Darwin},
 		features = {.Lucide_Subset},
 	}
 }
@@ -65,6 +66,7 @@ commands :: proc() -> []toolbox.Command {
 			toolbox.logo_command(logo()),
 			changelog.command(p),
 			toolbox.i18n_command(I18N),
+			toolbox.notices_command(p),
 			site_command(),
 		})
 	#if target.OS == .Linux {

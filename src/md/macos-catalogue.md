@@ -1,11 +1,21 @@
 # macOS distribution and installation
 
-macOS uses the same AppKit and Metal wizard, program rows, licence consent, results, settings and command palette.
+The public Mac app uses the suite's AppKit window, settings and command palette to offer nine downloads.
+The links select pinned public GitHub releases. Neither the app nor its CLI fetches files, embeds other apps or
+grants install authority. The person installs each app in Finder. A local signature does not establish notarization.
+The source pins pair each version with its DMG digest. The view and CLI derive links from those pins, never from ZIP metadata.
+The view and the packager share the English descriptions. Translate them only when drawing a row.
+Register only window commands for public shortcuts, so a custom key for a wizard command cannot mask a public command.
+Both download controls dispatch their direct asset URL on a worker. If the browser does not open, show feedback in the window.
+
+The private catalogue uses the shared wizard, program rows, licence consent and results.
 The installed unit is an entire application bundle. The adapter does not invoke a carried program with installer or
 status arguments. It checks the per-user destination and refuses to close an open program on the person's behalf.
 
 The macOS entry point lets Trame remove the LaunchServices process serial number before it selects a command.
-A Finder launch with only that argument opens the wizard. Explicit catalogue commands still run without a window.
+A Finder launch without a catalogue opens downloads. A present embedded catalogue or an explicit ZIP selects
+the wizard. An invalid catalogue stays in that mode and reports an error. CLI commands use public pins unless
+an explicit ZIP selects inspection. They run without a window.
 Use native path syntax for the executable, catalogue, quarantine source and installation target.
 A backslash in a directory name is part of the name on macOS. ZIP entries keep their archive syntax.
 
@@ -35,6 +45,18 @@ The loader paginates validated UTF-8 before it publishes the snapshot. Pages kee
 Each page is at most 2,048 bytes. A page ends at a newline when possible, or at a UTF-8 character boundary.
 The render thread reads only the selected page from memory and never scans the licence text of the other pages or programs.
 
+## Public release verification
+
+The public download module supplies the suite's product order, slugs, names and descriptors to the release tool.
+Snapshot creation, snapshot loading and the final publication check require the same pinned Mac release for each product.
+Each release must contain one DMG and one checksum file at the exact HTTPS URLs used by the app.
+The DMG asset digest must equal the public pin. Both assets must have a positive size and a completed upload.
+
+The tool checks the checksum file's size and SHA-256 metadata against the canonical line:
+the pinned digest, two spaces, the DMG basename and a final line feed.
+This binds the checksum file to the pin without fetching it or the image. These checks cover release selection
+only. They cannot authorize installation or change the approval table.
+
 ## Window and menus
 
 The visible window uses Trame's integrated title bar. AppKit keeps its close, minimize and zoom buttons on the left.
@@ -42,6 +64,7 @@ An offscreen build does not need window chrome. Licences are listed under the se
 
 The Go menu uses the same step guards as the wizard. The View menu opens the command palette. AppKit keeps the standard
 application, editing and window commands. A queued step command expires when its wizard context changes.
+The downloads view has no Go menu or wizard commands. It sends link requests through a worker and reports refusals.
 The wizard Host delivers each menu choice between complete builds. Earlier input can open Settings or change the wizard
 step before the choice runs. Later input sees the action's result. An accepted close retires the remaining menu choices.
 The loop closes the Host after delivery returns.
@@ -118,8 +141,8 @@ time. Thus the same pins and file bytes give the same ZIP on both hosts. The wri
 reader's size limit. It writes the final ZIP atomically so a failed run cannot replace a previous catalogue. No payload
 is mounted or executed.
 
-Trame copies the resource before it signs the outer app and verifies the finished disk image. An ad hoc signature
-checks the contents for local tests. Public distribution needs a separate rights review, Developer ID and notarization.
+Trame copies the private catalogue before it signs the outer app and verifies the finished disk image.
+An ad hoc signature checks package integrity. It does not grant redistribution rights or establish notarization.
 
 The local pins identify development images by commit and digest. A version alone cannot distinguish two test builds.
 Keep the disk images and notices out of the source tree. The first pair uses the complete MIT and third-party texts
@@ -127,16 +150,8 @@ from the two source revisions. Do not select additional programs until their not
 
 ## Verification without install authority
 
-The producer's round-trip test creates a catalogue with inert payload bytes. Branch and pull request builds use it.
-Trame installs the outer app into a private temporary directory and tests its signed resource, executable,
-visible window and normal exit. Require the disk image and window capture before retaining the capture alone.
-
-An owner can request a private test image on master. A public workflow artifact is readable by other GitHub users.
-Encrypt the verified image on the runner for one age recipient. Keep the identity on the reviewer's machine.
-Only the encrypted image can leave the runner. A public recipient is sufficient to encrypt it.
-For a catalogue review, fetch the two fixed build artifacts and the notices at their source revisions.
-The catalogue writer checks the existing pins before packaging. A missing artifact must fail the review.
-Neither test path changes the installation approval table.
+The producer's round-trip test creates a catalogue with inert payload bytes. Its window and CLI tests use
+a private directory. None of those files belongs in the public package. No fixture changes the approval table.
 
 Offscreen tests exercise the shared wizard with the empty production approval table. A separate native fixture
 mounts a private synthetic disk image read-only and copies its ad hoc signed app. It detaches the image before
@@ -149,3 +164,18 @@ discards the replies while the window state is alive and saves the open view bef
 Also close a prepared server before a window exists. Run file fixtures on workers because a previous
 offscreen window can leave the test runner marked as the interface thread.
 Developer ID, Gatekeeper acceptance, notarization and redistribution rights need separate review.
+
+## Public Apple Silicon build
+
+An archive fixture still exercises the explicit `--bundle` reader. It stays in the test scratch directory.
+The private profile and native transaction tests keep their own fixtures. None enter the application, disk image or capture.
+
+The build checks Atelier's licence and regenerates the notice text for comparison before packaging.
+Only Atelier's own resources go into the public app. Compare the signed app, the read-only disk image and
+the installed copy to catch resource substitutions after signing. The installed copy runs outside the checkout
+after detaching the image, so it cannot use a relative catalogue or a resource on the image.
+
+Use the source commit's download pins as the reference for the CLI. Require exactly nine ordered rows and
+check each program's release URL, checksum URL and digest. Verify the app version against the same source commit.
+The installed launch test observes the downloads window with a fresh profile. The window capture and disk
+image are separate artifacts, so the public release can take only the disk image from a successful build.

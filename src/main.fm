@@ -18,7 +18,10 @@ VENDOR :: "Froment Software"
 VENDOR_URL :: "https://froment.software"
 APP_FOLDER :: "FromentSoftware" + platform.USER_DIR_SEPARATOR + APP_TITLE
 
+App_Mode :: enum { Wizard, Downloads }
+
 Run_Options :: struct {
+	mode:         App_Mode,
 	bundle:       string,
 	demo:         bool,
 	demo_case:    Demo_Case,

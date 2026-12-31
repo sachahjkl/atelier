@@ -54,13 +54,26 @@ check_catalogue :: proc(path, platform: string, sources: []Program_Release) -> (
 	return data, true
 }
 
-@(private = "file")
-check_package :: proc(directory, version, platform: string, sources: []Program_Release, signed: bool) -> bool {
+@(private)
+check_package_files :: proc(directory, platform: string, signed: bool) -> bool {
 	// Each directory holds Atelier, its checksum and catalogue. Releases add the update manifest and signature.
 	BASE\    _FILES :: 3
 	SIGNATURE_FILES :: 2
-	entries := os.read_directory(directory, context.temp_allocator) or { return false }
-	if len(entries) != BASE_FILES + (signed ?SIGNATURE_FILES: 0) do return false
+	WINDOWS_NOTICE_FILES :: 1 // The licence of the Agility SDK embedded in Atelier.
+	windows  := platform == WINDOWS_PLATFORM
+	entries  := os.read_directory(directory, context.temp_allocator) or { return false }
+	expected := BASE_FILES + (signed ?SIGNATURE_FILES: 0) + (windows ?WINDOWS_NOTICE_FILES: 0)
+	return len(entries) == expected && (!windows || check_atelier_agility_licence(directory, entries))
+}
+
+@(private = "file")
+check_package :: proc(directory, version, platform: string, sources: []Program_Release, signed: bool) -> bool {
+	if !check_package_files(directory, platform, signed) do return false
+	return check_package_contents(directory, version, platform, sources, signed)
+}
+
+@(private)
+check_package_contents :: proc(directory, version, platform: string, sources: []Program_Release, signed: bool) -> bool {
 	product   := atelier_update.PRODUCT
 	name      := update.expected_file_name(product, version, platform, context.temp_allocator)
 	path      := fmt.temp("{}/{}", directory, name)
@@ -122,7 +135,7 @@ run_check_release :: proc(args: []string) -> cli.Exit {
 		}
 	}
 	// Check upstream last. An asset can change even when its tag stays the same.
-	current, found := select_releases()
+	current, found := select_releases("check-release")
 	if !found do return .Failed
 
 	for source, index in sources {

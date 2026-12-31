@@ -1,0 +1,185 @@
+#module atelier
+
+downloads :: #import "downloads"
+fmt :: #import "std:format"
+#import "std:testing"
+time :: #import "std:temporal"
+base :: #import "trame:base"
+#import "trame:config"
+#import "trame:host"
+i18n :: #import "trame:i18n"
+#import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
+testkit :: #import "trame:testkit"
+#import "trame:ui"
+
+@(test)
+public_downloads_window_offscreen :: proc(t: ^testing.T) {
+	// Fit only one card on screen to exercise wrapping and the scroll layout.
+	NARROW_SIZE :: [340, 460]
+	app := App {mode = .Downloads}
+	prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL - {.Update}, standard_defaults(), nil, nil)
+	defer config.prefs_destroy(&app.prefs)
+	if !testing.expect_value(t, config.set_string(&app.prefs, prefs_page.KEYS_CUSTOM_PREF, "next=F1"), .None) do return
+
+	h := &app.main
+	if !testing.expect(t, host.host_open(h, &app.shared, { title = APP_TITLE, size = NARROW_SIZE, headless = true },
+			view_build, &app)) do return
+	defer ui.keymap_destroy(&app.keymap)
+	defer host.host_close(h)
+	defer prefs_page.destroy(&app.settings_page)
+	defer ui.shortcuts_sheet_destroy(&app.sheet)
+	ui.views_init(&app.views, {})
+	ui.set_views(&h.state, &app.views)
+	defer ui.views_destroy(&app.views)
+	actions_keys_init(&app)
+	prefs_page.standard_watch(&app.standard, &app.prefs, &h.state, {keymap = &app.keymap})
+	defer prefs_page.standard_unwatch(&app.standard)
+	palette_init(&app)
+	defer palette_destroy(&app)
+
+	previous := i18n.current()
+	defer i18n.use(previous)
+	i18n.use(nil)
+	size := host.Vec2 {f32(NARROW_SIZE[0]), f32(NARROW_SIZE[1])}
+	host.host_build(h, size, {}, 0)
+	testing.expect(t, ui.box_find(&h.state, "downloads", "Downloads for Apple Silicon") != nil)
+	testing.expect(t, h.win.test_ready)
+	testing.expect(t, ui.box_find(&h.state, "steps") == nil && ui.box_find(&h.state, "buttons") == nil)
+	testing.expect(t, ui.box_find(&h.state, "download_atelier") == nil && ui.box_find(&h.state, "download_two") == nil)
+
+	for id in downloads.Product_Id {
+		product := downloads.PRODUCTS[id]
+		row     := ui.box_find(&h.state, fmt.temp("download_{}", product.slug))
+		if !testing.expect(t, row != nil) do continue
+		disk     := ui.box_find(&h.state, "disk_image", within = row)
+		checksum := ui.box_find(&h.state, "checksum", within = row)
+		if !testing.expect(t, disk != nil && checksum != nil && disk.a11y != nil && checksum.a11y != nil) do continue
+		testing.expect_value(t, disk.a11y.name, fmt.temp("Download DMG: {}", product.name))
+		testing.expect_value(t, checksum.a11y.name, fmt.temp("Download SHA-256 file: {}", product.name))
+		testing.expect(t, disk.rect.max.x <= size.x && checksum.rect.max.x <= size.x)
+		testing.expect(t, disk.rect.max.y <= checksum.rect.min.y)
+	}
+
+	for action in Action {
+		if ACTIONS[action].scope == .Window do continue
+		testing.expect(t, !action_enabled(&app, action))
+		testing.expect(t, menu_action(&app, ACTIONS[action].id) == nil)
+	}
+
+	// A queued welcome command must not reach the wizard in downloads mode.
+	WELCOME_NEXT :: "next:0:0"
+	testing.expect(t, menu_action(&app, WELCOME_NEXT) == nil)
+	testing.expect_value(t, current_step(&app), Step.Welcome)
+	testing.expect(t, !app.settings_open && !app.wizard.pending)
+	help := []platform.Event {{kind = .Key_Press, key = .F1}, {kind = .Key_Release, key = .F1}}
+	host.host_build(h, size, help, 0)
+	testing.expect(t, ui.shortcuts_sheet_is_open(&app.sheet, &app.views), "F1 opens help despite the wizard remap")
+	ui.shortcuts_sheet_close(&app.sheet, &app.views)
+	host.host_build(h, size, {}, 0)
+	palette_show(&app)
+	host.host_build(h, size, {}, 0)
+	testing.expect(t, ui.palette_is_open(&app.palette))
+	palette_show(&app)
+	host.host_build(h, size, {}, 0)
+	host.host_build(h, size, help, 0)
+	testing.expect(t, ui.shortcuts_sheet_is_open(&app.sheet, &app.views), "opening the palette does not register hidden keys")
+	ui.shortcuts_sheet_close(&app.sheet, &app.views)
+	hidden := app.palette.commands.hidden
+	if !testing.expect_value(t, hidden.count, len(Action)) do return
+
+	for action in Action {
+		testing.expect_value(t, hidden.data[int(action)], ACTIONS[action].scope != .Window)
+	}
+
+	testing.expect(t, menu_action(&app, ACTIONS[.Settings].id) == Action.Settings)
+	action_run(&app, .Settings)
+	host.host_build(h, size, {}, 0)
+	testing.expect(t, app.settings_open && !h.win.test_ready)
+
+	for page in settings_options(&app).pages {
+		testing.expect(t, page.category != "programs" && page.category != "update" && page.category != INSTALL_PAGE)
+	}
+
+	action_run(&app, .Settings)
+
+	french, problems := i18n.load("fr", PROGRAM_CATALOGUES)
+	if !testing.expect(t, french != nil && len(problems) == 0) do return
+	i18n.use(french)
+	host.host_build(h, size, {}, 0)
+	testing.expect(t, ui.box_find(&h.state, "downloads", "Téléchargements pour Apple Silicon") != nil)
+	testing.expect(t, ui.box_find(&h.state, "", "Gestionnaire de presse-papiers") != nil)
+	testing.expect(t, ui.box_find(&h.state, "checksum", "Télécharger le fichier SHA-256") != nil)
+}
+
+@(test)
+public_downloads_controls_open_direct_assets :: proc(t: ^testing.T) {
+	// Fit the first product and both controls without scrolling.
+	CONTROL_SIZE :: [640, 540]
+	// Bound worker delivery on a busy runner. The test only checks whether a reply arrives.
+	DELIVERY_LIMIT :: 5 * time.Second
+	app := App {mode = .Downloads}
+	h   := &app.main
+	if !testing.expect(t, host.host_open(h, &app.shared, { title = APP_TITLE, size = CONTROL_SIZE, headless = true },
+			view_build, &app)) do return
+	defer host.host_close(h)
+	ui.views_init(&app.views, {})
+	ui.set_views(&h.state, &app.views)
+	defer ui.views_destroy(&app.views)
+	app.announcer = {mode = .Off, window = h.win, state = &h.state}
+	previous     := i18n.current()
+	defer i18n.use(previous)
+	i18n.use(nil)
+	size := host.Vec2 {f32(CONTROL_SIZE[0]), f32(CONTROL_SIZE[1])}
+	host.host_build(h, size, {}, 0)
+
+	for probe in ([]struct { control: string, open_url: proc(url: string) -> bool, fails: bool } {
+			{ "disk_image", proc(url: string) -> bool {
+					version  := downloads.PRODUCTS[.Papier].version
+					expected := fmt.temp("https://github.com/sachahjkl/papier/releases/download/v{}/papier-{}-macos-arm64.dmg", version, version)
+					return !base.on_interface_thread() && url == expected
+				}, false},
+			{ "checksum", proc(url: string) -> bool {
+					version  := downloads.PRODUCTS[.Papier].version
+					expected := fmt.temp("https://github.com/sachahjkl/papier/releases/download/v{}/papier-{}-macos-arm64.dmg.sha256", version, version)
+					return !base.on_interface_thread() && url == expected
+				}, false},
+			{ "checksum", proc(_: string) -> bool { return false }, true },
+		}) {
+		app.download_open_url = probe.open_url
+		row := ui.box_find(&h.state, "download_papier")
+		if !testing.expect(t, row != nil) do return
+		control := ui.box_find(&h.state, probe.control, within = row)
+		if !testing.expect(t, control != nil) do return
+		pos := (control.rect.min + control.rect.max) * 0.5
+		host.host_build(h, size, []platform.Event {{kind = .Mouse_Move, .pos},
+				{kind = .Mouse_Press, button = .Left, .pos, buttons = {.Left}}}, 0)
+		host.host_build(h, size, []platform.Event {{kind = .Mouse_Release, button = .Left, .pos}}, 0)
+		if !testing.expect(t, testkit.await(&h.state, proc(state: ^ui.State) -> bool {
+					return ui.posts_pending(state)
+				}, DELIVERY_LIMIT), probe.control) do return
+		testing.expect_value(t, ui.drain_posts(&h.state), 1)
+
+		failure := ""
+
+		for &toast in h.state.toasts {
+			if toast.alive && toast.kind == .Bad { failure = transmute(string) toast.text[:toast.len] }
+		}
+
+		expected := probe.fails ?"Cannot open the download for Papier. Check your default browser and try again.": ""
+		testing.expect_value(t, failure, expected)
+	}
+}
+
+@(test)
+public_downloads_cli_rejects_missing_products_and_install :: proc(t: ^testing.T) {
+	// A missing slug is an execution error. Install is outside the public CLI's command set.
+	MISSING_PRODUCT\   _EXIT :: 1
+	UNSUPPORTED_COMMAND_EXIT :: 2
+	testing.expect_value(t, run_darwin({"list"}), 0)
+	testing.expect_value(t, run_darwin({"show", "galerie"}), 0)
+	testing.expect_value(t, run_darwin({"show", "two"}), MISSING_PRODUCT_EXIT)
+	testing.expect_value(t, run_darwin({"show", APP_NAME}), MISSING_PRODUCT_EXIT)
+	testing.expect_value(t, run_darwin({"install", "galerie"}), UNSUPPORTED_COMMAND_EXIT)
+	testing.expect_value(t, run_darwin({"--uninstall"}), UNSUPPORTED_COMMAND_EXIT)
+}
