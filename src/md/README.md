@@ -589,7 +589,10 @@ carved lip; that is the toolkit's well, the same as the licences'.
 
 On a tag push, publication requires the master CI run for the same commit.
 Refresh runs its own checks because its token does not trigger branch CI.
-A direct Release dispatch qualifies the Linux package without signing or publishing it, even when dispatched on a tag.
+A manual Release run checks both packages without signing or publishing them, even on a tag.
+
+The site takes its version from the changelog. Keep the current site until both installers and their signed updates are public.
+Refresh publishes through a reusable workflow. Recheck master after either Release or Refresh finishes.
 
 ## File Index
 
