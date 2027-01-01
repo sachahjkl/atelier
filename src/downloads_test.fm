@@ -5,15 +5,15 @@ downloads :: #import "downloads"
 #import "std:testing"
 
 // This list is the public CLI contract, including suite order and the exclusion of Atelier itself.
-PUBLIC_DOWNLOAD_LIST :: `papier	0.49.0	Papier
-classeur	0.70.0	Classeur
-cliche	0.40.0	Cliche
-inspecteur	0.38.0	Inspecteur
-feuille	0.24.0	Feuille
-plume	0.21.0	Plume
-galerie	0.7.0	Galerie
-ardoise	0.18.0	Ardoise
-tower	0.116.0	Tower
+PUBLIC_DOWNLOAD_LIST :: `papier	0.49.3	Papier
+classeur	0.70.4	Classeur
+cliche	0.40.3	Cliche
+inspecteur	0.38.5	Inspecteur
+feuille	0.24.3	Feuille
+plume	0.21.3	Plume
+galerie	0.7.3	Galerie
+ardoise	0.18.3	Ardoise
+tower	0.116.3	Tower
 `
 
 @(test)
@@ -21,15 +21,15 @@ public_downloads_list_and_show :: proc(t: ^testing.T) {
 	// The suite has nine public products. An extra fixture or installer row changes the CLI contract.
 	PUBLIC_PRODUCT_COUNT :: 9
 	records := [PUBLIC_PRODUCT_COUNT]struct { disk_image, digest: string } {
-		{"https://github.com/sachahjkl/papier/releases/download/v0.49.0/papier-0.49.0-macos-arm64.dmg", "bb3e95593f288a5d2fa4d4cede68e9bb233ceecf8a6827bf9b6241c13c9a0df8"},
-		{"https://github.com/sachahjkl/classeur/releases/download/v0.70.0/classeur-0.70.0-macos-arm64.dmg", "3f4d92e6b8a1cca5a3e6a6e051f05e5cb879cff21f070fc147c231d103c32bc5"},
-		{"https://github.com/sachahjkl/cliche/releases/download/v0.40.0/cliche-0.40.0-macos-arm64.dmg", "8f843e523449a19435def99f8340aa3f666fe4958dc29e513a548c8b2264d2f8"},
-		{"https://github.com/sachahjkl/inspecteur/releases/download/v0.38.0/inspecteur-0.38.0-macos-arm64.dmg", "a99882472ed2f1241bc7c8f249497550b8c51f0c5a2bd0fbd84b77f9f2efeade"},
-		{"https://github.com/sachahjkl/feuille/releases/download/v0.24.0/feuille-0.24.0-macos-arm64.dmg", "35852e61f5bf6192c8aa11f6da2beaf5b23749d2c8727b5f52d1ba7858f7282b"},
-		{"https://github.com/sachahjkl/plume/releases/download/v0.21.0/plume-0.21.0-macos-arm64.dmg", "982ecbe88c951cabca947f3e03a5a5469c81adeb89503e4e4653818d1da795b5"},
-		{"https://github.com/sachahjkl/galerie/releases/download/v0.7.0/galerie-0.7.0-macos-arm64.dmg", "41da27fa92b1b15f1db67d7ad8182e569e38140e37d2fb2eb6d776a42d76290c"},
-		{"https://github.com/sachahjkl/ardoise/releases/download/v0.18.0/ardoise-0.18.0-macos-arm64.dmg", "04df31d010b95f39a4bdc121986734281c23ade2c5ba7f15e250f441578a4f8f"},
-		{"https://github.com/sachahjkl/tower/releases/download/v0.116.0/tower-0.116.0-macos-arm64.dmg", "c1fb7c0a7dba9b64039f19e02e368b4ba4e4c852c9da939f9e8386cf5efb5345"},
+		{"https://github.com/sachahjkl/papier/releases/download/v0.49.3/papier-0.49.3-macos-arm64.dmg", "7fc75df7e8061686dd7aa5f2957f699e8a26596d9490c2ed0f9d12b56acb1a6a"},
+		{"https://github.com/sachahjkl/classeur/releases/download/v0.70.4/classeur-0.70.4-macos-arm64.dmg", "4bdeb8ada80d51fca7ab880600f4661f5af34b036a69007e2beb0551f3cbf28f"},
+		{"https://github.com/sachahjkl/cliche/releases/download/v0.40.3/cliche-0.40.3-macos-arm64.dmg", "a7ea2bc3b7c55702c56a412f745abf5f1fb2a84360db1dd65665df7eb7890889"},
+		{"https://github.com/sachahjkl/inspecteur/releases/download/v0.38.5/inspecteur-0.38.5-macos-arm64.dmg", "d22ec121944c94ab32e0a7f80c7cea3869da25523b1f3ebf03f7ecee566cb07c"},
+		{"https://github.com/sachahjkl/feuille/releases/download/v0.24.3/feuille-0.24.3-macos-arm64.dmg", "4bdccf3a41d41ddde6604b60784c626538f2bf0a4a883e666e65d2936d6c0dc8"},
+		{"https://github.com/sachahjkl/plume/releases/download/v0.21.3/plume-0.21.3-macos-arm64.dmg", "db60b3ba5fa9f2ba9ab0b567eadc420e759e0d1f6f91569cbdecbb51475aa9a7"},
+		{"https://github.com/sachahjkl/galerie/releases/download/v0.7.3/galerie-0.7.3-macos-arm64.dmg", "82638b75121c3469c18a02390dcd5bd05b802f4051ee91c9efaffe10e8e0d260"},
+		{"https://github.com/sachahjkl/ardoise/releases/download/v0.18.3/ardoise-0.18.3-macos-arm64.dmg", "9da12018962cebc5cac75f3a087bb89294db4dd2c0145357add28b6adeea206f"},
+		{"https://github.com/sachahjkl/tower/releases/download/v0.116.3/tower-0.116.3-macos-arm64.dmg", "3c0536ebcdd99d0d2200c3c1113027609de915f9607344f1a1d26cf34a4870a9"},
 	}
 	if !testing.expect_value(t, len(downloads.PRODUCTS), PUBLIC_PRODUCT_COUNT) do return
 	lines: [PUBLIC_PRODUCT_COUNT]string
