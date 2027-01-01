@@ -661,6 +661,11 @@ The custom footer uses Trame's origin credit so both versions show it once. The 
 Keep the current site until the release files, checksums and signed updates are public.
 Recheck master after Release finishes.
 
+## Mac installation
+
+Keep the workshop blueprint in the Atelier repository. The image contains the product name and installation text.
+Trame supplies the Finder layout. Keep the artwork outside the signed application.
+
 ## File Index
 
 - [macos-catalogue.md](macos-catalogue.md): public downloads, private catalogue and macOS trust boundary.
