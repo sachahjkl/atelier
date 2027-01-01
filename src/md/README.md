@@ -655,6 +655,8 @@ carved lip; that is the toolkit's well, the same as the licences'.
 
 A tag push must name a signed annotated tag and the source version. Check the tag object again before publication.
 A manual Release run on master checks both packages and the Apple Silicon artifact without signing or publishing them.
+Run the Linux installer's licence check outside the Nix shell. The installer uses the system loader.
+The shell can mix Nix libraries with an incompatible system glibc.
 Tag publication requires a successful manual Release run on master for the exact commit.
 The final job must use the same verification attempt and the exact package artifacts that passed verification.
 Create one release with the Linux and Windows files, the DMG, its checksum and its signed update manifest.

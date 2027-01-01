@@ -387,7 +387,7 @@ jobs:
       - name: Read the installer licences
         env:
           VERSION: ${{ needs.select.outputs.version }}
-        run: nix develop --command "./build/dist/atelier-$VERSION-linux-x64" licences all > /dev/null
+        run: env -u LD_LIBRARY_PATH "./build/dist/atelier-$VERSION-linux-x64" licences all > /dev/null
 
       - name: Prepare release notes
         if: github.event_name == 'push'
