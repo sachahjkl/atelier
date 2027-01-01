@@ -124,7 +124,7 @@ public_downloads_window_offscreen :: proc(t: ^testing.T) {
 		link := ui.box_find(&h.state, "checksum", within = row)
 		if !testing.expect(t, link != nil && link.a11y != nil) do continue
 		testing.expect(t, ui.box_find(&h.state, "", "Télécharger le fichier SHA-256", within = link) != nil)
-		testing.expect_value(t, link.a11y.name, fmt.temp("Télécharger le fichier SHA-256 : {}", product.name))
+		testing.expect_value(t, link.a11y.name, fmt.temp("Télécharger le fichier SHA-256 : {}", product.name))
 	}
 }
 
