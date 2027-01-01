@@ -5,6 +5,52 @@ All notable changes to atelier are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2027-01-01 17:21
+
+### Added
+- **Seven-day trial.** About shows the time left. All features stay free after the trial ends.
+- **Update Atelier on Apple Silicon.** Check for updates in Settings, install the offered version, then restart Atelier to use it.
+- **Downloads for Apple Silicon**: Open the disk images and SHA-256 files for nine Froment apps from Atelier, then install the apps in Finder.
+- **Atelier’s third-party notices.** Read the complete notices in Atelier. The Mac app includes the same files inside the signed bundle.
+On Windows, the download also includes the Microsoft Agility SDK licence beside the installer.
+- **Licence review in the terminal**: On Linux and Windows, use `atelier licences` to read each selected program's full licence texts. The terminal and wizard refuse to install a selection with missing, unreadable, invalid or oversized licence texts.
+- **Local catalogue inspection on Mac**: Use `atelier --bundle <zip>` to browse a development catalogue and read its licences.
+The Go menu follows the steps in the wizard. External catalogues are read-only.
+- **Build a macOS catalogue offline**: Package pinned disk images and licences into a read-only catalogue on Linux or macOS.
+- **Mac downloads in Terminal**: Run `atelier list` to see the nine programs and their versions.
+Run `atelier show <slug>` to get the disk image URL, the checksum URL and the SHA-256 digest.
+
+### Changed
+- **Application downloads.** The catalogue now includes Ardoise 0.18.3 with the terminal selection fix and Inspecteur 0.38.5 with updated download links.
+- **Mac installation.** Finder shows Atelier beside the Applications folder. The background shows where to drag the app.
+- **Show where Atelier is developed.** The site footer now says “Developed in France” alongside the French flag.
+- **Local release preparation**: `ateliertool ship` leaves the release commit and annotated tag on your machine.
+Push the commit to `master` first. Verify CI, the Apple Silicon disk image and both installers before pushing the signed tag.
+- **Website downloads**: Choose Mac, Linux or Windows from one download button. Both versions of the site explain what each download contains and how to install Atelier on Mac.
+- **The same nine programs on Linux and Windows.** Atelier now checks that both downloads contain all nine programs at the same verified versions.
+- **Clearer installer text**: Atelier uses shorter labels, confirmations and errors in English and French. The update button names what it updates first.
+- **Rysana Mono is the default monospace font.** If you selected another font, the application keeps your choice.
+
+### Fixed
+- **Single-line fields.** Text stays visible as you type. On Windows, the caret and selection stay aligned with the text while fonts load.
+- **Atelier keeps valid edits when you leave Settings.** The Settings command, Back button and window close commit the current field and stop any remaining import.
+- **Atelier saves large settings changes while idle.** You no longer need to interact with the window to resume a pending save or see a write error.
+- **Atelier hides its windows as soon as shutdown starts.** Accepted installs and pending settings writes can finish after the windows leave the screen.
+- **Atelier checks the draft again before publication.** If a file was added, removed or replaced after verification,
+Atelier leaves the draft private for inspection.
+- **Atelier protects unsaved preferences on restart.** If your settings changed and no preferences file is available,
+Atelier closes without launching the new copy.
+- **Atelier bounds the entire shutdown.** The shutdown deadline also applies while Atelier destroys its window.
+- **Stable release checks**: Atelier stops publication if it cannot read the complete release list
+or a newer stable version is already out. A manual check for another tag no longer hides the matching check.
+- **Atelier saves preferences before restarting.** It closes the window before launching the new copy. If the final save fails, Atelier does not launch the new copy.
+- **Atelier closes without waiting for update downloads.** Closing still saves the last window settings and lets local installation work finish.
+- **Windows licence notices**: Atelier shows the licence notices from Windows releases before installation, including the Agility SDK licence.
+It also shows the Agility SDK licence for Plume 0.20.0 and Tower 0.115.1, and the WebView2 SDK licence and notices for Tower 0.115.1.
+- **macOS menu order**: Atelier processes menu choices between the input events that precede and follow them. Closing the wizard drops its remaining menu choices.
+- **macOS signature verification**: Atelier checks approved signing requirements as inline expressions when it verifies an app.
+- **Finder startup**: When you open Atelier from Finder, the public app shows Downloads even if macOS passes a process serial number.
+
 ## [0.13.0] - 2026-12-18 14:40
 
 ### Changed
@@ -376,6 +422,7 @@ its licences and its install, as each program of the suite; the Done step says t
 ### Added
 - **atelier, the working man's tools**: one download carries papier, classeur, cliche, inspecteur (Linux) and opencode native. Choose the programs, read their licences, and each one installs itself at once; a program already installed at the same version stays as it is, an older one is updated. `atelier list` and `atelier install <program>… | all` do the same without a window. A new atelier is published on the day a program publishes a new version.
 
+[0.14.0]: https://github.com/sachahjkl/atelier/releases/tag/v0.14.0
 [0.13.0]: https://github.com/sachahjkl/atelier/releases/tag/v0.13.0
 [0.12.23]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.23
 [0.12.22]: https://github.com/sachahjkl/atelier/releases/tag/v0.12.22
