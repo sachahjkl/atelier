@@ -167,6 +167,9 @@ shutdown_restart_fixture :: proc(t: ^testing.T, preferences: Shutdown_Preference
 			name := instance.key(SHUTDOWN_INSTANCE, app.start.executable)
 			_, app.instance_owner = instance.acquire({.name, wait_ms = SHUTDOWN_NO_WAIT}, nil)
 		}, &app) do return
+	testing.expect_value(t, prefs_page.trial_text(&app.trial, explain = true), "")
+	app.trial = {ready = true, status = {state = .Expired}}
+	testing.expect_value(t, prefs_page.trial_text(&app.trial, explain = true), "Trial expired\nAll features remain available after the trial ends.")
 	defer if app.main.win == nil && start.executable != "" { app_stop(&app) }
 	if !testing.expect_value(t, app.instance_owner.state, instance.Owner_State.Claimed) do return
 	if !testing.expect(t, host.host_open(&app.main, &app.shared,
@@ -201,6 +204,7 @@ shutdown_restart_fixture :: proc(t: ^testing.T, preferences: Shutdown_Preference
 			if destruction.nested { platform.shutdown_end() }
 		}, &destruction)
 	app_stop(&app)
+	testing.expect(t, !app.trial.ready)
 	testing.expect(t, destruction.called && !destruction.nested, "the watchdog must stay armed during window destruction")
 	if testing.expect(t, platform.shutdown_begin(destruction.deadline), "shutdown must release the watchdog on return") {
 		platform.shutdown_end()

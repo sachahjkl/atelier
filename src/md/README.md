@@ -1,5 +1,9 @@
 # atelier: the intent
 
+About shows a seven-day trial. The wizard never uses its status to select programs or accept licences.
+All features stay free under the MIT licence after expiry. Only interactive sessions with a persistent profile
+start the clock. Trame reads and updates it on workers so saving and closing remain independent of its status.
+
 atelier is the suite of Froment Software's desktop programs as one download. A person downloads one file, chooses the
 programs, reads their licences, and the programs install at once. This folder records why atelier is made the way it is.
 The user's documentation is the [README](../../README.md); the developer's how-to is [docs/development.md](../../docs/development.md).

@@ -109,8 +109,9 @@ App :: struct {
 	settings_open:    bool, // the settings in place of the steps
 	settings_page:    prefs_page.Page,
 	changelog:        prefs_page.Changelog, // the embedded CHANGELOG.md (Settings > What's new)
-	about_open:       bool, // ui.about_modal
-	announcer:        ui.Announcer, // where the update's notices are said (general.messages)
+	trial:      prefs_page.Trial,
+	about_open: bool, // ui.about_modal
+	announcer:  ui.Announcer, // where the update's notices are said (general.messages)
 	download_open_url: proc(url: string) -> bool, // nil uses the system browser
 	placement:         prefs_page.Placement_Keeper, // the window's place, the toolkit's window.placement
 
@@ -146,7 +147,8 @@ the_app: ^App
 App_Startup :: struct {
 	app:    ^App,
 	bundle: string,
-	ready:  bool,
+	trial_enabled: bool,
+	ready:         bool,
 }
 
 @(private = "file")
@@ -159,6 +161,9 @@ app_start_work :: proc(data: rawptr) {
 	}
 	server, phase := devtools.start_prepare(APP_NAME)
 	app.devtools   = server
+	startup.trial_enabled = !#config(TEST, false) && app.save_prefs && app.files.prefs != "" &&
+	phase == .Disabled && os.get_env("TRAME_DEVTOOLS", context.temp_allocator) == "" &&
+	os.get_env("TRAME_WINDOW_TEST", context.temp_allocator) == ""
 	if phase == .Refused { process.console_error("Atelier could not prepare DevTools.\n") }
 	prefs_page.language_start(&app.prefs, PROGRAM_CATALOGUES)
 	app.started_ms = i64(time.instant_to_unix_nanoseconds(time.instant_now()) / i128(time.Millisecond))
@@ -213,6 +218,9 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, files: ^prefs_page.Prog
 	}
 	h := &app.main
 	app_attach_window(app)
+	if startup.trial_enabled && !setup_asked {
+		prefs_page.trial_begin(&app.trial, &h.state, {program = APP_FOLDER, days = 7})
+	}
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
 	// the programs' "Open" lines are known when their table is made, action handling)
 	actions_keys_init(app)
@@ -334,6 +342,7 @@ app_stop_before :: proc(app: ^App, deadline: time.Monotonic_Instant) -> bool {
 
 	h := &app.main
 	storage: ui.Storage_Close
+	prefs_page.trial_end(&app.trial)
 	shutdown   := App_Shutdown {.app}
 	app.closing = true
 	settings_leave(app)

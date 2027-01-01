@@ -42,6 +42,7 @@ about_diagnostics :: proc(app: ^App, allocator: Allocator = context.temp_allocat
 about_build :: proc(app: ^App) {
 	ui.about_modal("about", &app.about_open, {
 			name         = APP_TITLE,
+			tagline      = prefs_page.trial_text(&app.trial, explain = true),
 			version      = APP_VERSION,
 			licence      = "MIT",
 			copyright    = "© 2026 Froment Software",
