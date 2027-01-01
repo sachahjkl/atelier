@@ -11,7 +11,7 @@ APP_NAME :: "atelier"
 // The name a person reads: the window, the menus, the texts. APP_NAME stays the technical name.
 APP_TITLE :: "Atelier"
 
-APP_VERSION :: "0.14.0"
+APP_VERSION :: "0.13.0"
 
 VENDOR :: "Froment Software"
 VENDOR_URL :: "https://froment.software"
