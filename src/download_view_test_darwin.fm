@@ -115,7 +115,17 @@ public_downloads_window_offscreen :: proc(t: ^testing.T) {
 	host.host_build(h, size, {}, 0)
 	testing.expect(t, ui.box_find(&h.state, "downloads", "Téléchargements pour Apple Silicon") != nil)
 	testing.expect(t, ui.box_find(&h.state, "", "Gestionnaire de presse-papiers") != nil)
-	testing.expect(t, ui.box_find(&h.state, "checksum", "Télécharger le fichier SHA-256") != nil)
+
+	// Link buttons draw their label in a child beside the icon.
+	for id in downloads.Product_Id {
+		product := downloads.PRODUCTS[id]
+		row     := ui.box_find(&h.state, fmt.temp("download_{}", product.slug))
+		if !testing.expect(t, row != nil) do continue
+		link := ui.box_find(&h.state, "checksum", within = row)
+		if !testing.expect(t, link != nil && link.a11y != nil) do continue
+		testing.expect(t, ui.box_find(&h.state, "", "Télécharger le fichier SHA-256", within = link) != nil)
+		testing.expect_value(t, link.a11y.name, fmt.temp("Télécharger le fichier SHA-256 : {}", product.name))
+	}
 }
 
 @(test)
