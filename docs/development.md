@@ -115,12 +115,16 @@ FORMULA_TEST_FILTER=catalogue_ ./build/ateliertool test
 FORMULA_TEST_FILTER=public_downloads_ ./build/test_src
 FORMULA_TEST_FILTER=darwin_native_ ./build/test_src
 FORMULA_TEST_FILTER=inspection_does_not_open_the_normal_profile ./build/test_src
-FORMULA_TEST_FILTER=wizard_shutdown_retires_an_unopened_window ./build/test_src
+FORMULA_TEST_FILTER=wizard_shutdown_ ./build/test_src
 ```
 
 The catalogue tests exercise the reader, writer and offscreen wizard. The download tests check URL selection,
 keyboard shortcuts and the error message when the browser cannot open. Native tests use private synthetic disk
 images to check signatures, quarantine, copy, replacement and rollback.
+The updater test checks the public feed, the manual update mode and refusal from outside an installed app.
+Trame's native update test verifies the full ad hoc bundle replacement and restart.
+The shutdown tests check a refused close, a close before the window opens, the watchdog during window destruction,
+and the final preferences save before restart.
 
 The [Apple Silicon workflow](../.github/workflows/darwin.yml) builds and installs Atelier without a catalogue ZIP.
 It verifies the signed app, the mounted volume and the installed copy. It compares both licence files with the sources.
@@ -178,12 +182,17 @@ Run `./build/ateliertool behind --fragment` to prepare a changelog entry. Commit
 Preview the changelog with `./build/ateliertool ship minor --dry-run`.
 Enable Git signing for commits and tags. Run `./build/ateliertool ship minor` from a clean checkout.
 After the checks pass, `ship` creates a local release commit and annotated tag. It pushes neither.
-Push the release commit to `master` first. Wait for branch CI and Apple Silicon to pass on that exact commit.
-Run **Release** manually on `master` to check the unsigned packages and the tested Apple Silicon artifact.
-Verify the tag and both installer contents. Push only the matching signed tag to start publication.
+Replace `vX.Y.Z` with the local release tag.
+
+1. Verify the signature with `git verify-tag vX.Y.Z`. Verify that `git rev-parse 'refs/tags/vX.Y.Z^{commit}'` matches `git rev-parse HEAD`.
+2. Push only the commit with `git push --no-follow-tags origin HEAD:refs/heads/master`. This disables `push.followTags=true`.
+3. Wait for branch CI and Apple Silicon to pass on that exact commit.
+4. Run **Release** manually on `master` at that commit. Set `tag_object` to the output of `git rev-parse --verify 'refs/tags/vX.Y.Z^{tag}'`.
+5. Wait for that qualification to pass. Review both installers. If the commit or tag object changes, qualify the new pair before pushing any tag.
+6. Push only that signed tag with `git push --no-follow-tags origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z`. This starts publication.
 
 Each Release run selects the nine stable versions once against the reviewed Mac pins.
-The tag run verifies its own snapshot. Approval from a manual run does not carry over.
+The tag run verifies its own packages. It requires the same selection and tag object as the manual qualification.
 The snapshot records each product, channel and tag. It lists each GitHub asset's name, size, SHA-256 and upload state.
 Every asset must have the state `uploaded`.
 Both installer jobs download the same snapshot by ID. Every checkout must match the event commit.
@@ -205,14 +214,25 @@ to `check-release`. Only the signing steps receive the signing key.
 
 The check requires both packages, their exact catalogues and checksums, and, for a tag, both signed update manifests.
 It reads the nine stable releases again. If a tag or asset changed, restart the entire workflow with a new selection.
-A signed release must advance Atelier's stable version. Publication checks every page of the authenticated release list.
+A signed release must advance Atelier's stable version. Publication checks that rule before it creates the draft
+and again before it makes the draft public. Both checks require a complete authenticated release list.
 Any release for the same tag, including a draft, blocks creation. Drafts for other tags stay untouched.
-If GitHub cannot list releases or the signed tag object changes, publication stops.
+If GitHub cannot list releases, cannot identify the current stable version, or reports a different signed tag object,
+publication stops.
 
-The workflow also checks the signed tag against the source commit. It gets the DMG from the last successful
-Apple Silicon push for that commit. It verifies the archive digest and its single member. It records the image
-digest and checks the file again before publication. Publication downloads only the artifact IDs from verification.
-One release includes the Mac pair, both installers and their manifests, checksums and signatures.
+Both branch CI jobs and the manual qualification must finish before the initial tag run.
+A retry keeps that deadline.
+The tag run uses the newest successful qualification that matches its signed tag object and product snapshot.
+A proof for another tag or a different valid snapshot does not replace a matching proof.
+A failed lookup, invalid artifact or unreadable snapshot stops publication.
+The workflow gets the DMG from the verified Apple Silicon push. It checks the archive digest and its single member.
+For a tag, the signing step creates and checks `update-macos-arm64.json` and `update-macos-arm64.json.sig`.
+Publication uploads the verified files to its own draft and checks GitHub's size and digest for each file.
+After transfer, it checks the nine current stables and the signed tag again.
+It rechecks the same draft and every asset before making the draft the latest stable release.
+If the final check cannot confirm the draft or its assets, inspect the draft before retrying.
+If the publish request has an uncertain result, inspect the release before retrying.
+One release includes the DMG, both installers and their manifests, checksums and signatures.
 Keep `LICENSE-Agility-SDK.txt` beside the Windows executable.
 If publication stops, rerun verification and publication in the same attempt.
 

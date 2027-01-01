@@ -18,6 +18,8 @@ jobs:
     name: Cross-compile Formula and verify notices
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.formula.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +40,7 @@ jobs:
           test -s THIRD-PARTY-NOTICES
           FORMULA_ROOT="$formula_package" "$tool" notices --check
       - uses: ./ext/trame/.github/actions/build-formula-darwin
+        id: formula
         with:
           trame: ext/trame
 
@@ -45,6 +48,9 @@ jobs:
     name: Build, test and install Atelier
     needs: compiler
     runs-on: macos-26
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -54,6 +60,8 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - uses: ./ext/trame/.github/actions/setup-formula-darwin
+        with:
+          artifact-id: ${{ needs.compiler.outputs.artifact-id }}
       - uses: ./ext/trame/.github/actions/build-app-darwin
         id: app
         with:
@@ -102,7 +110,8 @@ jobs:
 
           for test_name in public_downloads_list_and_show public_downloads_rejects_wizard_actions \
             public_downloads_window_offscreen public_downloads_controls_open_direct_assets \
-            public_downloads_cli_rejects_missing_products_and_install; do
+            public_downloads_cli_rejects_missing_products_and_install \
+            public_downloads_updater_refuses_a_standalone_executable; do
             check_tests "$test_name" 1 ./build/test_src
           done
           # The private signed fixture transaction, shutdown drain and native menu order.
@@ -110,7 +119,9 @@ jobs:
           check_tests darwin_native_ "$native_test_count" ./build/test_src
           # The Darwin fixture saves and reopens palette history and view state around the private inspection.
           check_tests inspection_does_not_open_the_normal_profile 1 ./build/test_src
-          check_tests wizard_shutdown_retires_an_unopened_window 1 ./build/test_src
+          check_tests wizard_shutdown_ 4 ./build/test_src
+          # Exercise the native Settings command and the idle writer's wake.
+          check_tests wizard_preferences_ 2 ./build/test_src
       - name: Verify the application version and licence files before signing
         id: source
         shell: bash
@@ -189,6 +200,7 @@ jobs:
           verify_app() {
             local bundle=$1 name
             /usr/bin/codesign --verify --deep --strict "$bundle"
+            /usr/bin/codesign --display --verbose=4 "$bundle" 2>&1 | grep -Fx 'Signature=adhoc'
             require_no_zip "$bundle"
             for name in LICENSE THIRD-PARTY-NOTICES; do
               cmp "$source/$name" "$bundle/Contents/Resources/$name"

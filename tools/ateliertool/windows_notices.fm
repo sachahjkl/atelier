@@ -35,7 +35,7 @@ Windows_Notice_Release :: struct {
 	packages: []Windows_Notice_Package,
 }
 
-@(private = "file")
+@(private)
 AGILITY_NOTICE :: Windows_Notice {"LICENSE.txt", "LICENSE-Agility-SDK.txt", "Microsoft Direct3D 12 Agility SDK licence", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"}
 
 @(private = "file")
@@ -152,17 +152,22 @@ collect_windows_notices :: proc(path, slug, directory: string, notices: []Window
 FIRST_SEPARATE_LICENCE :: "0.116.0"
 
 @(private)
+tower_separate_licence :: proc(version: string) -> bool {
+	order := update.version_compare(version, FIRST_SEPARATE_LICENCE) or { return false }
+	return order >= 0
+}
+
+@(private)
 tower_licence_available :: proc(source: Program_Release, version: string) -> bool {
-	order  := update.version_compare(version, FIRST_SEPARATE_LICENCE) or { return false }
 	notice := AGILITY_PACKAGE.notices[0]
-	return order < 0 || asset_digest(source.assets, notice.name) == notice.sha256
+	return update.version_valid(version) && (!tower_separate_licence(version) || asset_digest(source.assets, notice.name) == notice.sha256)
 }
 
 // Tower has no Windows ZIP. Its Linux notices cover WebView2; the Agility licence ships separately.
 @(private)
 tower_windows_licence :: proc(source: Program_Release, version: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File)) -> bool {
-	order := update.version_compare(version, FIRST_SEPARATE_LICENCE) or { return false }
-	if order < 0 do return true
+	if !update.version_valid(version) do return false
+	if !tower_separate_licence(version) do return true
 	common := false
 
 	for licence in collections.to_slice(licences) {

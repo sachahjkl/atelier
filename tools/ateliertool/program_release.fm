@@ -14,16 +14,72 @@ update :: #import "trame:update"
 @(private)
 Program_Release :: struct {
 	tag, base, directory: string,
-	assets: json.Array,
+	tag_object, commit:   string,
+	logo_sha256: string,
+	assets:      json.Array,
 }
 
 // Read the tag and asset digests from the same published stable release.
 @(private)
 latest_program_release :: proc(repo, slug: string) -> (release: Program_Release, ok: bool) {
-	text, code := toolbox.capture({"gh", "api", fmt.temp("repos/{}/releases/latest", repo), "--jq",
+	text, code := toolbox.capture({"gh", "api", "--hostname", "github.com", fmt.temp("repos/{}/releases/latest", repo), "--jq",
 			`{tag_name, assets: [.assets[] | {name, digest, size, state, browser_download_url}]}`})
 	if code != 0 do return
 	return parse_program_release(repo, slug, text)
+}
+
+// GitHub's Git REST endpoints use full lowercase SHA-1 object identifiers.
+@(private)
+git_object_id_ok :: proc(text: string) -> bool {
+	if len(text) != 40 do return false
+
+	for byte in transmute([]u8) text {
+		if !(byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'f') do return false
+	}
+
+	return true
+}
+
+@(private)
+parse_version_ref :: proc(repo, tag, text: string) -> string {
+	value, error := json.parse(text, allocator = context.temp_allocator)
+	if error.kind != .None || json.text(value, "ref") != fmt.temp("refs/tags/{}", tag) do return ""
+	object := json.get(value, "object") or_else nil
+	sha    := json.text(object, "sha")
+	if !git_object_id_ok(sha) || json.text(object, "type") != "tag" ||
+	json.text(object, "url") != fmt.temp("https://api.github.com/repos/{}/git/tags/{}", repo, sha) do return ""
+	return sha
+}
+
+@(private)
+parse_signed_version_tag :: proc(repo, tag, tag_object, text: string) -> string {
+	if !git_object_id_ok(tag_object) do return ""
+	value, error := json.parse(text, allocator = context.temp_allocator)
+	if error.kind != .None || json.text(value, "tag") != tag || json.text(value, "sha") != tag_object do return ""
+	verification      := json.get(value, "verification") or_else nil
+	verified, boolean := (json.get(verification, "verified") or_else nil).(json.Boolean)
+	if !boolean || !verified || json.text(verification, "reason") != "valid" do return ""
+	target := json.get(value, "object") or_else nil
+	commit := json.text(target, "sha")
+	if !git_object_id_ok(commit) || json.text(target, "type") != "commit" ||
+	json.text(target, "url") != fmt.temp("https://api.github.com/repos/{}/git/commits/{}", repo, commit) do return ""
+	return commit
+}
+
+@(private)
+read_version_ref :: proc(repo, tag: string) -> string {
+	text, code := toolbox.capture({"gh", "api", "--hostname", "github.com", "-H", "Cache-Control: no-cache",
+			fmt.temp("repos/{}/git/ref/tags/{}", repo, tag)})
+	if code != 0 do return ""
+	return parse_version_ref(repo, tag, text)
+}
+
+@(private)
+read_signed_version_tag :: proc(repo, tag, tag_object: string) -> string {
+	if !git_object_id_ok(tag_object) do return ""
+	text, code := toolbox.capture({"gh", "api", "--hostname", "github.com", fmt.temp("repos/{}/git/tags/{}", repo, tag_object)})
+	if code != 0 do return ""
+	return parse_signed_version_tag(repo, tag, tag_object, text)
 }
 
 @(private)
@@ -67,19 +123,19 @@ valid_mac_release :: proc(id: downloads.Product_Id, source: Program_Release) -> 
 	pin := downloads.PRODUCTS[id]
 	if source.tag != fmt.temp("v{}", pin.version) || !bundle_format.sha256_ok(pin.sha256) do return false
 
-	DISK_SUFFIX :: ".dmg"
+	DISK\   _SUFFIX :: ".dmg"
 	CHECKSUM_SUFFIX :: DISK_SUFFIX + ".sha256"
-	disk_name := fmt.temp("{}-{}-macos-arm64{}", pin.slug, pin.version, DISK_SUFFIX)
+	disk\   _name := fmt.temp("{}-{}-macos-arm64{}", pin.slug, pin.version, DISK_SUFFIX)
 	checksum_name := fmt.temp("{}.sha256", disk_name)
-	disk_url := downloads.release_url(id, .Disk_Image)
-	checksum_url := downloads.release_url(id, .Checksum)
+	disk\   _url  := downloads.release_url(id, .Disk_Image)
+	checksum_url  := downloads.release_url(id, .Checksum)
 	if fmt.temp("{}/{}", source.base, disk_name) != disk_url ||
 	fmt.temp("{}/{}", source.base, checksum_name) != checksum_url do return false
 
 	// Match suffixes without regard to case so alternate names cannot hide an extra image or checksum.
 	for asset in json.array_slice(&source.assets) {
 		name := json.text(asset, "name")
-		url := json.text(asset, "browser_download_url")
+		url  := json.text(asset, "browser_download_url")
 		if ascii.has_suffix_fold(name, DISK_SUFFIX) && (name != disk_name || url != disk_url) do return false
 		if ascii.has_suffix_fold(name, CHECKSUM_SUFFIX) && (name != checksum_name || url != checksum_url) do return false
 	}
@@ -88,7 +144,7 @@ valid_mac_release :: proc(id: downloads.Product_Id, source: Program_Release) -> 
 	if asset_digest(source.assets, disk_name) != pin.sha256 do return false
 	line := fmt.temp("{}  {}\n", pin.sha256, disk_name)
 	return asset_size(source.assets, checksum_name) == i64(len(line)) &&
-		asset_digest(source.assets, checksum_name) == update.sha256_hex(transmute([]u8) line, context.temp_allocator)
+	asset_digest(source.assets, checksum_name) == update.sha256_hex(transmute([]u8) line, context.temp_allocator)
 }
 
 @(private)

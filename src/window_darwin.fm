@@ -4,7 +4,6 @@ fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
-time :: #import "std:temporal"
 #import "trame:host"
 #import "trame:i18n"
 lucide :: #import "trame:lucide"
@@ -12,6 +11,7 @@ lucide :: #import "trame:lucide"
 #import "trame:process"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
+update :: #import "trame:update"
 
 @(private = "file")
 Darwin_Load :: struct {
@@ -43,17 +43,6 @@ darwin_connect_done :: proc(data: rawptr, _: u64) {
 	if app.connection_failed { app_request_close(app) }
 }
 
-stop_app :: proc(work: proc(data: rawptr), data: rawptr) -> bool {
-	// Allow time for filesystem work around the installer tools and for final storage writes.
-	FILESYSTEM_GRACE :: 30 * time.Second
-	// Each row can have an initial signature check in addition to its accepted transaction.
-	INITIAL_STATUS_TOOL_COUNT :: 1
-	PROGRAM_DRAIN_LIMIT :: (INITIAL_STATUS_TOOL_COUNT + INSTALL_TOOL_COUNT) *
-	(TOOL_LIMIT + TOOL_EXIT_LIMIT) + FILESYSTEM_GRACE
-	SHUTDOWN_LIMIT :: CATALOGUE_PROGRAM_LIMIT * PROGRAM_DRAIN_LIMIT + FILESYSTEM_GRACE
-	return platform.run_shutdown(work, data, SHUTDOWN_LIMIT)
-}
-
 window_start :: proc(app: ^App, path: string) {
 	menu_attach(&app.main)
 	if app.mode == .Downloads do return
@@ -71,7 +60,7 @@ window_start :: proc(app: ^App, path: string) {
 
 @(private = "file")
 darwin_load_work :: proc(data: rawptr) {
-	job := (^Darwin_Load)(data)
+	job    := (^Darwin_Load)(data)
 	source := job.path
 	if source == "" { source = catalogue_path(process.executable_path()) }
 	job.catalogue, job.problem = catalogue_open(source)
@@ -106,10 +95,10 @@ darwin_load_lost :: proc(data: rawptr) {
 }
 
 // One item per shared action, with an additional command palette item.
-MENU_ACTION_COUNT :: 9
+MENU_ACTION_COUNT :: 10
 @(private = "file")
 DARWIN_MENU_ITEMS := [MENU_ACTION_COUNT]struct { group: platform.Menu_Group, action: Action } {
-	{.Application, .Settings},
+	{.Application, .Settings}, {.Application, .Check_Updates},
 	{.Go, .Back}, {.Go, .Next}, {.Go, .Accept_Install}, {.Go, .Retry_Failed},
 	{.Go, .Select_All}, {.Go, .Select_None},
 	{.Help, .Shortcuts}, {.Help, .Whats_New},
@@ -156,8 +145,10 @@ darwin_update_menu :: proc(h: ^host.Host) {
 	items: [MENU_ACTION_COUNT + 1]platform.Menu_Command
 
 	count := 0
+
 	for entry in DARWIN_MENU_ITEMS {
 		if app.mode == .Downloads && DOWNLOAD_ACTIONS_HIDDEN[entry.action] do continue
+		if app.mode == .Wizard && entry.action == .Check_Updates do continue
 		command   := ACTIONS[entry.action]
 		key, mods := ui.command_menu_key(command, &app.keymap)
 		items[count] = {menu = entry.group, title = i18n.tr(command.label), command = darwin_menu_id(app, entry.action),
@@ -167,8 +158,8 @@ darwin_update_menu :: proc(h: ^host.Host) {
 		count += 1
 	}
 
-	palette   := ui.palette_command()
-	key, mods := ui.command_menu_key(palette, &app.keymap)
+	palette     := ui.palette_command()
+	key, mods   := ui.command_menu_key(palette, &app.keymap)
 	items[count] = {menu = .View, title = i18n.tr(palette.label), command = palette.id, .key, .mods}
 	if platform.set_menu_commands(h.win, items[:count + 1]) {
 		app.menu_ready, app.menu_enabled, app.menu_language, app.menu_keymap = true, enabled, language, app.keymap.version
@@ -209,20 +200,22 @@ INSTALL_PAGE :: "macos-installation"
 settings_pages_init :: proc "contextless" () {
 	copy(INSTALL_SETTINGS_PAGES[:], SETTINGS_PAGES[:])
 
-	// This page replaces the executable updater, which cannot replace a signed application bundle.
+	// The private catalogue keeps its separate installation settings.
 	for &page in INSTALL_SETTINGS_PAGES {
 		if page.category != "update" do continue
 		page = {category = INSTALL_PAGE, title = "Installation", icon = lucide.PACKAGE, build = darwin_install_page}
 	}
+
 	for page in SETTINGS_PAGES {
-		if page.category == "programs" || page.category == "update" do continue
+		if page.category == "programs" do continue
+		if page.category == "update" { page.build = darwin_update_page }
 		DOWNLOAD_SETTINGS_PAGES[download_settings_page_count] = page
 		download_settings_page_count += 1
 	}
 }
 
-INSTALL_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
-DOWNLOAD_SETTINGS_PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
+INSTALL_SETTINGS\  _PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
+DOWNLOAD_SETTINGS\ _PAGES: [SETTINGS_PAGES_COUNT]prefs_page.Page_Info
 download_settings_page_count: int
 
 install_settings_command :: proc(app: ^App) {
@@ -288,5 +281,31 @@ darwin_install_page :: proc(user: rawptr, _: f32) {
 		ui.paragraph(i18n.tr("When installation is available, approved programs go in Applications → Froment Software in your home folder."))
 	}
 	ui.space(ui.LINE_GAP)
-	if ui.button("###releases", update_action_label()).clicked { ui.open("https://atelier.froment.software/changelog/", .Url) }
+	if ui.button("###releases", i18n.tr("View releases")).clicked { ui.open("https://atelier.froment.software/changelog/", .Url) }
+}
+
+@(private = "file")
+darwin_update_page :: proc(user: rawptr, _: f32) {
+	app     := (^App)(user)
+	updater := app.updates.updater
+	if updater == nil {
+		ui.paragraph(i18n.tr("Cannot start the updater."))
+		return
+	}
+	status := update.status(updater)
+	#partial switch status.phase {
+	case .Administered:
+		ui.paragraph(i18n.tr("Install Atelier in an Applications folder you can write to."))
+	case .Idle, .Checking, .Managed, .Refused:
+		ui.paragraph(update.status_words(status))
+	}
+	if status.phase == .Idle || status.phase == .Checking {
+		ui.space(ui.LINE_GAP)
+		if ui.button("###check", i18n.tr("Check for updates"), lucide.REFRESH_CW,
+			{icon_font = ui.lucide_icons(), busy = status.phase == .Checking}).clicked {
+			action_run(app, .Check_Updates)
+		}
+	} else {
+		prefs_page.update_badge(updater, proc(user: rawptr) { app_restart((^App)(user)) }, app)
+	}
 }

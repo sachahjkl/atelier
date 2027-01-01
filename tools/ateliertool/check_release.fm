@@ -1,6 +1,7 @@
 #+build !darwin
 #module ateliertool
 
+#import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:memory"
@@ -28,6 +29,7 @@ check_catalogue :: proc(path, platform: string, sources: []Program_Release) -> (
 	if error.kind != .None || json.integer(value, "schema") != bundle_format.SCHEMA || json.text(value, "platform") != platform do return
 	rows := json.array(value, "programs")
 	if json.array_len(&rows) != len(PROGRAMS) do return
+	licence_remaining := i64(bundle_format.CATALOGUE_TOTAL_LICENCE_LIMIT)
 
 	for row, position in json.array_slice(&rows) {
 		program    := PROGRAMS[position]
@@ -49,9 +51,99 @@ check_catalogue :: proc(path, platform: string, sources: []Program_Release) -> (
 			fmt.eprintln("catalogue: {} differs from the selected executable in {}", member, path)
 			return
 		}
+		logo := program_logo_member(program.slug)
+		if json.text(row, "logo") != logo || !check_package_logo(&index, logo, sources[position].logo_sha256) {
+			fmt.eprintln("catalogue: {} differs from the selected logo in {}", logo, path)
+			return
+		}
+		if !check_release_licences(&index, row, expected, program.slug, sources[position], &licence_remaining) {
+			fmt.eprintln("catalogue: {} has incomplete or invalid licences for {} {}", path, program.slug, expected.version)
+			return
+		}
+		if platform == WINDOWS_PLATFORM && !check_package_beside(&index, row, program.slug) {
+			fmt.eprintln("catalogue: {} has invalid companion files for {}", path, program.slug)
+			return
+		}
 	}
 
 	return data, true
+}
+
+@(private = "file")
+check_package_beside :: proc(index: ^archive.Index, row: json.Value, slug: string) -> bool {
+	declared, present := json.get(row, "beside")
+	if !present do return true
+	items  := json.as_array(declared) or_return
+	seen   := collections.map_make(string, bool, len(items), context.temp_allocator)
+	prefix := fmt.temp("{}/beside/", slug)
+
+	for item in items {
+		path   := json.text(item, "file")
+		size   := json.integer(item, "size", default = -1)
+		digest := json.text(item, "sha256")
+		name   := strings.trim_prefix(path, prefix)
+		stem   := strings.trim_suffix(strings.trim_suffix(strings.trim_suffix(name, ".dll"), ".com"), ".exe")
+		if name == path || stem == "" || !bundle_format.slug_ok(stem) || size < 0 ||
+		size > BUNDLE_MEMBER_LIMIT || !bundle_format.sha256_ok(digest) || collections.has(&seen, name) do return false
+		if collections.set(&seen, name, true) != .None do return false
+
+		entry := archive.find(index, path)
+		if entry == nil || entry.dir || entry.size != size do return false
+		data, problem := archive.read(index, path, limit = BUNDLE_MEMBER_LIMIT)
+		if problem != .None do return false
+		defer memory.free(data, context.allocator)
+		if i64(len(data)) != size || toolbox.sha256_hex(data) != digest do return false
+	}
+
+	return true
+}
+
+@(private = "file")
+check_package_logo :: proc(index: ^archive.Index, path, digest: string) -> bool {
+	data, problem := archive.read(index, path, limit = PROGRAM_LOGO_LIMIT)
+	if problem != .None do return false
+	defer memory.free(data, context.allocator)
+	return len(data) > 0 && toolbox.sha256_hex(data) == digest
+}
+
+@(private = "file")
+check_release_licences :: proc(index: ^archive.Index, row: json.Value, expected: update.Manifest, slug: string,
+	source: Program_Release, remaining: ^i64) -> bool {
+	declarations := bundle_format.licence_declarations(row, context.temp_allocator) or_return
+	texts, _     := bundle_format.read_licence_texts(index, declarations, remaining) or_return
+	defer bundle_format.free_licence_texts(texts)
+
+	has_notice :: proc(declarations: []Bundle_Licence, texts: []string, slug, name: string, digest := "") -> bool {
+		path := fmt.temp("{}/{}", slug, name)
+
+		for notice, position in declarations {
+			if strings.ascii_equal_fold(notice.file, path) {
+				return digest == "" || toolbox.sha256_hex(transmute([]u8) texts[position]) == digest
+			}
+		}
+
+		return false
+	}
+
+	if !has_notice(declarations, texts, slug, "LICENSE") do return false
+	if slug == "tower" {
+		digest := asset_digest(source.assets, TOWER_THIRD_PARTY_NOTICES)
+		if digest == "" || !has_notice(declarations, texts, slug, TOWER_THIRD_PARTY_NOTICES, digest) do return false
+	}
+	if expected.platform != WINDOWS_PLATFORM do return true
+	if slug == "tower" && tower_separate_licence(expected.version) {
+		digest := asset_digest(source.assets, AGILITY_NOTICE.name)
+		return digest != "" && has_notice(declarations, texts, slug, AGILITY_NOTICE.name, digest)
+	}
+	packages := windows_notice_packages(expected.platform, slug, expected.version, expected.sha256) or_return
+
+	for package in packages {
+		for notice in package.notices {
+			if !has_notice(declarations, texts, slug, notice.name, notice.sha256) do return false
+		}
+	}
+
+	return true
 }
 
 @(private)
@@ -117,6 +209,20 @@ new_release_tag :: proc(tag, current: string) -> bool {
 }
 
 @(private)
+run_check_release_version :: proc(args: []string) -> cli.Exit {
+	if len(args) != 1 do return .Usage
+	version := toolbox.project_version(project())
+	if !update.version_valid(version) || args[0] != fmt.temp("v{}", version) {
+		return toolbox.done("check-release-version: the tag must match the source version")
+	}
+	current, found := latest_tag(fmt.temp("{}/atelier", OWNER))
+	if !found || !new_release_tag(args[0], current) {
+		return toolbox.done("check-release-version: cannot confirm that Atelier advances the published stable version")
+	}
+	return .Done
+}
+
+@(private)
 run_check_release :: proc(args: []string) -> cli.Exit {
 	// The tag distinguishes a signed publication from a manual check of both unsigned packages.
 	REQUIRED_PATHS :: 3
@@ -128,21 +234,6 @@ run_check_release :: proc(args: []string) -> cli.Exit {
 	}
 	sources, loaded := read_snapshot(args[0])
 	if !loaded || !check_packages(args[1], args[2], version, sources, signed) do return .Failed
-	if signed {
-		current, found := latest_tag(fmt.temp("{}/atelier", OWNER))
-		if !found || !new_release_tag(args[REQUIRED_PATHS], current) {
-			return toolbox.done("check-release: cannot confirm that Atelier advances the published stable version")
-		}
-	}
-	// Check upstream last. An asset can change even when its tag stays the same.
-	current, found := select_releases("check-release")
-	if !found do return .Failed
-
-	for source, index in sources {
-		if !same_release(source, current[index]) {
-			return toolbox.done(fmt.temp("check-release: {} changed since selection; restart the release", PROGRAMS[index].slug))
-		}
-	}
-
-	return .Done
+	if signed && run_check_release_version(args[REQUIRED_PATHS:]) != .Done do return .Failed
+	return recheck_selection(sources)
 }

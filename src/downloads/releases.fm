@@ -3,7 +3,7 @@
 fmt :: #import "std:format"
 
 Product :: struct {
-	slug, name: string,
+	slug, name:      string,
 	version, sha256: string,
 }
 
@@ -28,13 +28,14 @@ find :: proc(slug: string) -> Maybe(Product_Id) {
 	for id in Product_Id {
 		if PRODUCTS[id].slug == slug do return id
 	}
+
 	return nil
 }
 
 // Only an ID from the public pins can select a target.
 release_url :: proc(id: Product_Id, asset: Asset, allocator: Allocator = context.temp_allocator) -> string {
 	product := PRODUCTS[id]
-	suffix := asset == .Checksum ?".sha256": ""
+	suffix  := asset == .Checksum ?".sha256": ""
 	return fmt.to_string("https://github.com/sachahjkl/{}/releases/download/v{}/{}-{}-macos-arm64.dmg{}",
 		product.slug, product.version, product.slug, product.version, suffix, allocator = allocator)
 }

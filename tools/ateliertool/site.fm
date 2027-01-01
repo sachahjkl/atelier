@@ -3,6 +3,7 @@
 // The site, made when it is deployed (.github/workflows/pages.yml) so that it cannot be behind a release. The steps are the
 // toolkit's (trame:site); this file says what this site is. {{version}} in the home page is the last version of CHANGELOG.md.
 
+fmt :: #import "std:format"
 tk_site :: #import "trame:site"
 toolbox :: #import "trame:toolbox"
 
@@ -30,5 +31,34 @@ site_meta :: proc() -> tk_site.Meta {
 }
 
 site_command :: proc() -> toolbox.Command {
-	return tk_site.command({meta = site_meta(), pages = {version_mark = VERSION_MARK, downloads = SITE_DOWNLOADS[:]}, images = tk_site.images_default()})
+	return tk_site.command({meta = site_meta(), pages = {version_mark = VERSION_MARK, downloads = SITE_DOWNLOADS[:]},
+			extra = check_home_credit, images = tk_site.images_default()})
+}
+
+@(private = "file")
+check_home_credit :: proc(check: ^tk_site.Check) {
+	for language in ([]string { "en-US", "fr-FR" }) {
+		tk_site.check_call(check, "Emulation.setUserAgentOverride",
+			fmt.temp(`{{"userAgent":"","acceptLanguage":"{}"}}`, language))
+
+		for page in ([]string { "", "classic/" }) {
+			if !tk_site.check_go(check, page) do continue
+			label := fmt.temp("/{} ({})", page, language)
+			tk_site.check_expect(check, tk_site.check_text(check, "navigator.language") == language,
+				fmt.temp("{}: browser language", label))
+			tk_site.check_expect(check, tk_site.check_true(check, `(() => {
+				const footer = document.querySelector("footer");
+				const credit = [...footer.querySelectorAll('span[lang="en"]')]
+					.filter(span => span.textContent.trim() === "Developed in France");
+				return credit.length === 1 && credit[0].querySelector('svg[aria-hidden="true"]')
+					&& document.body.innerText.split("Developed in France").length - 1 === 1;
+			})()`), fmt.temp("{}: one footer credit with a decorative flag", label))
+			tk_site.check_expect(check, tk_site.check_true(check, `(() => {
+				const lead = document.querySelector(".hero > .lead, .columns main > h1 + p");
+				const masthead = document.querySelector(".masthead .tagline");
+				return lead.innerText.trim() === "High power tools for your desktop."
+					&& (!masthead || getComputedStyle(masthead).display === "none");
+			})()`), fmt.temp("{}: the hero has the only visible tagline", label))
+		}
+	}
 }

@@ -3,7 +3,6 @@
 host :: #import "trame:host"
 instance :: #import "trame:instance"
 #import "trame:platform"
-prefs_page :: #import "trame:prefs_page"
 #import "base:target"
 
 MACOS :: target.OS == .Darwin
@@ -30,5 +29,4 @@ Run_Options :: struct {
 	finished:     bool,
 	start:        ^host.Program_Start,
 	owner:        instance.Owner,
-	files:        prefs_page.Program_Files,
 }

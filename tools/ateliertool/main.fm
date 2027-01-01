@@ -58,14 +58,17 @@ commands :: proc() -> []toolbox.Command {
 		_ = collections.append_slice(&list, []toolbox.Command {
 				{name = "bundle", usage = "[linux-x64|windows-x64] [--out file]: the programs' latest releases, checked, in build/bundle-<platform>.zip", run = run_bundle},
 				{name = "snapshot", usage = "<file>: select the stable releases and assets for both platforms", run = run_snapshot},
+				{name = "check-snapshot", usage = "<file> [qualified-file]: compare current stables or a qualified snapshot (exit 3 when two valid files differ)", run = run_check_snapshot},
 				{name = "package", usage = "[version] [--snapshot file]: build this platform's package; a version requires the signing key", run = run_package},
 				{name = "check-release", usage = "<snapshot> <linux-dir> <windows-dir> [tag]: check both packages and current stables; a tag requires signatures", run = run_check_release},
-				{ name = "update", usage = "keygen <file> | pubkey | manifest <file> <version> - <out> | verify <manifest> -: atelier's update key and manifests", run = proc(args: []string) -> cli.Exit { return toolbox.update_command(atelier_update.PRODUCT, args) } },
+				{name = "check-release-version", usage = "<tag>: require the source version to advance Atelier's latest stable release", run = run_check_release_version},
 				{name = "behind", usage = "[--fragment]: whether the latest atelier carries each program's latest release (exit 3 when not; --fragment writes the changelog's fragment)", run = run_behind},
 				r[1], r[2],
 			})
 	}
 	_ = collections.append_slice(&list, []toolbox.Command {
+			{name = "update", usage = "keygen | pubkey | manifest | verify | manifest-dmg | verify-dmg: Atelier's update key and manifests",
+				run = proc(args: []string) -> cli.Exit { return toolbox.update_command(atelier_update.PRODUCT, args) } },
 			toolbox.logo_command(logo()),
 			changelog.command(p),
 			toolbox.i18n_command(I18N),

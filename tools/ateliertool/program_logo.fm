@@ -1,0 +1,79 @@
+#+build !darwin
+#module ateliertool
+
+fmt :: #import "std:format"
+#import "std:os"
+bundle_format :: #import "../../src/bundle_format"
+fsx :: #import "trame:fsx"
+toolbox :: #import "trame:toolbox"
+
+@(private) PROGRAM_LOGO_LIMIT :: 1 << 20
+
+@(private)
+program_logo_member :: proc(slug: string) -> string {
+	return fmt.temp("{}/logo.png", slug)
+}
+
+@(private = "file")
+program_logo_url :: proc(repository, commit: string) -> string {
+	return fmt.temp("https://raw.githubusercontent.com/{}/{}/assets/logo_64.png", repository, commit)
+}
+
+@(private)
+program_logo_cache :: proc(source: Program_Release) -> string {
+	return fmt.temp("{}/logo-{}.png", source.directory, source.logo_sha256)
+}
+
+// The raw host can cache URLs by tag. Only use the commit named by the signed tag.
+@(private)
+select_program_logo :: proc(repository: string, source: ^Program_Release) -> bool {
+	tag_object := read_version_ref(repository, source.tag)
+	commit     := read_signed_version_tag(repository, source.tag, tag_object)
+	if commit == "" {
+		fmt.eprintln("snapshot: {} {} has no verified annotated tag with a commit target", repository, source.tag)
+		return false
+	}
+	url := program_logo_url(repository, commit)
+	_    = os.make_directory_all(source.directory)
+	staging := os.make_directory_temp(source.directory, "logo-selection-*", context.temp_allocator) or {
+		fmt.eprintln("snapshot: {} cannot create a logo staging directory", source.directory)
+		return false
+	}
+	defer _ = os.remove(staging)
+	path := fmt.temp("{}/logo.png", staging)
+	defer _ = os.remove(path)
+	limit := fmt.temp("{}", PROGRAM_LOGO_LIMIT)
+	if !toolbox.run({ "curl", "-fsSL", "--retry", "5", "--retry-delay", "5", "--max-filesize", limit, "-o", path, url }) {
+		fmt.eprintln("snapshot: {} cannot be downloaded", url)
+		return false
+	}
+	data, loaded := fsx.read_all(path, context.temp_allocator, max_size = PROGRAM_LOGO_LIMIT)
+	if !loaded || len(data) == 0 {
+		fmt.eprintln("snapshot: {} has no readable logo", url)
+		return false
+	}
+	if read_version_ref(repository, source.tag) != tag_object {
+		fmt.eprintln("snapshot: {} {} tag changed or could not be read again", repository, source.tag)
+		return false
+	}
+	source.tag_object  = tag_object
+	source.commit      = commit
+	source.logo_sha256 = toolbox.sha256_hex(data)
+	if !fsx.replace(path, program_logo_cache(source^), false) {
+		fmt.eprintln("snapshot: {} cannot be staged", url)
+		return false
+	}
+	return true
+}
+
+@(private)
+fetch_program_logo :: proc(program: Suite_Program, source: Program_Release) -> (file: Bundle_File, ok: bool) {
+	if !git_object_id_ok(source.commit) || !bundle_format.sha256_ok(source.logo_sha256) do return
+	repository := fmt.temp("{}/{}", OWNER, program.repository)
+	path       := program_logo_cache(source)
+	if why := toolbox.download_pinned(program_logo_url(repository, source.commit), path, source.logo_sha256, quiet = true); why != "" {
+		fmt.eprintln("bundle: {}: {}", program.slug, why)
+		return
+	}
+	return {name = program_logo_member(program.slug), .path, mode = 0o644, sha256 = source.logo_sha256}, true
+}

@@ -21,7 +21,7 @@ Suite_Program :: struct {
 OWNER :: "sachahjkl"
 
 @(private = "file")
-PROGRAM_RELEASES :: [downloads.Product_Id]struct {public_key, site, channel: string} {
+PROGRAM_RELEASES :: [downloads.Product_Id]struct { public_key, site, channel: string } {
 	.Papier = {public_key = "Y3GKcVMJsv11SEcIqZp2-A7KAtWbSzoVlZdIQz9fj88", site = "https://papier.froment.software/"},
 	.Classeur = {public_key = "vkMGa5whMb_TgTOILT9yn5cHAbqIs5rLQkeflWyu3R8", site = "https://classeur.froment.software/"},
 	.Cliche = {public_key = "B7n6qXsLD5glvtTW75Lx4vQw4F4rZ3hbr4xnE6qBGA8", site = "https://cliche.froment.software/"},
@@ -45,6 +45,7 @@ suite_programs :: proc() -> (programs: [len(downloads.PRODUCTS)]Suite_Program) {
 			site = release.site, public_key = release.public_key, channel = release.channel,
 		}
 	}
+
 	return
 }
 

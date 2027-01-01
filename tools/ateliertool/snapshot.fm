@@ -6,6 +6,7 @@ fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
+bundle_format :: #import "../../src/bundle_format"
 downloads :: #import "../../src/downloads"
 cli :: #import "trame:cli"
 fsx :: #import "trame:fsx"
@@ -15,6 +16,10 @@ update :: #import "trame:update"
 // The private workflow artifact contains metadata only. Leave room for both feeds and release notices.
 @(private)
 SNAPSHOT_LIMIT :: 1 << 20
+
+// Qualification can skip another valid selection. Parse and read failures still stop the search.
+@(private)
+SNAPSHOT_MISMATCH :: cli.Exit(3)
 
 @(private)
 asset_size :: proc(assets: json.Array, name: string) -> i64 {
@@ -40,6 +45,7 @@ valid_selection :: proc(program: Suite_Program, source: Program_Release) -> bool
 	// Bound the duplicate scan. The largest producer also publishes beta feeds and separate notices.
 	ASSET_LIMIT :: 128
 	if json.array_len(&source.assets) > ASSET_LIMIT do return false
+	if program.slug == "tower" && asset_digest(source.assets, TOWER_THIRD_PARTY_NOTICES) == "" do return false
 
 	for asset in json.array_slice(&source.assets) {
 		name := json.text(asset, "name")
@@ -68,11 +74,13 @@ select_releases :: proc(command := "package") -> (sources: []Program_Release, ok
 	sources = memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or { return }
 
 	for program, index in PROGRAMS {
-		source, found := latest_program_release(fmt.temp("{}/{}", OWNER, program.repository), program.slug)
+		repository    := fmt.temp("{}/{}", OWNER, program.repository)
+		source, found := latest_program_release(repository, program.slug)
 		if !found || !valid_selection(program, source) {
 			fmt.eprintln("{}: {} has no complete stable release matching the public Mac download pin (found {})", command, program.slug, source.tag)
 			return
 		}
+		if !select_program_logo(repository, &source) do return
 		sources[index] = source
 	}
 
@@ -91,6 +99,9 @@ snapshot_text :: proc(sources: []Program_Release) -> string {
 		_ = json.write_key(&writer, "slug"); _ = json.write_string(&writer, program.slug)
 		_ = json.write_key(&writer, "channel"); _ = json.write_string(&writer, program.channel)
 		_ = json.write_key(&writer, "tag_name"); _ = json.write_string(&writer, source.tag)
+		_ = json.write_key(&writer, "tag_object"); _ = json.write_string(&writer, source.tag_object)
+		_ = json.write_key(&writer, "commit"); _ = json.write_string(&writer, source.commit)
+		_ = json.write_key(&writer, "logo_sha256"); _ = json.write_string(&writer, source.logo_sha256)
 		_ = json.write_key(&writer, "assets"); _ = json.write_value(&writer, source.assets)
 		_ = json.write_object_end(&writer)
 	}
@@ -115,6 +126,11 @@ parse_snapshot :: proc(text: string) -> (sources: []Program_Release, ok: bool) {
 		if json.text(row, "slug") != program.slug || channel_name != program.channel do return
 		source, found := program_release_from_value(fmt.temp("{}/{}", OWNER, program.repository), program.slug, row)
 		if !found || !valid_selection(program, source) do return
+		source.tag_object  = json.text(row, "tag_object")
+		source.commit      = json.text(row, "commit")
+		source.logo_sha256 = json.text(row, "logo_sha256")
+		if !git_object_id_ok(source.tag_object) || !git_object_id_ok(source.commit) ||
+		!bundle_format.sha256_ok(source.logo_sha256) do return
 		sources[index] = source
 	}
 
@@ -131,15 +147,52 @@ read_snapshot :: proc(path: string) -> (sources: []Program_Release, ok: bool) {
 
 @(private)
 same_release :: proc(before, after: Program_Release) -> bool {
-	if before.tag != after.tag || json.array_len(&before.assets) != json.array_len(&after.assets) do return false
+	if before.tag != after.tag || before.tag_object != after.tag_object ||
+	before.commit != after.commit || before.logo_sha256 != after.logo_sha256 ||
+	json.array_len(&before.assets) != json.array_len(&after.assets) do return false
 
 	for asset in json.array_slice(&before.assets) {
 		name := json.text(asset, "name")
 		if asset_digest(before.assets, name) != asset_digest(after.assets, name) ||
 		json.integer(asset, "size") != asset_size(after.assets, name) do return false
+
+		for current in json.array_slice(&after.assets) {
+			if json.text(current, "name") != name do continue
+			if json.text(current, "browser_download_url") != json.text(asset, "browser_download_url") do return false
+			break
+		}
 	}
 
 	return true
+}
+
+@(private = "file")
+compare_selections :: proc(before, after: []Program_Release) -> cli.Exit {
+	if len(before) != len(PROGRAMS) || len(after) != len(PROGRAMS) do return .Failed
+
+	for source, index in before {
+		if !same_release(source, after[index]) {
+			return toolbox.done(fmt.temp("check-snapshot: {} changed; qualify the new selection", PROGRAMS[index].slug))
+		}
+	}
+
+	return .Done
+}
+
+@(private)
+recheck_selection :: proc(sources: []Program_Release) -> cli.Exit {
+	current := select_releases("check-snapshot") or { return .Failed }
+	return compare_selections(sources, current)
+}
+
+@(private)
+run_check_snapshot :: proc(args: []string) -> cli.Exit {
+	if len(args) < 1 || len(args) > 2 do return .Usage
+	sources := read_snapshot(args[0]) or { return .Failed }
+	if len(args) == 1 do return recheck_selection(sources)
+	qualified := read_snapshot(args[1]) or { return .Failed }
+	if compare_selections(qualified, sources) != .Done do return SNAPSHOT_MISMATCH
+	return .Done
 }
 
 @(private)

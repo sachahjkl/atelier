@@ -3,7 +3,6 @@
 
 bundle_format :: #import "bundle_format"
 #import "std:memory"
-#import "std:strings"
 archive :: #import "trame:archive"
 
 Loaded_Licences :: struct {
@@ -13,54 +12,32 @@ Loaded_Licences :: struct {
 	failed_notice: Maybe(int),
 }
 
-// Call in manifest order before applying a selection. An invalid program releases its texts and spends no bundle budget.
+// Call in manifest order before applying a selection. A failed preview spends no bundle budget.
 licences_load :: proc(bundle: ^Bundle, program: Program, bundle_remaining: ^i64, preview: bool = true) -> (loaded: Loaded_Licences) {
-	count := len(program.licences)
-	if program.licence_declarations_invalid || count > bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT do return { blocked = true }
-	if count == 0 do return
-
-	program_remaining := i64(bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT)
-	remaining         := bundle_remaining^
-	// Atelier's own notices are compiled in and do not spend the carried programs' budget.
-	if program.own { remaining = program_remaining }
-
-	for licence, index in program.licences {
-		size: i64
-		if program.own {
-			size = i64(len(OWN_LICENCE_TEXTS[index]))
-		} else {
-			source := archive.find(&bundle.index, licence.file)
-			if source == nil || source.dir || source.packed <= 0 || source.packed > bundle_format.CATALOGUE_LICENCE_LIMIT {
-				return {blocked = true, failed_notice = index}
-			}
-			size = source.size
-		}
-		if !bundle_format.catalogue_reserve_licence(size, &program_remaining, &remaining) {
-			return {blocked = true, failed_notice = index}
-		}
+	if program.licence_declarations_invalid do return { blocked = true }
+	remaining := bundle_remaining^
+	index: ^archive.Index
+	embedded: []string
+	if program.own {
+		remaining = bundle_format.CATALOGUE_PROGRAM_LICENCE_LIMIT
+		embedded  = OWN_LICENCE_TEXTS[:]
+	} else if len(program.licences) != 0 {
+		index = &bundle.index
 	}
-
-	texts := memory.make_slice(string, count) or { return { blocked = true } }
+	texts, failed_notice, accepted := bundle_format.read_licence_texts(index, program.licences, &remaining, embedded)
+	if !accepted do return { blocked = true, .failed_notice }
 	previews: []Licence_Preview
-	accepted := false
-	defer if !accepted { licence_texts_destroy(texts, previews) }
-	if preview { previews = memory.make_slice(Licence_Preview, count) or { return { blocked = true } } }
+	ok := false
+	defer if !ok { licence_texts_destroy(texts, previews) }
+	if preview && len(texts) != 0 {
+		previews = memory.make_slice(Licence_Preview, len(texts)) or { return { blocked = true } }
 
-	for &text, index in texts {
-		if program.own {
-			text = strings.clone(OWN_LICENCE_TEXTS[index]) or { return { blocked = true } }
-		} else {
-			bytes, error := archive.read(&bundle.index, program.licences[index].file, bundle_format.CATALOGUE_LICENCE_LIMIT)
-			text = string(bytes)
-			if error != .None do return { blocked = true, failed_notice = index }
-		}
-		if !bundle_format.catalogue_licence_ok(text) do return { blocked = true, failed_notice = index }
-		if preview && len(text) > CATALOGUE_PAGE_BYTES {
-			previews[index].pages = licence_pages(text) or { return { blocked = true, failed_notice = index } }
+		for text, position in texts {
+			if len(text) <= CATALOGUE_PAGE_BYTES do continue
+			previews[position].pages = licence_pages(text) or { return { blocked = true, failed_notice = position } }
 		}
 	}
-
 	if !program.own { bundle_remaining^ = remaining }
-	accepted = true
+	ok = true
 	return {.texts, .previews}
 }

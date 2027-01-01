@@ -1,0 +1,122 @@
+#module atelier
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "std:testing"
+time :: #import "std:temporal"
+#import "trame:config"
+#import "trame:host"
+#import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
+#import "trame:testkit"
+#import "trame:ui"
+
+@(test)
+wizard_preferences_leave_commits_a_focused_field :: proc(t: ^testing.T) {
+	Import_File :: struct { path: string, written: bool }
+	folder    := testkit.temp_folder(t, "atelier-settings-exit")
+	allocator := os.heap_allocator()
+	fixture   := Import_File {path = path.join(folder, "settings.txt", allocator = allocator)}
+	defer memory.free(fixture.path, allocator)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			fixture := (^Import_File)(data)
+			// Several batches keep the import active through the pointer's press and release.
+			IMPORT_ROWS :: 160
+			rows := strings.repeat("fixture.first\tkept\n", IMPORT_ROWS, context.temp_allocator) or_else ""
+			text := fmt.temp("wbprefs 1\n{}fixture.last\tmust not apply\n", rows)
+			fixture.written = os.write_entire_file(fixture.path, transmute([]u8) text) == .None
+		}, &fixture) || !testing.expect(t, fixture.written) do return
+
+	for exit in ([]Settings_Exit { .Shortcut, .Back_Button, .Close_Window }) {
+		settings_exit_fixture(t, exit, .Wizard, fixture.path)
+	}
+
+	settings_exit_fixture(t, .Back_Button, .Downloads, fixture.path)
+	#if MACOS && #config(TRAME_DARWIN_DESKTOP_TEST, false) {
+		settings_exit_fixture(t, .Native_Menu, .Downloads, fixture.path)
+	}
+}
+
+@(private = "file")
+Settings_Exit :: enum { Shortcut, Back_Button, Close_Window, Native_Menu }
+
+@(private = "file")
+settings_exit_fixture :: proc(t: ^testing.T, exit: Settings_Exit, mode: App_Mode, import_path: string) {
+	preference :: "appearance.exit_fixture"
+	editor_value :: "x"
+	app := App {demo = true, .mode}
+	defer config.prefs_destroy(&app.prefs)
+	defer prefs_page.destroy(&app.settings_page)
+	defer settings_free(&app.settings)
+	defer ui.keymap_destroy(&app.keymap)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			app    := (^App)(data)
+			defs   := []config.Def {{name = preference, title = "Exit fixture", kind = .String}}
+			groups := [][]config.Def {defs, nil}
+			if app.mode == .Wizard { groups[1] = PREF_DEFS[:] }
+			prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL - {.Update}, standard_defaults(), groups, nil)
+		}, &app) do return
+	h := &app.main
+	if !testing.expect(t, host.host_open(h, &app.shared, { title = APP_TITLE, size = WINDOW_SIZE, headless = true }, view_build, &app)) do return
+	defer if h.win != nil { app_stop(&app) }
+	ui.views_init(&app.views, {})
+	app_attach_window(&app)
+	actions_keys_init(&app)
+	#if !MACOS { prefs_page.install_init(&app.install, &app.prefs, setup_options()) }
+	size     := host.Vec2 {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}
+	shortcut := []platform.Event {{kind = .Key_Press, key = .Comma, mods = {.Ctrl}}, {kind = .Key_Release, key = .Comma, mods = {.Ctrl}}}
+	host.host_build(h, size, shortcut, 0)
+	if !testing.expect(t, app.settings_open) do return
+	prefs_page.show(&app.settings_page, &app.prefs, settings_options(&app), preference)
+	host.host_build(h, size, {}, 0)
+	row := ui.box_find(&h.state, "set_appearance.exit_fixture")
+	if !testing.expect(t, row != nil) do return
+	field := ui.box_find(&h.state, "field", within = row)
+	if !testing.expect(t, field != nil) do return
+	settings_fixture_click(h, size, field)
+	host.host_build(h, size, []platform.Event {{kind = .Text, text = 'x'}}, 0)
+	if !testing.expect(t, ui.focus_key_of(&h.state) == field.key, "the preference field must still have focus") do return
+	if !testing.expect_value(t, config.string_of(&app.prefs, preference), "") do return
+
+	prefs_page.import_from(&app.settings_page, import_path)
+	if !testing.expect(t, app.settings_page.import_ticket != nil) do return
+	// Wait for the worker without consuming its reply before the exit action.
+	IMPORT_REPLY_LIMIT :: 5 * time.Second
+	if !testing.expect(t, testkit.await(&h.state, ui.posts_pending, IMPORT_REPLY_LIMIT), "the import worker must queue its reply") do return
+	switch exit {
+	case .Shortcut:
+		host.host_build(h, size, shortcut, 0)
+	case .Back_Button:
+		back := ui.box_find(&h.state, "back")
+		if !testing.expect(t, back != nil) do return
+		settings_fixture_click(h, size, back)
+	case .Close_Window:
+		if !testing.expect(t, platform.request_close(h.win)) do return
+		host.host_frame(h)
+		if !testing.expect(t, platform.is_closed(h.win)) do return
+		app_stop(&app)
+	case .Native_Menu:
+		#if MACOS && #config(TRAME_DARWIN_DESKTOP_TEST, false) {
+			menu_attach(h)
+			if !testing.expect(t, platform.inject_menu_command(h.win, ACTIONS[.Settings].id, 0)) do return
+			host.host_frame(h)
+		}
+	}
+
+	testing.expectf(t, !app.settings_open, "{} in {} must leave Settings", exit, mode)
+	testing.expectf(t, config.string_of(&app.prefs, preference) == editor_value, "{} in {} must commit the edited field", exit, mode)
+	testing.expectf(t, app.settings_page.import_ticket == nil, "{} in {} must cancel the remaining import", exit, mode)
+	_, last := config.user_text(&app.prefs, "fixture.last")
+	testing.expectf(t, !last, "{} must not apply the last import row", exit)
+}
+
+@(private = "file")
+settings_fixture_click :: proc(h: ^host.Host, size: host.Vec2, box: ^ui.Box) {
+	pos := (box.rect.min + box.rect.max) * 0.5
+	host.host_build(h, size, []platform.Event {{kind = .Mouse_Move, .pos},
+			{kind = .Mouse_Press, button = .Left, .pos, buttons = {.Left}},
+			{kind = .Mouse_Release, button = .Left, .pos}}, 0)
+}

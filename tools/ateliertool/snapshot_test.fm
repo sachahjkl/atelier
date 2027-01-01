@@ -33,12 +33,12 @@ Mac_Asset_Fault :: enum {
 fixture_mac_assets :: proc(id: downloads.Product_Id, fault: Mac_Asset_Fault) -> string {
 	// No disk image is materialised. The validator needs only a positive size.
 	DISK_SIZE :: 1
-	pin := downloads.PRODUCTS[id]
+	pin       := downloads.PRODUCTS[id]
 	disk_name := fmt.temp("{}-{}-macos-arm64.dmg", pin.slug, pin.version)
-	checksum_name := fmt.temp("{}.sha256", disk_name)
-	disk_url := downloads.release_url(id, .Disk_Image)
-	checksum_url := downloads.release_url(id, .Checksum)
-	disk_digest := pin.sha256
+	checksum_name  := fmt.temp("{}.sha256", disk_name)
+	disk\   _url   := downloads.release_url(id, .Disk_Image)
+	checksum_url   := downloads.release_url(id, .Checksum)
+	disk_digest    := pin.sha256
 	checksum_state := "uploaded"
 	line := fmt.temp("{}  {}\n", pin.sha256, disk_name)
 	checksum_size := len(line)
@@ -46,7 +46,7 @@ fixture_mac_assets :: proc(id: downloads.Product_Id, fault: Mac_Asset_Fault) -> 
 	switch fault {
 	case .Disk_Name: disk_name = "renamed.dmg"
 	case .Checksum_Name: checksum_name = "renamed.dmg.sha256"
-	// Change the separator and line ending without changing the length.
+		// Change the separator and line ending without changing the length.
 	case .Checksum_Line: line = fmt.temp("{} {}\r\n", pin.sha256, disk_name)
 	case .Checksum_Size: checksum_size += 1
 	case .Disk_Digest: disk_digest = toolbox.sha256_hex(nil)
@@ -57,7 +57,7 @@ fixture_mac_assets :: proc(id: downloads.Product_Id, fault: Mac_Asset_Fault) -> 
 	}
 
 	ASSET_RECORD :: `{{"name":"{}","state":"{}","size":{},"digest":"sha256:{}","browser_download_url":"{}"}}`
-	disk := fmt.temp(ASSET_RECORD, disk_name, "uploaded", DISK_SIZE, disk_digest, disk_url)
+	disk     := fmt.temp(ASSET_RECORD, disk_name, "uploaded", DISK_SIZE, disk_digest, disk_url)
 	checksum := fmt.temp(ASSET_RECORD, checksum_name, checksum_state, checksum_size, toolbox.sha256_hex(transmute([]u8) line), checksum_url)
 	switch fault {
 	case .Missing_Disk: return checksum
@@ -73,15 +73,17 @@ fixture_mac_assets :: proc(id: downloads.Product_Id, fault: Mac_Asset_Fault) -> 
 }
 
 @(private = "file")
-selection_fixture :: proc(test: ^testing.T, fault: Mac_Asset_Fault = .None) -> []Program_Release {
+selection_fixture :: proc(test: ^testing.T, fault: Mac_Asset_Fault = .None, agility_digest := AGILITY_NOTICE.sha256,
+	tower_notices := true) -> []Program_Release {
 	linux   := toolbox.sha256_hex(selection_binary(LINUX_PLATFORM))
 	windows := toolbox.sha256_hex(selection_binary(WINDOWS_PLATFORM))
+	logo    := toolbox.sha256_hex(FIXTURE_LOGO)
 	sources := memory.make_slice(Program_Release, len(PROGRAMS), context.temp_allocator) or_else nil
 
 	for program, index in PROGRAMS {
-		id := downloads.Product_Id(index)
+		id      := downloads.Product_Id(index)
 		version := downloads.PRODUCTS[id].version
-		assets := strings.builder_make(0, context.temp_allocator)
+		assets  := strings.builder_make(0, context.temp_allocator)
 
 		for platform in update.PLATFORMS {
 			name     := update.expected_file_name({name = program.slug}, version, platform, context.temp_allocator)
@@ -99,16 +101,19 @@ selection_fixture :: proc(test: ^testing.T, fault: Mac_Asset_Fault = .None) -> [
 		if id == .Tower {
 			// Use the separate Windows SDK licence digest required by the release check. No licence bytes are read here.
 			NOTICE_NAME :: "LICENSE-Agility-SDK.txt"
-			NOTICE_SHA256 :: "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"
 			// A positive size is sufficient for the separate licence record.
 			NOTICE_SIZE :: 1
-			_ = fmt.write(&assets, `,{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, NOTICE_NAME, NOTICE_SIZE, NOTICE_SHA256)
+			_ = fmt.write(&assets, `,{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, NOTICE_NAME, NOTICE_SIZE, agility_digest)
+			if tower_notices { _ = fmt.write(&assets, ",{}", fixture_metadata(TOWER_THIRD_PARTY_NOTICES, TEST_TOWER_NOTICES)) }
 		}
 		_ = fmt.write(&assets, ",{}", fixture_mac_assets(id, id == .Papier ?fault: .None))
 		source, parsed := parse_program_release(fmt.temp("{}/{}", OWNER, program.repository), program.slug,
 			fmt.temp(`{{"tag_name":"v{}","assets":[{}]}}`, version, strings.to_string(&assets)))
 		testing.expect(test, parsed)
-		sources[index] = source
+		source.tag_object  = FIXTURE_TAG_OBJECT
+		source.commit      = FIXTURE_COMMIT
+		source.logo_sha256 = logo
+		sources[index]     = source
 	}
 
 	return sources
@@ -126,9 +131,9 @@ snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
 	_, short := parse_snapshot(snapshot_text(sources[:len(sources) - 1]))
 	testing.expect(test, !short)
 	// Change one asset only. Its positive size and valid SHA-256 must not make it selectable.
-	papier := downloads.PRODUCTS[.Papier]
-	binary := update.expected_file_name({name = papier.slug}, papier.version, LINUX_PLATFORM, context.temp_allocator)
-	archive_name := fmt.temp("{}.tar.gz", binary)
+	papier        := downloads.PRODUCTS[.Papier]
+	binary        := update.expected_file_name({name = papier.slug}, papier.version, LINUX_PLATFORM, context.temp_allocator)
+	archive_name  := fmt.temp("{}.tar.gz", binary)
 	archive_field := fmt.temp(`"name":"{}"`, archive_name)
 
 	for state in ([]string { `"state":"uploading"`, `"state":"starter"`, `"other":"uploaded"` }) {
@@ -148,7 +153,12 @@ snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
 			{archive_name, "missing.tar.gz"},
 			{archive_field, `"name":""`},
 			{"LICENSE-Agility-SDK.txt", "missing.txt"},
+			{TOWER_THIRD_PARTY_NOTICES, "missing-notices.txt"},
+			{fmt.temp("sha256:{}", toolbox.sha256_hex(transmute([]u8) TEST_TOWER_NOTICES)), ""},
 			{"sha256:", "sha1:"},
+			{`"logo_sha256"`, `"old_logo"`},
+			{`"tag_object"`, `"old_tag_object"`},
+			{`"commit"`, `"old_commit"`},
 		}) {
 		broken, _   := strings.replace_all(text, change.before, change.after, context.temp_allocator)
 		_, accepted := parse_snapshot(broken)
@@ -159,17 +169,17 @@ snapshot_requires_the_complete_ordered_suite :: proc(test: ^testing.T) {
 @(test)
 snapshot_requires_the_pinned_mac_image_and_checksum :: proc(test: ^testing.T) {
 	sources := selection_fixture(test)
-	papier := sources[int(downloads.Product_Id.Papier)]
+	papier  := sources[int(downloads.Product_Id.Papier)]
 	if !testing.expect(test, valid_mac_release(.Papier, papier)) do return
 	// A valid release at the same suite position must still belong to the requested product.
-	tower := sources[int(downloads.Product_Id.Tower)]
+	tower    := sources[int(downloads.Product_Id.Tower)]
 	tower.tag = papier.tag
 	testing.expect(test, !valid_mac_release(.Papier, tower))
 	// Preserve the base and assets to isolate the version check.
 	papier.tag = fmt.temp("v1{}", downloads.PRODUCTS[.Papier].version)
 	testing.expect(test, !valid_mac_release(.Papier, papier))
 	// Even correct asset names and digests cannot authorize a different download base.
-	papier = sources[int(downloads.Product_Id.Papier)]
+	papier      = sources[int(downloads.Product_Id.Papier)]
 	papier.base = strings.trim_prefix(papier.base, "https://")
 	testing.expect(test, !valid_mac_release(.Papier, papier))
 
@@ -203,8 +213,74 @@ fixture_metadata :: proc(name, text: string) -> string {
 	return fmt.temp(`{{"name":"{}","state":"uploaded","size":{},"digest":"sha256:{}"}}`, name, len(text), toolbox.sha256_hex(transmute([]u8) text))
 }
 
+@(test)
+qualification_rejects_an_archive_replaced_under_the_same_tag :: proc(test: ^testing.T) {
+	sources      := selection_fixture(test)
+	directory    := testkit.temp_folder(test, "qualification")
+	qualified    := fmt.temp("{}/qualified.json", directory)
+	current      := fmt.temp("{}/current.json", directory)
+	text         := snapshot_text(sources)
+	archive_name := fmt.temp("papier-{}-windows-x64.zip", downloads.PRODUCTS[.Papier].version)
+	digest       := toolbox.sha256_hex(selection_binary(WINDOWS_PLATFORM))
+	member       := fmt.temp(`"name":"{}","state":"uploaded","size":{},"digest":"sha256:`, archive_name, update.MIN_BINARY)
+	changed, _ := strings.replace_all(text, fmt.temp("{}{}", member, digest),
+		fmt.temp("{}{}", member, toolbox.sha256_hex(nil)), context.temp_allocator)
+	if !testing.expect(test, changed != text) do return
+	testing.expect_value(test, os.write_entire_file(qualified, transmute([]u8) text), os.Error.None)
+	testing.expect_value(test, run_check_snapshot({qualified, qualified}), .Done)
+	testing.expect_value(test, os.write_entire_file(current, transmute([]u8) changed), os.Error.None)
+	_, current_valid := read_snapshot(current)
+	testing.expect(test, current_valid)
+	testing.expect_value(test, run_check_snapshot({current, qualified}), SNAPSHOT_MISMATCH)
+	testing.expect_value(test, os.write_entire_file(current, transmute([]u8) "{"), os.Error.None)
+	testing.expect_value(test, run_check_snapshot({current, qualified}), .Failed)
+}
+
+@(test)
+qualification_rejects_only_the_logo_changed_under_the_same_tag :: proc(test: ^testing.T) {
+	sources   := selection_fixture(test)
+	directory := testkit.temp_folder(test, "qualification-logo")
+	qualified := fmt.temp("{}/qualified.json", directory)
+	current   := fmt.temp("{}/current.json", directory)
+	original  := snapshot_text(sources)
+	testing.expect_value(test, os.write_entire_file(qualified, transmute([]u8) original), os.Error.None)
+	sources[0].logo_sha256 = toolbox.sha256_hex(CHANGED_LOGO)
+	changed := snapshot_text(sources)
+	testing.expect_value(test, os.write_entire_file(current, transmute([]u8) changed), os.Error.None)
+	_, current_valid := read_snapshot(current)
+	testing.expect(test, current_valid)
+	testing.expect_value(test, run_check_snapshot({current, qualified}), SNAPSHOT_MISMATCH)
+}
+
+@(test)
+qualification_rejects_replaced_tag_objects_even_with_identical_logos :: proc(test: ^testing.T) {
+	sources   := selection_fixture(test)
+	directory := testkit.temp_folder(test, "qualification-retag")
+	qualified := fmt.temp("{}/qualified.json", directory)
+	current   := fmt.temp("{}/current.json", directory)
+	original  := snapshot_text(sources)
+	testing.expect_value(test, os.write_entire_file(qualified, transmute([]u8) original), os.Error.None)
+	sources[0].tag_object = "3333333333333333333333333333333333333333"
+	testing.expect_value(test, os.write_entire_file(current, transmute([]u8) snapshot_text(sources)), os.Error.None)
+	testing.expect_value(test, run_check_snapshot({current, qualified}), SNAPSHOT_MISMATCH)
+	sources[0].tag_object = FIXTURE_TAG_OBJECT
+	sources[0].commit     = "4444444444444444444444444444444444444444"
+	testing.expect_value(test, os.write_entire_file(current, transmute([]u8) snapshot_text(sources)), os.Error.None)
+	testing.expect_value(test, run_check_snapshot({current, qualified}), SNAPSHOT_MISMATCH)
+}
+
 @(private = "file")
-Package_Fault :: enum { None, Duplicate, Version, Digest, Size, Contents, Platform, Missing, Oversized }
+Package_Fault :: enum {
+	None, Duplicate, Version, Digest, Size, Contents, Platform, Missing, Oversized,
+	Licence_Undeclared, Licence_Missing, Licence_Blank, Licence_UTF8, Licence_Too_Large,
+	Licence_Total, Agility, Tower_Notices, Tower_Notices_Changed, Logo_Changed, Logo_Missing, Logo_Path,
+	Beside_Changed, Beside_Missing, Beside_Path, Beside_Size, Beside_Duplicate,
+}
+
+@(private = "file") TEST_AGILITY :: "Fixture Agility SDK licence\n"
+@(private = "file") TEST_TOWER_NOTICES :: "Fixture WebView2 notices\n"
+@(private = "file") FIXTURE_LOGO :: #load("../../assets/logo_64.png")
+@(private = "file") CHANGED_LOGO :: #load("../../assets/logo_128.png")
 
 @(private = "file")
 package_fixture :: proc(test: ^testing.T, directory, version, platform: string, sources: []Program_Release, fault: Package_Fault = .None) -> string {
@@ -226,7 +302,7 @@ package_fixture :: proc(test: ^testing.T, directory, version, platform: string, 
 		row := Bundle_Program {
 			slug = program.slug, name = program.name, file = member, version = expected.version,
 			repository = fmt.temp("https://github.com/{}/{}", OWNER, program.repository),
-			sha256 = expected.sha256, size = expected.size,
+			sha256 = expected.sha256, size = expected.size, logo = program_logo_member(program.slug),
 		}
 		if index == 0 {
 			switch fault {
@@ -236,9 +312,73 @@ package_fixture :: proc(test: ^testing.T, directory, version, platform: string, 
 			case .Size: row.size += 1
 			case .Contents: data[len(data) - 1] = 1
 			case .Missing: continue
-			case .None, .Platform, .Oversized:
+			case .None, .Platform, .Oversized, .Licence_Undeclared, .Licence_Missing, .Licence_Blank,
+				.Licence_UTF8, .Licence_Too_Large, .Licence_Total, .Agility, .Tower_Notices, .Tower_Notices_Changed,
+				.Logo_Changed, .Logo_Missing, .Logo_Path, .Beside_Changed, .Beside_Missing, .Beside_Path,
+				.Beside_Size, .Beside_Duplicate:
 			}
 		}
+		if index != 0 || fault != .Logo_Missing {
+			bytes := index == 0 && fault == .Logo_Changed ?CHANGED_LOGO: FIXTURE_LOGO
+			testing.expect_value(test, archive.zip_add(&writer, row.logo, bytes), archive.Error.None)
+		}
+		if index == 0 && fault == .Logo_Path { row.logo = program_logo_member(PROGRAMS[1].slug) }
+		if index == 0 && platform == WINDOWS_PLATFORM {
+			companions := collections.array_make(Bundle_Beside, 2, context.temp_allocator)
+
+			for filename, number in ([]string { "trame_webp.dll", "papier.com" }) {
+				companion := fmt.temp("{}/beside/{}", program.slug, filename)
+				text      := transmute([]u8) "companion"
+				declared  := Bundle_Beside {file = companion, size = i64(len(text)), sha256 = toolbox.sha256_hex(text)}
+				if number == 1 {
+					switch fault {
+					case .Beside_Changed: text = transmute([]u8) "companioN"
+					case .Beside_Path: declared.file = fmt.temp("{}/other/{}", program.slug, filename); companion = declared.file
+					case .Beside_Size: declared.size += 1
+					case .Beside_Duplicate: declared = collections.to_slice(&companions)[0]
+					case:
+					}
+				}
+				_ = collections.append(&companions, declared)
+				if number != 1 || fault != .Beside_Missing {
+					testing.expect_value(test, archive.zip_add(&writer, companion, text), archive.Error.None)
+				}
+			}
+
+			row.beside = collections.to_slice(&companions)
+		}
+		licences := collections.array_make(Bundle_Licence, 3, context.temp_allocator)
+		add_notice :: proc(test: ^testing.T, writer: ^archive.Zip_Writer, licences: ^collections.Array(Bundle_Licence),
+			slug, name, text: string, write := true) {
+			path := fmt.temp("{}/{}", slug, name)
+			_     = collections.append(licences, Bundle_Licence {title = name, file = path})
+			if write { testing.expect_value(test, archive.zip_add(writer, path, transmute([]u8) text), archive.Error.None) }
+		}
+		text := "Fixture MIT licence\r\n"
+		if index == 0 {
+			switch fault {
+			case .Licence_Blank: text = " \t\r\n"
+			case .Licence_UTF8: text = "\xff"
+			case .Licence_Too_Large: text = strings.repeat("a", bundle_format.CATALOGUE_LICENCE_LIMIT + 1, context.temp_allocator) or_else ""
+			case:
+			}
+		}
+		if fault == .Licence_Total {
+			text = strings.repeat("a", bundle_format.CATALOGUE_LICENCE_LIMIT, context.temp_allocator) or_else ""
+		}
+		if index != 0 || fault != .Licence_Undeclared {
+			add_notice(test, &writer, &licences, program.slug, "LICENSE", text, index != 0 || fault != .Licence_Missing)
+		}
+		if program.slug == "tower" {
+			if platform == WINDOWS_PLATFORM {
+				add_notice(test, &writer, &licences, program.slug, AGILITY_NOTICE.name, fault == .Agility ?"Wrong licence\n": TEST_AGILITY)
+			}
+			if fault != .Tower_Notices {
+				notice := fault == .Tower_Notices_Changed ?"Fixture WebView2 notices\r\n": TEST_TOWER_NOTICES
+				add_notice(test, &writer, &licences, program.slug, TOWER_THIRD_PARTY_NOTICES, notice)
+			}
+		}
+		row.licences = collections.to_slice(&licences)
 		_ = collections.append(&rows, row)
 		testing.expect_value(test, archive.zip_add(&writer, member, data), archive.Error.None)
 	}
@@ -263,10 +403,62 @@ package_fixture :: proc(test: ^testing.T, directory, version, platform: string, 
 }
 
 @(test)
+windows_package_requires_every_declared_companion_to_match :: proc(test: ^testing.T) {
+	sources   := selection_fixture(test, agility_digest = toolbox.sha256_hex(transmute([]u8) TEST_AGILITY))
+	directory := testkit.temp_folder(test, "release-companions")
+	version   := "1.0.0"
+	_ = package_fixture(test, directory, version, WINDOWS_PLATFORM, sources)
+	testing.expect(test, check_package_contents(directory, version, WINDOWS_PLATFORM, sources, false))
+
+	for fault in ([]Package_Fault { .Beside_Changed, .Beside_Missing, .Beside_Path, .Beside_Size, .Beside_Duplicate }) {
+		_ = package_fixture(test, directory, version, WINDOWS_PLATFORM, sources, fault)
+		testing.expectf(test, !check_package_contents(directory, version, WINDOWS_PLATFORM, sources, false),
+			"Windows package accepted companion fault {}", int(fault))
+	}
+}
+
+@(test)
+both_platforms_require_the_selected_logo_bytes_and_path :: proc(test: ^testing.T) {
+	sources   := selection_fixture(test, agility_digest = toolbox.sha256_hex(transmute([]u8) TEST_AGILITY))
+	directory := testkit.temp_folder(test, "release-logo")
+
+	for platform in update.PLATFORMS {
+		path        := package_fixture(test, directory, "1.0.0", platform, sources)
+		_, accepted := check_catalogue(path, platform, sources)
+		testing.expect(test, accepted)
+
+		for fault in ([]Package_Fault { .Logo_Changed, .Logo_Missing, .Logo_Path }) {
+			path        = package_fixture(test, directory, "1.0.0", platform, sources, fault)
+			_, accepted = check_catalogue(path, platform, sources)
+			testing.expect(test, !accepted)
+		}
+	}
+}
+
+@(test)
+both_platforms_refuse_a_logo_replaced_after_staging :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-logo")
+	source    := Program_Release {.directory, commit = FIXTURE_COMMIT, logo_sha256 = toolbox.sha256_hex(FIXTURE_LOGO)}
+	cache     := program_logo_cache(source)
+
+	for platform in update.PLATFORMS {
+		header := fmt.temp("{}/host", directory)
+		output := fmt.temp("{}/{}.zip", directory, platform)
+		testing.expect_value(test, os.write_entire_file(header, selection_binary(platform)), os.Error.None)
+		testing.expect_value(test, os.write_entire_file(cache, FIXTURE_LOGO), os.Error.None)
+		logo, ready := fetch_program_logo(PROGRAMS[0], source)
+		if !testing.expect(test, ready) do return
+		testing.expect(test, write_bundle(output, header, "{}", {logo}))
+		testing.expect_value(test, os.write_entire_file(cache, CHANGED_LOGO), os.Error.None)
+		testing.expect(test, !write_bundle(output, header, "{}", {logo}))
+	}
+}
+
+@(test)
 both_packages_must_match_the_snapshot :: proc(test: ^testing.T) {
 	// Atelier has its own version, independent of the selected programs.
 	VERSION :: "1.0.0"
-	sources := selection_fixture(test)
+	sources := selection_fixture(test, agility_digest = toolbox.sha256_hex(transmute([]u8) TEST_AGILITY))
 	linux   := testkit.temp_folder(test, "release-linux")
 	windows := testkit.temp_folder(test, "release-windows")
 	_        = package_fixture(test, linux, VERSION, LINUX_PLATFORM, sources)
@@ -302,6 +494,40 @@ both_packages_must_match_the_snapshot :: proc(test: ^testing.T) {
 }
 
 @(test)
+release_packages_require_readable_and_expected_licences :: proc(test: ^testing.T) {
+	sources   := selection_fixture(test, agility_digest = toolbox.sha256_hex(transmute([]u8) TEST_AGILITY))
+	directory := testkit.temp_folder(test, "release-licences")
+
+	for fault in ([]Package_Fault { .Licence_Undeclared, .Licence_Missing, .Licence_Blank, .Licence_UTF8,
+			.Licence_Too_Large, .Licence_Total, .Agility, .Tower_Notices}) {
+		path        := package_fixture(test, directory, "1.0.0", WINDOWS_PLATFORM, sources, fault)
+		_, accepted := check_catalogue(path, WINDOWS_PLATFORM, sources)
+		testing.expectf(test, !accepted, "release accepted licence fault {}", int(fault))
+	}
+}
+
+@(test)
+tower_notice_must_match_the_public_digest_on_both_platforms :: proc(test: ^testing.T) {
+	agility   := toolbox.sha256_hex(transmute([]u8) TEST_AGILITY)
+	sources   := selection_fixture(test, agility_digest = agility)
+	missing   := selection_fixture(test, agility_digest = agility, tower_notices = false)
+	directory := testkit.temp_folder(test, "tower-release-notice-digest")
+
+	for platform in update.PLATFORMS {
+		path        := package_fixture(test, directory, "1.0.0", platform, sources)
+		_, accepted := check_catalogue(path, platform, sources)
+		testing.expect(test, accepted)
+		// The package still has the same readable notice but the release no longer supplies a digest.
+		_, accepted = check_catalogue(path, platform, missing)
+		testing.expect(test, !accepted)
+
+		path        = package_fixture(test, directory, "1.0.0", platform, sources, .Tower_Notices_Changed)
+		_, accepted = check_catalogue(path, platform, sources)
+		testing.expect(test, !accepted)
+	}
+}
+
+@(test)
 bundle_writer_preserves_output_above_the_manifest_limit :: proc(test: ^testing.T) {
 	directory := testkit.temp_folder(test, "bundle-manifest-limit")
 	path      := fmt.temp("{}/bundle.zip", directory)
@@ -315,4 +541,20 @@ bundle_writer_preserves_output_above_the_manifest_limit :: proc(test: ^testing.T
 	testing.expect(test, !write_bundle(path, "", fmt.temp("{} ", at_limit), nil))
 	after, preserved := toolbox.sha256_file(path)
 	testing.expect(test, preserved && after == before)
+}
+
+@(test)
+bundle_writer_rejects_changed_staged_licences_and_companions :: proc(test: ^testing.T) {
+	directory := testkit.temp_folder(test, "bundle-staged-files")
+	output    := fmt.temp("{}/bundle.zip", directory)
+
+	for member in ([]string { "papier/LICENSE", "papier/beside/papier.com" }) {
+		path  := fmt.temp("{}/staged", directory)
+		text  := transmute([]u8) "original"
+		files := []Bundle_File {{name = member, .path, sha256 = toolbox.sha256_hex(text)}}
+		testing.expect_value(test, os.write_entire_file(path, text), os.Error.None)
+		testing.expect(test, write_bundle(output, "", "{}", files))
+		testing.expect_value(test, os.write_entire_file(path, transmute([]u8) "replaced"), os.Error.None)
+		testing.expect(test, !write_bundle(output, "", "{}", files))
+	}
 }

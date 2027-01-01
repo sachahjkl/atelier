@@ -50,6 +50,9 @@ Atelier opens these links in your browser. You need an internet connection to do
 To list the nine programs from Terminal, run `/Applications/Atelier.app/Contents/MacOS/atelier list`.
 Use `show papier` in place of `list` to see Papier's version, links and expected SHA-256.
 
+To update Atelier, open **Settings → Updates** and select **Check for updates**.
+Install the offered version, then restart Atelier when prompted. Each downloaded program updates itself separately.
+
 ## Install on Linux and Windows
 
 1. Select **Choose programs**. Atelier shows which programs are installed. By default, it selects missing or outdated

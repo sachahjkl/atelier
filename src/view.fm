@@ -144,13 +144,13 @@ title_bar :: proc(app: ^App, em: f32) {
 			ui.spacer(ui.fill())
 		}
 		// (an update to install, coming, or in place: a button before the others; nothing otherwise)
-		if app.updates.updater != nil {
+		if app.updates.updater != nil && (!MACOS || !app.settings_open) {
 			ui.next({height = ui.px(math.round(em * 1.9))})
 			if prefs_page.update_badge(app.updates.updater, proc(user: rawptr) { app_restart((^App)(user)) }, app) != nil { ui.space(ui.CONTROL_GAP) }
 		}
 		if app.settings_open {
 			back := app.mode == .Downloads ?i18n.tr("Back to downloads"): i18n.tr("Back to the steps")
-			if bar_button("###back", lucide.ARROW_LEFT, ui.key_tip(back, { .Escape, {} }), em) { app.settings_open = false }
+			if bar_button("###back", lucide.ARROW_LEFT, ui.key_tip(back, { .Escape, {} }), em) { settings_leave(app) }
 		} else {
 			if bar_button("###palette", lucide.COMMAND, ui.command_tip(ui.palette_command()), em) { palette_show(app) }
 			ui.space(ui.TOOL_GAP)
@@ -320,10 +320,11 @@ programs_view :: proc(app: ^App, em: f32) {
 	if ui.row(.Center, id = "###select") {
 		// (no words before the buttons: the step and the boxes say what to do)
 		ui.spacer(ui.fill())
-		// (the updater checks on its own thread: the button turns meanwhile)
-		checking := app.update_phase == .Checking
-		if ui.button("###check", update_action_label(), lucide.REFRESH_CW, { icon_font = ui.lucide_icons(), quiet = true, disabled = !action_enabled(app, .Check_Updates) && !checking, busy = checking }).clicked { update_check_asked(app) }
-		ui.space(ui.CONTROL_GAP)
+		#if !MACOS {
+			checking := app.update_phase == .Checking
+			if ui.button("###check", i18n.tr("Check for updates"), lucide.REFRESH_CW, { icon_font = ui.lucide_icons(), quiet = true, disabled = !action_enabled(app, .Check_Updates) && !checking, busy = checking }).clicked { update_check_asked(app) }
+			ui.space(ui.CONTROL_GAP)
+		}
 		can := app.known
 		if ui.button("###all", i18n.tr("Select all"), lucide.CHECK, { icon_font = ui.lucide_icons(), quiet = true, disabled = !can }).clicked { select_all(app, true) }
 		ui.space(ui.CONTROL_GAP)

@@ -347,13 +347,19 @@ tower_preserves_common_notices_and_checks_the_separate_licence :: proc(test: ^te
 	directory := testkit.temp_folder(test, "tower-release-notices")
 	path      := fmt.temp("{}/tower.tar.gz", directory)
 	// Tower's inner folder omits the platform suffix.
-	COMMON :: "WebView2 redistribution notices"
+	COMMON :: "WebView2 redistribution notices\n"
 	write_fixture_tar(test, path, []Archive_Fixture_File {
 			{"tower-0.116.0/tower", LINUX_FIXTURE},
 			{"tower-0.116.0/THIRD-PARTY-NOTICES", COMMON},
 		})
-	files        := collections.array_make(Bundle_File, 0, context.temp_allocator)
-	licences, ok := collect_linux_licences(path, "tower", directory, fixture_manifest(LINUX_PLATFORM, LINUX_FIXTURE), &files)
+	files       := collections.array_make(Bundle_File, 0, context.temp_allocator)
+	manifest    := fixture_manifest(LINUX_PLATFORM, LINUX_FIXTURE)
+	_, accepted := collect_linux_licences(path, "tower", directory, manifest, &files)
+	testing.expect(test, !accepted)
+	_, accepted = collect_linux_licences(path, "tower", directory, manifest, &files,
+		toolbox.sha256_hex(transmute([]u8) "WebView2 redistribution notices\r\n"))
+	testing.expect(test, !accepted)
+	licences, ok := collect_linux_licences(path, "tower", directory, manifest, &files, toolbox.sha256_hex(transmute([]u8) COMMON))
 	if !testing.expect(test, ok) do return
 	// Test the staging path with local text and a matching test pin. The real SDK pin must refuse it.
 	NAME :: "LICENSE-Agility-SDK.txt"

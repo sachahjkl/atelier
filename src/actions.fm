@@ -52,7 +52,7 @@ ACTIONS := [Action]ui.Command {
 	.Accept_Install = {id = "accept_install", label = i18n.later("Accept the licences and install"), group = i18n.later("Steps"), icon = lucide.DOWNLOAD, tags = TAGS_ACCEPT_INSTALL[:]},
 	.Retry_Failed = {id = "retry_failed", label = i18n.later("Retry failed installs"), group = i18n.later("Steps"), icon = lucide.ROTATE_CCW, tags = TAGS_RETRY_FAILED[:]},
 	.Settings = {id = "settings", label = i18n.later("Settings"), group = i18n.later("Atelier"), keys = KEYS_SETTINGS[:], icon = lucide.SETTINGS, tags = TAGS_SETTINGS[:], scope = .Window},
-	.Check_Updates = {id = "check_updates", label = MACOS ?i18n.later("View releases"): i18n.later("Check for updates"), group = i18n.later("Atelier"), icon = lucide.REFRESH_CW, tags = TAGS_CHECK_UPDATES[:]},
+	.Check_Updates = {id = "check_updates", label = i18n.later("Check for updates"), group = i18n.later("Atelier"), icon = lucide.REFRESH_CW, tags = TAGS_CHECK_UPDATES[:], scope = MACOS ? .Window: .Page},
 	.Update_Suite = {id = "update_suite", label = i18n.later("Update Atelier"), group = i18n.later("Atelier"), icon = lucide.DOWNLOAD, tags = TAGS_UPDATE_SUITE[:]},
 	.Install_Atelier = {id = "install_atelier", label = i18n.later("Install Atelier…"), group = i18n.later("Atelier"), icon = lucide.PACKAGE_PLUS, tags = TAGS_INSTALL_ATELIER[:]},
 	.Whats_New = {id = "whats_new", label = i18n.later("What's new"), group = i18n.later("Atelier"), icon = lucide.SPARKLES, tags = TAGS_WHATS_NEW[:], scope = .Window},
@@ -116,7 +116,12 @@ action_enabled :: proc(app: ^App, a: Action) -> bool {
 	case .Select_All, .Select_None: return has && current_step(app) == .Programs && app.known
 	case .Accept_Install: return has && current_step(app) == .Licences && licences_ready(app) && chosen_count(app) > 0
 	case .Retry_Failed: return has && retry_possible(app)
-	case .Check_Updates: return MACOS || app.updates.updater != nil
+	case .Check_Updates:
+		if app.updates.updater == nil do return false
+		#if MACOS {
+			return !app.closing && (app.update_phase == .Idle || app.update_phase == .Available)
+		}
+		return true
 	case .Update_Suite: return suite_update_possible(app)
 	case .Install_Atelier: return !app.demo
 	case .Settings, .Whats_New, .About, .Shortcuts, .Quit: return true

@@ -12,6 +12,7 @@ i18n :: #import "trame:i18n"
 prefs_page :: #import "trame:prefs_page"
 testkit :: #import "trame:testkit"
 #import "trame:ui"
+update :: #import "trame:update"
 
 @(test)
 public_downloads_window_offscreen :: proc(t: ^testing.T) {
@@ -97,9 +98,14 @@ public_downloads_window_offscreen :: proc(t: ^testing.T) {
 	host.host_build(h, size, {}, 0)
 	testing.expect(t, app.settings_open && !h.win.test_ready)
 
+	has_updates := false
+
 	for page in settings_options(&app).pages {
-		testing.expect(t, page.category != "programs" && page.category != "update" && page.category != INSTALL_PAGE)
+		testing.expect(t, page.category != "programs" && page.category != INSTALL_PAGE)
+		if page.category == "update" { has_updates = page.build != nil }
 	}
+
+	testing.expect(t, has_updates)
 
 	action_run(&app, .Settings)
 
@@ -110,6 +116,38 @@ public_downloads_window_offscreen :: proc(t: ^testing.T) {
 	testing.expect(t, ui.box_find(&h.state, "downloads", "Téléchargements pour Apple Silicon") != nil)
 	testing.expect(t, ui.box_find(&h.state, "", "Gestionnaire de presse-papiers") != nil)
 	testing.expect(t, ui.box_find(&h.state, "checksum", "Télécharger le fichier SHA-256") != nil)
+}
+
+@(test)
+public_downloads_updater_refuses_a_standalone_executable :: proc(t: ^testing.T) {
+	testing.expect_value(t, update.PLATFORM, update.PLATFORM_MACOS_ARM64)
+	start: host.Program_Start
+	app := App {mode = .Wizard, start = &start}
+	updates_start(&app)
+	if !testing.expect(t, app.updates.updater == nil) do return
+
+	app.mode = .Downloads
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{title = APP_TITLE, size = WINDOW_SIZE, headless = true}, view_build, &app)) do return
+	defer host.host_close(&app.main)
+
+	updates_start(&app)
+	if !testing.expect(t, app.updates.updater != nil) do return
+	defer _ = testkit.run_worker(t, proc(data: rawptr) {
+			app := (^App)(data)
+			updates_finish(app, updates_quiesce(app))
+		}, &app)
+	testing.expect_value(t, app.updates.folder, update.latest_release_folder("sachahjkl/atelier"))
+	testing.expect_value(t, app.updates.mode, update.Auto_Mode.Off)
+	// The test runner is outside any installed app. No network request is needed to refuse an update.
+	if !testing.expect(t, testkit.await(&app, proc(app: ^App) -> bool {
+				return update.status(app.updates.updater).phase == .Administered
+			}, 5 * time.Second)) do return
+	updates_follow(&app)
+	testing.expect(t, !action_enabled(&app, .Check_Updates))
+	testing.expect(t, menu_action(&app, ACTIONS[.Check_Updates].id) == nil)
+	app_restart(&app)
+	testing.expect(t, !start.restart && !app.closing)
 }
 
 @(test)

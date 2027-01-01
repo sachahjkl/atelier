@@ -33,9 +33,10 @@ public_downloads_list_and_show :: proc(t: ^testing.T) {
 	}
 	if !testing.expect_value(t, len(downloads.PRODUCTS), PUBLIC_PRODUCT_COUNT) do return
 	lines: [PUBLIC_PRODUCT_COUNT]string
+
 	for id in downloads.Product_Id {
-		product := downloads.PRODUCTS[id]
-		record := records[int(id)]
+		product       := downloads.PRODUCTS[id]
+		record        := records[int(id)]
 		lines[int(id)] = downloads.list_line(product)
 		testing.expect(t, downloads.find(product.slug) == id)
 		testing.expect_value(t, downloads.release_url(id, .Disk_Image), record.disk_image)
@@ -47,9 +48,11 @@ public_downloads_list_and_show :: proc(t: ^testing.T) {
 			context.temp_allocator) or_else ""
 		testing.expect_value(t, downloads.show_text(id), shown)
 	}
+
 	list := strings.concatenate(lines, context.temp_allocator) or_else ""
 	testing.expect_value(t, list, PUBLIC_DOWNLOAD_LIST)
-	for slug in ([]string {APP_NAME, "one", "two", "missing"}) {
+
+	for slug in ([]string { APP_NAME, "one", "two", "missing" }) {
 		testing.expect(t, downloads.find(slug) == nil)
 	}
 }
@@ -63,10 +66,12 @@ public_downloads_rejects_wizard_actions :: proc(t: ^testing.T) {
 	testing.expect(t, action_enabled(&app, .Next))
 	testing.expect(t, action_enabled(&app, .Install_Atelier))
 	app.mode = .Downloads
+
 	for action in Action {
-		is_window_action := ACTIONS[action].scope == .Window
-		testing.expect_value(t, action_enabled(&app, action), is_window_action)
+		available_without_updater := ACTIONS[action].scope == .Window && action != .Check_Updates
+		testing.expect_value(t, action_enabled(&app, action), available_without_updater)
 	}
+
 	action_run(&app, .Next)
 	testing.expect_value(t, current_step(&app), Step.Welcome)
 }

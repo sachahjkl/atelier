@@ -4,16 +4,25 @@
 #import "std:archive/tar"
 #import "std:collections"
 #import "std:compress/gzip"
+fmt :: #import "std:format"
 #import "std:memory"
 filepath :: #import "std:path"
 #import "std:strings"
 fsx :: #import "trame:fsx"
+toolbox :: #import "trame:toolbox"
 update :: #import "trame:update"
+
+@(private) TOWER_THIRD_PARTY_NOTICES :: "THIRD-PARTY-NOTICES"
 
 // Trame's TAR index replaces earlier entries of the same name. Read every header instead.
 // Both platforms use the Linux manifest here, even when the bundle carries the Windows program.
 @(private)
-collect_linux_licences :: proc(path, slug, directory: string, manifest: update.Manifest, files: ^collections.Array(Bundle_File)) -> (licences: collections.Array(Bundle_Licence), ok: bool) {
+collect_linux_licences :: proc(path, slug, directory: string, manifest: update.Manifest, files: ^collections.Array(Bundle_File),
+	tower_notice_digest := "") -> (licences: collections.Array(Bundle_Licence), ok: bool) {
+	if slug == "tower" && tower_notice_digest == "" {
+		fmt.eprintln("bundle: tower {}: missing release digest for {}", manifest.version, TOWER_THIRD_PARTY_NOTICES)
+		return
+	}
 	// Allow room for the largest supported executable plus documentation, notices and TAR padding.
 	ARCHIVE_LIMIT :: update.MAX_BINARY + (16 << 20)
 	compressed, loaded := fsx.read_all(path, context.allocator, max_size = ARCHIVE_LIMIT)
@@ -25,6 +34,7 @@ collect_linux_licences :: proc(path, slug, directory: string, manifest: update.M
 	reader  := tar.tar_reader_init(data)
 	licences = collections.array_make(Bundle_Licence, 0, context.temp_allocator)
 	found   := false
+	tower_notice_found := false
 
 	for {
 		entry, present, error := tar.tar_reader_next(&reader)
@@ -41,11 +51,24 @@ collect_linux_licences :: proc(path, slug, directory: string, manifest: update.M
 		}
 		upper, _ := strings.to_upper(base, context.temp_allocator)
 		if strings.has_prefix(upper, "README") || strings.has_prefix(upper, "CHANGELOG") do continue
+		if slug == "tower" && base == TOWER_THIRD_PARTY_NOTICES {
+			digest := toolbox.sha256_hex(entry.data)
+			if tower_notice_found || digest != tower_notice_digest {
+				fmt.eprintln("bundle: {}: duplicate or mismatched {} (SHA-256 {}, expected {})",
+					path, TOWER_THIRD_PARTY_NOTICES, digest, tower_notice_digest)
+				return
+			}
+			tower_notice_found = true
+		}
 		if !stage_licence_bytes(entry.data, base, slug, directory, &licences, files) do return
 	}
 
 	// A second TAR after the end marker can hide a duplicate from readers that stop there.
 	for padding in data[reader.cursor:] { if padding != 0 do return }
 
+	if slug == "tower" && !tower_notice_found {
+		fmt.eprintln("bundle: {}: missing {}", path, TOWER_THIRD_PARTY_NOTICES)
+		return
+	}
 	return licences, found && licences.count > 0
 }

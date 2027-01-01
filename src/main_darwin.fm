@@ -3,13 +3,11 @@
 downloads :: #import "downloads"
 fmt :: #import "std:format"
 #import "std:os"
-time :: #import "std:temporal"
 filepath :: #import "std:path"
 cli :: #import "trame:cli"
 config :: #import "trame:config"
 host :: #import "trame:host"
 instance :: #import "trame:instance"
-platform :: #import "trame:platform"
 prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
 tasks :: #import "trame:tasks"
@@ -67,6 +65,7 @@ run_darwin :: proc(arguments: []string) -> int {
 @(private)
 Darwin_Startup :: struct {
 	options:   Run_Options,
+	files:     prefs_page.Program_Files,
 	prefs:     config.Prefs,
 	start:     host.Program_Start,
 	forwarded: bool,
@@ -88,11 +87,7 @@ darwin_app_run :: proc(path: string) -> int {
 		start_context.logger  = startup.start.logger
 	}
 	context = start_context
-	result := app_run(startup.options, &startup.prefs, false)
-	// Only the log flush and local profile cleanup remain after the installer workers finish.
-	log_close_limit :: 10 * time.Second
-	if !platform.run_shutdown(darwin_shutdown, &startup, log_close_limit) do return 1
-	return result
+	return app_run(startup.options, &startup.prefs, &startup.files, false)
 }
 
 @(private)
@@ -112,19 +107,11 @@ darwin_startup :: proc(data: rawptr) {
 }
 
 profile_open :: proc(startup: ^Darwin_Startup) {
-	startup.options.files = prefs_page.program_files(APP_FOLDER, memory = startup.options.bundle != "")
+	startup.files = prefs_page.program_files(APP_FOLDER, memory = startup.options.bundle != "")
 	extras: [][]config.Def
-	if startup.options.mode == .Wizard { extras = {PREF_DEFS[:]} }
-	prefs_page.prefs_open(&startup.prefs, startup.options.files, prefs_page.STANDARD_ALL - {.Update},
+	if startup.options.mode == .Wizard { extras = { PREF_DEFS[:] } }
+	prefs_page.prefs_open(&startup.prefs, startup.files, prefs_page.STANDARD_ALL - {.Update},
 		standard_defaults(), extras, nil)
-}
-
-@(private)
-darwin_shutdown :: proc(data: rawptr) {
-	startup := (^Darwin_Startup)(data)
-	if startup.options.bundle == "" { host.program_end(&startup.start) }
-	prefs_page.program_files_destroy(&startup.options.files)
-	config.prefs_destroy(&startup.prefs)
 }
 
 // A standalone development executable has no implicit catalogue. An application bundle
@@ -154,6 +141,7 @@ window_mode :: proc(explicit, executable: string) -> App_Mode {
 download_command :: proc(slug: string = "") -> int {
 	if slug == "" {
 		for product in downloads.PRODUCTS { process.console_write(downloads.list_line(product)) }
+
 		return 0
 	}
 	if id, found := downloads.find(slug).?; found {

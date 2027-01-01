@@ -99,6 +99,7 @@ App :: struct {
 
 	// the preferences and the settings
 	files:        prefs_page.Program_Files, // the program's config and state files (owned by run)
+	run_files:    ^prefs_page.Program_Files, // nil for window fixtures with borrowed paths
 	prefs:        config.Prefs,
 	prefs_writer: config.User_Writer, // the preferences file, written off the window's thread when they change
 	standard:     prefs_page.Standard_Watch,
@@ -130,7 +131,7 @@ App :: struct {
 	// the suite's updates
 	suite_version: string, // the newer atelier on offer whose programs were asked ("": none; owned)
 	suite_newer:   []Newer_Program, // what it carries that is newer than this copy (owned)
-	suite_asked:   bool, // "Update atelier and the programs": the new copy starts once it is in place
+	suite_asked:   string, // owned: the version whose installation can restart Atelier
 	after_update:  bool, // this run is the new copy (--after-update): its line on the Programs step
 
 	// the debug panels
@@ -173,8 +174,8 @@ app_start_work :: proc(data: rawptr) {
 	startup.ready = true
 }
 
-// app_run takes the registry: it is the App's from now on (`prefs` is left empty).
-app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> int {
+// app_run takes the registry and closes the profile before returning.
+app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, files: ^prefs_page.Program_Files, setup_asked: bool) -> int {
 	app, _ := memory.new(App)
 	defer memory.free(app)
 	the_app = app
@@ -182,7 +183,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	app.batch  = collections.array_make(int, 8, context.allocator)
 	app.asking = collections.array_make(int, 8, context.allocator)
 	app.demo, app.demo_case, app.after_update, app.copied, app.uninstall_row = opts.demo, opts.demo_case, opts.after_update, -1, -1
-	app.files      = opts.files
+	app.files, app.run_files = files^, files
 	app.mode       = opts.mode
 	app.save_prefs = !app.demo && (!MACOS || opts.bundle == "")
 	app.instance_owner = opts.owner
@@ -198,7 +199,7 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	prefs_page.themes_file_init(&app.themes_file, app.files.themes, themes())
 	startup := App_Startup {.app, bundle = opts.bundle}
 	if !tasks.run_startup(app_start_work, &startup) || !startup.ready {
-		app_shutdown_wait(app, nil)
+		app_stop(app)
 		app_free(app)
 		return 1
 	}
@@ -206,12 +207,12 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 	platform.set_app_id(APP_NAME)
 	if !host.host_open(&app.main, &app.shared, { title = APP_TITLE, size = WINDOW_SIZE, integrated_title = !app.settings.system_title }, view_build, app) {
 		log.error("no window")
-		app_shutdown_wait(app, nil)
+		app_stop(app)
 		app_free(app)
 		return 1
 	}
 	h := &app.main
-	ui.set_views(&h.state, &app.views)
+	app_attach_window(app)
 	// (the actions' ids known before the first command_pressed: else a person's key would not act in the first frames;
 	// the programs' "Open" lines are known when their table is made, action handling)
 	actions_keys_init(app)
@@ -278,20 +279,29 @@ app_run :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> i
 
 	for !platform.is_closed(h.win) {
 		host.hosts_wait(hosts)
+		if platform.is_closed(h.win) do break
 		updates_follow(app)
-		if !app.demo {
-			prefs_page.placement_track(&app.placement, &app.prefs, h.win, ui.now_ms())
-			if app.save_prefs {
-				config.user_writer_save(&app.prefs_writer, &app.prefs)
-				if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("Cannot save settings")) }
-			}
-		}
+		if !app.demo { prefs_page.placement_track(&app.placement, &app.prefs, h.win, ui.now_ms()) }
+		app_save_settings(app)
 		if !platform.is_closed(h.win) { host.host_frame(h) }
 	}
 
 	app_stop(app)
 	app_free(app)
 	return app.connection_failed ?1: 0
+}
+
+@(private)
+app_attach_window :: proc(app: ^App) {
+	ui.set_views(&app.main.state, &app.views)
+	if app.save_prefs { _ = prefs_page.user_writer_wake_on(&app.prefs_writer, app.main.win) }
+}
+
+@(private)
+app_save_settings :: proc(app: ^App) {
+	if !app.save_prefs do return
+	config.user_writer_save(&app.prefs_writer, &app.prefs)
+	if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("Cannot save settings")) }
 }
 
 // Read the view state before a host marks the interface thread.
@@ -310,53 +320,84 @@ app_request_close :: proc(app: ^App) {
 }
 
 app_stop :: proc(app: ^App) {
+	deadline := time.monotonic_advance(time.monotonic_now(), app_shutdown_limit())
+	if app_stop_before(app, deadline) do return
+	// Returning from the main entry point could free data that producers still borrow.
+	process.console_error("Atelier could not start shutdown.\n")
+	os.exit(1)
+}
+
+@(private)
+app_stop_before :: proc(app: ^App, deadline: time.Monotonic_Instant) -> bool {
+	if !platform.shutdown_begin(deadline) do return false
+	defer platform.shutdown_end()
+
 	h := &app.main
-	app.closing    = true
-	h.win.on_frame = nil
-	if !app.demo { prefs_page.placement_keep(&app.placement, &app.prefs, h.win) }
-	// Release producers waiting for queue space before closing any view.
-	ui.post_close(&h.state)
-	devtools.stop_begin(app.devtools, &h.state)
-	#if !MACOS { prefs_page.install_end_begin(&app.install) }
 	storage: ui.Storage_Close
-	ui.views_destroy_begin(&app.views, &storage)
-	ui.file_pickers_destroy_begin(&h.state, &storage)
-	palette_destroy(app, &storage)
-	prefs_page.standard_unwatch(&app.standard)
+	shutdown   := App_Shutdown {.app}
+	app.closing = true
+	settings_leave(app)
+	if h.win != nil && !app.demo { prefs_page.placement_keep(&app.placement, &app.prefs, h.win) }
+	host.hosts_withdraw(&app.shared)
+	devtools.stop_begin(app.devtools, h.win != nil ? & h.state: nil)
 
-	app_shutdown_wait(app, &storage)
-
-	for &r, i in app.rows {
-		if r.logo_size != {} && !app.programs[i].own { render.destroy_texture(&app.shared.r, r.logo) }
-		row_destroy(&r)
+	if h.win != nil {
+		#if !MACOS { prefs_page.install_end_begin(&app.install) }
+		ui.views_destroy_begin(&app.views, &storage)
+		ui.file_pickers_destroy_begin(&h.state, &storage)
+		palette_destroy(app, &storage)
+		prefs_page.standard_unwatch(&app.standard)
+		host.host_close_begin(h)
+		shutdown.storage = &storage
 	}
 
-	if app.logo_size != {} { render.destroy_texture(&app.shared.r, app.logo) }
-	host.host_close(h)
+	app_shutdown_run(app_shutdown_work, &shutdown)
+	if h.win != nil {
+		for &r, i in app.rows {
+			if r.logo_size != {} && !app.programs[i].own { render.destroy_texture(&app.shared.r, r.logo) }
+			row_destroy(&r)
+		}
+
+		if app.logo_size != {} { render.destroy_texture(&app.shared.r, app.logo) }
+		host.host_close_finish(h)
+	}
+
+	// The native pump can still run callbacks while the final worker closes the program log.
+	if app.start != nil {
+		closing_context       := context
+		closing_context.logger = {}
+		context = closing_context
+	}
+	app_shutdown_run(app_shutdown_release, &shutdown)
+	return true
 }
 
 @(private = "file")
 App_Shutdown :: struct {
-	app:     ^App,
-	storage: ^ui.Storage_Close, // nil if startup failed before a window opened
+	app:         ^App,
+	storage:     ^ui.Storage_Close, // nil if startup failed before a window opened
+	prefs_saved: bool,
 }
 
-@(private)
-app_shutdown_wait :: proc(app: ^App, storage: ^ui.Storage_Close) {
-	if storage == nil { devtools.stop_begin(app.devtools) }
-	shutdown := App_Shutdown {.app, .storage}
+@(private = "file")
+app_shutdown_limit :: proc() -> time.Duration {
+	filesystem_grace :: 30 * time.Second
 	#if MACOS {
-		if stop_app(app_shutdown_work, &shutdown) do return
+		// A status check and an accepted transaction can both be queued for each row.
+		tool_count :: 1 + INSTALL_TOOL_COUNT
+		program_limit :: tool_count * (TOOL_LIMIT + TOOL_EXIT_LIMIT) + filesystem_grace
+		return CATALOGUE_PROGRAM_LIMIT * program_limit + filesystem_grace
 	} else {
-		if worker := threads.create_and_start_with_data(&shutdown, app_shutdown_work); worker != nil {
-			if !threads.join(worker) {
-				process.console_error("Atelier could not join its shutdown worker.\n")
-				os.exit(1)
-			}
-			threads.destroy(worker)
-			return
-		}
+		// The bundled installers run to completion. Allow for all rows, including Atelier itself.
+		program_limit :: 2 * time.Minute
+		return (bundle_format.CATALOGUE_PROGRAM_LIMIT + 1) * program_limit + filesystem_grace
 	}
+}
+
+@(private = "file")
+app_shutdown_run :: proc(work: proc(data: rawptr), shutdown: ^App_Shutdown) {
+	// The outer watchdog also covers native teardown between these calls.
+	if platform.run_shutdown(work, shutdown) do return
 	// An unstarted worker leaves the caller responsible for live producers and all borrowed data.
 	process.console_error("Atelier could not start its shutdown worker.\n")
 	os.exit(1)
@@ -366,14 +407,20 @@ app_shutdown_wait :: proc(app: ^App, storage: ^ui.Storage_Close) {
 app_shutdown_work :: proc(data: rawptr) {
 	shutdown := (^App_Shutdown)(data)
 	app      := shutdown.app
+	worker_context := context
+	if app.start != nil { worker_context.logger = app.start.logger }
+	context = worker_context
 	devtools.stop_finish(app.devtools)
 	app.devtools = nil
-	#if !MACOS { if shutdown.storage != nil { updates_stop(app) } }
+	last_update := updates_quiesce(app)
 	// Drain all accepted installs and the instance handover before releasing their owners.
 	if !ui.chores_stop(0) {
 		process.console_error("Atelier could not join its chores.\n")
 		os.exit(1)
 	}
+	// The service must stop posting before Host retirement can drain the queue, but still owns the instance name.
+	server := app.instance_service.server
+	instance.serve_closing_begin(server)
 	if shutdown.storage != nil {
 		#if !MACOS {
 			prefs_page.install_end_finish(&app.install)
@@ -388,17 +435,51 @@ app_shutdown_work :: proc(data: rawptr) {
 	} else {
 		ui.views_destroy(&app.views)
 	}
-	if app.save_prefs { config.user_writer_stop(&app.prefs_writer, &app.prefs) }
-	host.instance_serve_stop(&app.instance_service)
-	instance.owner_stop(&app.instance_owner)
-	if shutdown.storage != nil && !ui.post_discard_closed(&app.main.state) {
-		process.console_error("Atelier did not close its post queue.\n")
-		os.exit(1)
+	switch {
+	case !app.save_prefs:
+		shutdown.prefs_saved = true
+	case app.files.prefs == "":
+		// Trame treats an empty path as memory only. The startup version still records the save baseline.
+		shutdown.prefs_saved = app.prefs.user_version == app.prefs_writer.version
+	case:
+		shutdown.prefs_saved = config.user_writer_stop(&app.prefs_writer, &app.prefs)
+	}
+	if shutdown.prefs_saved { updates_finish(app, last_update) }
+	else { log.error("Atelier could not save its final preferences.") }
+
+	if shutdown.storage != nil {
+		for !instance.serve_closing_done(server) { threads.sleep(time.Millisecond) }
+
+		host.host_close_wait(&app.main)
 	}
 	#if !MACOS {
 		for &row in app.rows { row_licences_destroy(&row) }
+	}
+}
 
-		if shutdown.storage != nil { prefs_page.install_launch(&app.install) }
+@(private = "file")
+app_shutdown_release :: proc(data: rawptr) {
+	shutdown := (^App_Shutdown)(data)
+	app      := shutdown.app
+	worker_context := context
+	if app.start != nil { worker_context.logger = app.start.logger }
+	context = worker_context
+	if app.run_files != nil { prefs_page.program_files_destroy(app.run_files) }
+	host.instance_serve_stop(&app.instance_service)
+	instance.owner_stop(&app.instance_owner)
+	#if !MACOS {
+		if shutdown.storage != nil {
+			if !shutdown.prefs_saved {
+				allocator := app.install.allocator.procedure != nil ?app.install.allocator: context.allocator
+				memory.free(app.install.launch, allocator)
+				app.install.launch = ""
+			}
+			prefs_page.install_launch(&app.install)
+		}
+	}
+	if app.start != nil {
+		if !shutdown.prefs_saved { app.start.restart = false }
+		host.program_end(app.start)
 	}
 }
 
@@ -422,6 +503,7 @@ app_free :: proc(app: ^App) {
 	collections.destroy(&app.batch)
 	collections.destroy(&app.asking)
 	memory.free(app.suite_version)
+	memory.free(app.suite_asked)
 	newer_destroy(app.suite_newer)
 	memory.free(app.programs)
 	bundle_destroy(app.bundle)

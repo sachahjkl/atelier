@@ -52,7 +52,8 @@ The signed manifest authenticates the program, including its exact version, name
 digest covers the complete archive, including cached copies and licences outside the program signature.
 Each archive must contain exactly one matching executable. Check duplicate paths before indexing can hide them.
 Tower publishes a standalone Windows program. From 0.116.0 its separate Agility licence must match the release
-digest and the SDK licence pin. The common third-party notices in its Linux archive include WebView2.
+digest and the SDK licence pin. For both installers, the complete third-party notices from the Linux archive
+must match the digest of the separate `THIRD-PARTY-NOTICES` asset in the same release. Keep all original line endings.
 
 The Linux tarball remains the source of the common licences. It supplies every file except the program, README and
 changelog. A Windows bundle also reads licences and notices from the same verified ZIP that supplies the files beside
@@ -96,7 +97,9 @@ which the program loads from its folder) and the console launcher `<slug>.com`. 
 running file when they are there, and does not fail when they are not. So a bundle that carried the `.exe` alone
 installed programs without them: no WebP images, no `<slug>` command in a terminal. The bundle now carries them in
 `<slug>/beside/`, each named in the manifest's `beside` list with its size and SHA-256. The producer checks the
-Windows ZIP against GitHub's asset digest. Extraction checks each companion file before installation.
+Windows ZIP against GitHub's asset digest. The release checker requires each declared companion to be under
+its program's `beside` directory. It checks the complete member against its declared size and SHA-256.
+Extraction checks each companion file again before installation.
 
 Refused: the release's ZIP as the only source of the program. Tower has no Windows ZIP.
 The update manifest stays the single signed name of the program's file.
@@ -109,6 +112,15 @@ Require `uploaded` for every asset at selection, when reading the snapshot and a
 The product list fixes the order, repositories, channels and public keys. A workflow artifact carries the snapshot
 between jobs. Only the release jobs need it. It adds no public download.
 
+Resolve each stable tag through GitHub's API. Require a verified annotated tag with the exact version name and
+a direct commit target. Read the logo by that commit's SHA, because a raw URL by tag can return a cached version.
+Record the tag object, commit and logo SHA-256 in the snapshot. Read the tag ref again after reading its logo.
+A fresh selection compares all three values, even when the logo bytes do not change. Assembly can use cached
+bytes that match the digest. Refuse snapshots that lack any of the three values.
+
+Each selection reads one release, one tag object and two refs per product. Use serial GET requests through
+GitHub CLI so Refresh can use its existing read-only token and a failed request cannot start an unbounded retry.
+
 The selection also binds each stable release to the [public Mac download pins](macos-catalogue.md#public-release-verification).
 The tool checks the two Mac asset records when selecting, loading and rechecking releases. It downloads neither Mac file.
 
@@ -117,12 +129,16 @@ Reject oversized output before opening the destination. An installer must be abl
 The separate macOS catalogue keeps its own budget.
 
 Each producer uses those exact tags and digests. Looking up the latest release independently during assembly can
-give two platforms different versions. Before signing, reopen the finished package and check the nine entries and
-their executable bytes against the snapshot. A standalone local bundle can still resolve its own releases.
+give two platforms different versions or logos. Before signing, reopen the finished package and check the nine
+entries, their executable bytes and their logo bytes against the snapshot. Both installers use the same logo
+path and digest for each program. A standalone local bundle can still resolve its own releases.
 
 Before publication, check both downloaded packages, their external catalogues, checksums and signed updates.
+Read the carried licences in manifest order with the installer's parser and text budgets. A release must declare
+each program's own licence. Recheck staged licences and companion files when writing the ZIP. On Windows, verify
+the separate Atelier Agility licence and Tower's required notices.
 A manual run checks unsigned packages on both platforms. Read the nine stable releases again after checking the
-packages. A different tag or asset requires a new run. GitHub has no atomic transaction across repositories:
+packages and immediately before release creation. GitHub has no atomic transaction across repositories:
 a stable can still change after the last read.
 
 Publish all three platforms in one new release. Read every page of the authenticated release list before creation.
@@ -142,9 +158,15 @@ A push with the workflow token starts neither workflow. An automatic patch tag c
 `ateliertool ship` uses Trame's `prepare_only` option to create the release commit and annotated tag locally.
 The maintainer enables Git signing and pushes only the commit to `master`. The tag starts publication, so it must wait
 for both workflows and the manual Release check of the installers and Apple Silicon DMG on that exact commit.
+Use the creation time of the initial tag run as the deadline, including on retries. The successful manual verification
+job must have completed before that deadline. A later manual check cannot qualify the existing tag run.
 Publish the tested DMG. Rebuilding it at tag time loses the link to the tested app.
 
 Each Release run selects one snapshot against the reviewed pins. Each checkout must match the event commit.
+The successful manual verification on master records the snapshot, the Darwin artifact ID and the DMG digest.
+Tag verification reads that evidence from the exact workflow run and attempt through GitHub Actions. The completion
+time of the verification job orders successful qualifications before the deadline. If any selected release asset
+or the tested Darwin artifact changes, qualify the new selection before pushing its tag.
 Both installer jobs use the same snapshot by ID. An empty ID can make the download action fetch every artifact,
 so validate the IDs before any download. Publication uses the installer and notes IDs from verification.
 Verify the Apple Silicon image before uploading it for publication. Check its digest again before creation.
@@ -390,10 +412,29 @@ Idle -> Reading -> To_Ask -> Asking -> Idle (the answer)
   The lines under the stepper grow the row's height. The toolkit has no size animation: they appear plainly.
 
 Closing the window stops wizard actions. Accepted installs finish even if the window closes before their jobs start.
-The interface closes its post queue first so producers can finish without another build. It detaches shared Setup
-before closing the views that own its dialog. A worker joins the producers, discards pending replies and closes
-detached storage. The window and catalogue stay alive until the worker returns. If Setup asked to launch the installed
-copy, the worker starts it only after releasing the instance.
+After the last frame, the main thread arms one Trame watchdog before detaching views or hiding the Host.
+Admission is also required if startup stopped before the window opened. A refusal leaves the App and its resources
+untouched. A caller that retries uses the same absolute deadline.
+The interface saves the main window placement, then withdraws all Hosts on the Shared so the windows leave the
+screen before any worker wait. Trame closes every post queue before it dismisses native panels. It keeps each
+Host alive for its producers. The interface detaches shared Setup before closing the views that own its dialog.
+It then begins retirement of the main Host. The shutdown worker joins the producers, drains detached storage
+and waits for Host retirement, including detached views.
+The instance stops accepting messages but keeps its name during this wait.
+
+The interface finishes Host retirement while the log and profile still belong to this process. A worker then releases
+the profile and the instance, completes any requested launch and closes the log. Both workers inherit the original
+deadline. The watchdog stays armed during native destruction between workers and ends after the final worker returns.
+Expiry after admission exits with status 124, even if a native destructor has not returned.
+A failed final preferences write prevents both Restart and Setup's launch of the installed copy. Use the writer's final
+result even if the interface already reported a write error.
+An empty preferences path disables Trame's writer. For a profile that requires persistence, compare the current
+user version with the writer's startup version. If they differ, the user's edits have nowhere to go and block relaunch.
+Inspection profiles and demos do not require persistence.
+
+The interface binds the preferences writer to the main window's wake target after startup and before the first
+save. A batch that temporarily exceeds the available buffer can otherwise wait for unrelated input. The writer
+wakes the idle interface when it can retry or when a write fails. The interface consumes each failure notification once.
 
 ## A program like the others
 
@@ -425,6 +466,12 @@ A part that atelier made in its own way would drift from the programs it install
   atelier's folders (`<config>/atelier`...) are not moved: they hold only preferences, and on Linux
   `~/.local/share/atelier` is the install of atelier 0.6.1 and before (below).
   The runtime folder keeps `atelier`: an old and a new copy still meet on the instance's socket. `docs/configuration.md` lists every preference, and a test checks it.
+  Leave the page before hiding it with the Settings command or the title bar's back button. Escape uses Trame's
+  editor-first rule and leaves the page only when the editor does not need the key. A modal over Settings or a
+  jump within Settings keeps the page open. Once window shutdown is admitted, leave Settings before taking the
+  final preferences snapshot. Leaving cancels the rest of an import and commits any valid pending field.
+  A normal save keeps an active import. The Downloads profile omits wizard-only preferences, so applying an edit
+  there must not read the wizard's preselection preference.
 - **The command palette** (Ctrl+K): `ui.Command_Palette` over atelier's actions (the steps, the boxes, the settings, the
   updates, the install of atelier) and the settings (`:`). On the Programs step, "Open <program>" also works for an
   existing installation when Atelier knows its path and it needs no repair. Each command
@@ -482,8 +529,8 @@ versions. Each release checks its selection. The installed Atelier verifies the 
    the manifest cannot be read, the banner names atelier's version alone.
 3. **Update.** "Update atelier and the programs" asks the updater to download, check and put the new file in place
    (`update.install_now`; the updater's rules decide where: the running file, installed or not). Once it is in place,
-   atelier starts its new copy with `--after-update` and ends (`host.restart_after_exit`: trame's `program_end` starts it after the single instance is let go,
-   as for a Restart). When the updater already put it in place by itself, the button restarts at once.
+   atelier closes and starts its new copy with `--after-update`. When the updater already put it in place by itself,
+   the button requests the same restart. Both paths use the normal shutdown and require a successful preferences save.
 4. **After the update.** `--after-update` opens on the Programs step with the line "atelier is up to date: choose what to
    update.". The rows whose installed version is older than the new bundle's are ticked by the usual rule (`Older`).
    The person installs as always, with the question about the programs that run.
@@ -491,6 +538,10 @@ versions. Each release checks its selection. The installed Atelier verifies the 
 The check and install buttons queue requests through Trame. A worker takes the updater's lock so the window can keep
 drawing. An install request names the offer shown in the window. If the offer changes before the worker takes the
 request, the updater rejects it and the person can choose again.
+
+At shutdown, let Trame finish local placement and record the version under its lock. Keep one updater
+reference until the final status is copied. Only a successful install of the requested version can start
+the suite with `--after-update`. The catalogue never delegates an installation of another program to this path.
 
 When atelier is already the latest, the answer to the check is "Everything is up to date" (a toast), and the rows that
 are `Older` already offer "Update from …". When the check fails (offline), the toast says "The updates cannot be
@@ -550,8 +601,8 @@ thread: each act that does is a task, as the buttons' are.
   pictures).
 - `atelier --version`, `atelier --help`.
 
-These installer and updater commands describe Linux and Windows. On macOS, `list` and `show <slug>` read the
-public download pins or a private catalogue. See [macOS distribution and installation](macos-catalogue.md).
+These installer and updater commands describe Linux and Windows. On macOS, the public window updates Atelier itself.
+`list` and `show <slug>` read the public pins or a private catalogue. See [macOS distribution and installation](macos-catalogue.md).
 
 ## The layout
 
@@ -599,17 +650,19 @@ carved lip; that is the toolkit's well, the same as the licences'.
   updated by the settings' Check now.
 
 A tag push must name a signed annotated tag and the source version. Check the tag object again before publication.
-A manual Release run checks both packages without signing or publishing them, even on a tag.
-On master, it also verifies the Apple Silicon artifact for the selected commit.
+A manual Release run on master checks both packages and the Apple Silicon artifact without signing or publishing them.
+Tag publication requires a successful manual Release run on master for the exact commit.
 The final job must use the same verification attempt and the exact package artifacts that passed verification.
-Create one release with the Linux and Windows files, the DMG and its checksum.
+Create one release with the Linux and Windows files, the DMG, its checksum and its signed update manifest.
 
 The site takes its version from the changelog. Trame uses one download list for the modern chooser and the classic links.
 Both pages distinguish the bundled Linux and Windows installers from the Mac catalogue, where each app needs a separate download and manual installation.
-Keep the current site until the release files, the Mac checksum and the Linux and Windows signed updates are public.
+The custom footer uses Trame's origin credit so both versions show it once. The classic home keeps its tagline in the main content.
+Keep the current site until the release files, checksums and signed updates are public.
 Recheck master after Release finishes.
 
 ## File Index
 
 - [macos-catalogue.md](macos-catalogue.md): public downloads, private catalogue and macOS trust boundary.
+- [infrastructure/release-publication.md](infrastructure/release-publication.md): link the signed tag, qualified product snapshot and public installers.
 - [third-party-notices.md](third-party-notices.md): Atelier's executable notices and their inclusion in the Mac package.

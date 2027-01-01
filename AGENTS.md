@@ -34,7 +34,7 @@ Every step is a command of `tools/ateliertool` (`help` lists them). Build it onc
 
 - Keep the Mac download pins in `src/downloads/releases.fm` consistent with `tools/ateliertool/programs.fm`.
   On Linux and Windows, each program installs itself with `--install` and answers `--status` (`trame:setup`).
-  On Mac, the person installs the app in Finder. A local signature cannot approve an automatic installation.
+  On Mac, the person installs each app in Finder. Atelier updates only itself with its signed update manifest.
 - What more than one program needs goes in trame, generic, with its docs, test and changelog fragment; atelier then
   points to the toolkit's new tag.
 - What changed is one fragment in `changelog.d/` (its README), never an edit of `CHANGELOG.md`.

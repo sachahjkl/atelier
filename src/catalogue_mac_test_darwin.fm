@@ -34,7 +34,7 @@ catalogue_uses_the_app_resources_without_reading_the_executable :: proc(t: ^test
 	testing.expect_value(t, os.write_entire_file(packaged, transmute([]u8) INVALID_ZIP), os.Error.None)
 	testing.expect_value(t, window_mode("", executable), App_Mode.Wizard)
 	testing.expect_value(t, run_darwin({"--bundle", packaged, "list"}), CATALOGUE_ERROR_EXIT)
-	digest     := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
+	digest := update.sha256_hex(transmute([]u8) CATALOGUE_FIXTURE_IMAGE, context.temp_allocator)
 	catalogue_fixture(t, packaged, CATALOGUE_PLATFORM, "two", digest, "Second notice")
 
 	resource_path := catalogue_path(executable)
@@ -71,9 +71,9 @@ inspection_does_not_open_the_normal_profile :: proc(t: ^testing.T) {
 
 	normal: Darwin_Startup
 	if !testkit.run_worker(t, proc(data: rawptr) { profile_open((^Darwin_Startup)(data)) }, &normal) do return
-	defer prefs_page.program_files_destroy(&normal.options.files)
+	defer prefs_page.program_files_destroy(&normal.files)
 	defer config.prefs_destroy(&normal.prefs)
-	files       := normal.options.files
+	files       := normal.files
 	home_prefix := strings.concatenate({home, "/"}, temp) or_else ""
 	if !testing.expect(t, home_prefix != "" && strings.has_prefix(files.state_dir, home_prefix)) do return
 	crashes := crash.default_report_dir(APP_FOLDER, temp)
@@ -95,12 +95,13 @@ inspection_does_not_open_the_normal_profile :: proc(t: ^testing.T) {
 	{
 		inspection := Darwin_Startup {options = {bundle = "fixture.zip"}}
 		if !testkit.run_worker(t, darwin_startup, &inspection) do return
-		defer _ = testkit.run_worker(t, darwin_shutdown, &inspection)
+		defer prefs_page.program_files_destroy(&inspection.files)
+		defer config.prefs_destroy(&inspection.prefs)
 		testing.expect(t, !inspection.forwarded && inspection.problem == "" && !inspection.start.session)
 		testing.expect_value(t, crash.report_dir(), previous_report_dir)
-		testing.expect_value(t, inspection.options.files.palette_choices, "")
-		testing.expect_value(t, inspection.options.files.views, "")
-		if !profile_window_fixture(t, inspection.options.files, &inspection.prefs, false) do return
+		testing.expect_value(t, inspection.files.palette_choices, "")
+		testing.expect_value(t, inspection.files.views, "")
+		if !profile_window_fixture(t, inspection.files, &inspection.prefs, false) do return
 	}
 
 	for fixture in ([]struct { path, before: string } {

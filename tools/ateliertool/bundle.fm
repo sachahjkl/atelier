@@ -24,7 +24,7 @@ update :: #import "trame:update"
 DOWNLOADS :: "build/downloads"
 
 // The ZIP writer takes one full member in memory. Cap the size of that buffer.
-@(private = "file")
+@(private)
 BUNDLE_MEMBER_LIMIT :: 1 << 30
 
 Bundle_Licence :: bundle_format.Bundle_Licence
@@ -39,6 +39,7 @@ Bundle_File :: struct {
 	path:     string,
 	mode:     u32,
 	manifest: update.Manifest,
+	sha256:   string,
 }
 
 // `bundle [platform] [--out file]`: build/bundle-<platform>.zip by default.
@@ -76,8 +77,9 @@ make_bundle :: proc(platform, out, host: string, sources: []Program_Release = ni
 		source: Program_Release
 		if len(sources) == 0 {
 			found: bool
-			source, found = latest_program_release(fmt.temp("{}/{}", OWNER, p.repository), p.slug)
-			if !found do return false
+			repository   := fmt.temp("{}/{}", OWNER, p.repository)
+			source, found = latest_program_release(repository, p.slug)
+			if !found || !select_program_logo(repository, &source) do return false
 		} else {
 			source = sources[index]
 		}
@@ -114,7 +116,11 @@ write_bundle :: proc(out, host, text: string, files: []Bundle_File) -> bool {
 		fmt.eprintln("bundle: {}: {}", out, int(err))
 		return false
 	}
-	archive.zip_add(&w, bundle_format.MANIFEST, transmute([]u8) text)
+	if error := archive.zip_add(&w, bundle_format.MANIFEST, transmute([]u8) text); error != .None {
+		fmt.eprintln("bundle: {} cannot be added to {}", bundle_format.MANIFEST, out)
+		archive.zip_end(&w)
+		return false
+	}
 
 	for f in files {
 		data, rok := fsx.read_all(f.path, context.allocator, max_size = BUNDLE_MEMBER_LIMIT)
@@ -130,8 +136,19 @@ write_bundle :: proc(out, host, text: string, files: []Bundle_File) -> bool {
 			archive.zip_end(&w)
 			return false
 		}
-		archive.zip_add(&w, f.name, data, f.mode)
+		if f.sha256 != "" && toolbox.sha256_hex(data) != f.sha256 {
+			fmt.eprintln("bundle: {} changed after staging", f.path)
+			memory.free(data, context.allocator)
+			archive.zip_end(&w)
+			return false
+		}
+		error := archive.zip_add(&w, f.name, data, f.mode)
 		memory.free(data, context.allocator)
+		if error != .None {
+			fmt.eprintln("bundle: {} cannot be added to {}", f.name, out)
+			archive.zip_end(&w)
+			return false
+		}
 	}
 
 	if err := archive.zip_end(&w); err != .None {
@@ -177,15 +194,15 @@ fetch_program :: proc(p: Suite_Program, platform: string, source: Program_Releas
 	file     := fmt.temp("{}/{}", p.slug, exe_name)
 	_         = collections.append(files, Bundle_File {name = file, path = program, mode = 0o755, manifest = release})
 
-	logo := fmt.temp("{}/logo.png", dir)
-	if !download(fmt.temp("https://raw.githubusercontent.com/{}/{}/assets/logo_64.png", repo, source.tag), logo) { return }
-	_ = collections.append(files, Bundle_File {name = fmt.temp("{}/logo.png", p.slug), path = logo, mode = 0o644})
+	logo := fetch_program_logo(p, source) or { return }
+	if collections.append(files, logo) != .None do return
 
 	path, downloaded := fetch_asset(source, fmt.temp("{}.tar.gz", linux.file))
 	if !downloaded do return
-	licences, licences_ok := collect_linux_licences(path, p.slug, dir, linux, files)
+	licences, licences_ok := collect_linux_licences(path, p.slug, dir, linux, files,
+		asset_digest(source.assets, TOWER_THIRD_PARTY_NOTICES))
 	if !licences_ok {
-		fmt.eprintln("bundle: {}: invalid Linux archive or executable", path)
+		fmt.eprintln("bundle: {}: invalid Linux archive, executable or licences", path)
 		return
 	}
 	beside: []Bundle_Beside
@@ -209,7 +226,7 @@ fetch_program :: proc(p: Suite_Program, platform: string, source: Program_Releas
 	entry = {
 		slug = p.slug, name = p.name, tagline = p.tagline, version = release.version,
 		repository = fmt.temp("https://github.com/{}", repo), site = p.site,
-		.file, size = release.size, sha256 = release.sha256, logo = fmt.temp("{}/logo.png", p.slug),
+		.file, size = release.size, sha256 = release.sha256, logo = logo.name,
 		licences = licence_items, .beside,
 	}
 	return entry, true
@@ -263,9 +280,11 @@ collect_windows_assets :: proc(path, slug, directory: string, manifest: update.M
 		data, problem := archive.read(&index, entry.name, limit = BUNDLE_MEMBER_LIMIT)
 		if problem != .None do return
 		defer memory.free(data, context.allocator)
-		added, staged := stage_bundle_bytes(data, name, output, files)
+		digest, staged := stage_bundle_bytes(data, name, output, files)
 		if !staged do return
-		if added { _ = collections.append(&list, Bundle_Beside { file = name, size = i64(len(data)), sha256 = toolbox.sha256_hex(data) }) }
+		if digest != "" {
+			if collections.append(&list, Bundle_Beside { file = name, size = i64(len(data)), sha256 = digest }) != .None do return
+		}
 	}
 
 	return collections.to_slice(&list), true
@@ -284,26 +303,26 @@ stage_licence :: proc(index: ^archive.Index, member, base_name, slug, directory:
 stage_licence_bytes :: proc(data: []u8, base_name, slug, directory: string, licences: ^collections.Array(Bundle_Licence), files: ^collections.Array(Bundle_File), title := "") -> bool {
 	if len(data) == 0 || len(data) > bundle_format.CATALOGUE_LICENCE_LIMIT do return false
 	if base_name == "" || base_name == "." || base_name == ".." || strings.contains(base_name, "\\") || strings.contains(base_name, ":") do return false
-	output    := fmt.temp("{}/licences/{}", directory, base_name)
-	name      := fmt.temp("{}/{}", slug, base_name)
-	added, ok := stage_bundle_bytes(data, name, output, files)
-	if added {
+	output     := fmt.temp("{}/licences/{}", directory, base_name)
+	name       := fmt.temp("{}/{}", slug, base_name)
+	digest, ok := stage_bundle_bytes(data, name, output, files)
+	if digest != "" {
 		heading := title != "" ?title: licence_title(base_name, string(data))
 		// A heading can be a slice of the archive buffer, which the caller releases.
 		kept := strings.clone(heading, context.temp_allocator) or { return false }
-		_     = collections.append(licences, Bundle_Licence {title = kept, file = name})
+		if collections.append(licences, Bundle_Licence { title = kept, file = name }) != .None do return false
 	}
 	return ok
 }
 
 @(private = "file")
-stage_bundle_bytes :: proc(data: []u8, name, output: string, files: ^collections.Array(Bundle_File)) -> (added, ok: bool) {
+stage_bundle_bytes :: proc(data: []u8, name, output: string, files: ^collections.Array(Bundle_File)) -> (digest: string, ok: bool) {
 	for file in collections.to_slice(files) {
 		if !strings.equal_fold(file.name, name) do continue
 		existing, read_ok := fsx.read_all(file.path, context.allocator, max_size = BUNDLE_MEMBER_LIMIT)
 		if !read_ok do return
 		defer memory.free(existing, context.allocator)
-		if memory.bytes_equal(existing, data) do return false, true
+		if memory.bytes_equal(existing, data) do return "", true
 		fmt.eprintln("bundle: {} conflicts with {}", name, file.path)
 		return
 	}
@@ -313,8 +332,9 @@ stage_bundle_bytes :: proc(data: []u8, name, output: string, files: ^collections
 		fmt.eprintln("bundle: {} cannot be written", output)
 		return
 	}
-	_ = collections.append(files, Bundle_File {.name, path = output, mode = 0o644})
-	return true, true
+	checksum := toolbox.sha256_hex(data)
+	if collections.append(files, Bundle_File { .name, path = output, mode = 0o644, sha256 = checksum }) != .None do return
+	return checksum, true
 }
 
 // What a licence file is to a reader. The program's own (LICENSE): its first line ("MIT License"). Another: what it is
@@ -360,13 +380,4 @@ latest_tag :: proc(repo: string) -> (tag: string, ok: bool) {
 	out, code := toolbox.capture({"gh", "release", "view", "--repo", repo, "--json", "tagName", "--jq", ".tagName"})
 	tag        = strings.trim_space(out)
 	return tag, code == 0 && tag != ""
-}
-
-// Logos have no release digest.
-@(private = "file")
-download :: proc(url, path: string) -> bool {
-	_ = os.make_directory_all(filepath.parent(path))
-	if toolbox.run({ "curl", "-fsSL", "--retry", "5", "--retry-delay", "5", "-o", path, url }) { return true }
-	fmt.eprintln("bundle: {} cannot be downloaded", url)
-	return false
 }

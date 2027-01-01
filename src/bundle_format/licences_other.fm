@@ -1,0 +1,77 @@
+#+build !darwin
+#module bundle_format
+
+#import "std:encoding/json"
+#import "std:memory"
+#import "std:strings"
+#import "std:text/utf8"
+archive :: #import "trame:archive"
+
+licence_declarations :: proc(row: json.Value, allocator: Allocator) -> (licences: []Bundle_Licence, ok: bool) {
+	declared, present := json.get(row, "licences")
+	if !present do return nil, true
+	array, valid := declared.(json.Array)
+	if !valid || json.array_len(&array) > CATALOGUE_LICENCE_COUNT_LIMIT do return
+
+	for declaration in json.array_slice(&array) {
+		title := json.text(declaration, "title")
+		file  := json.text(declaration, "file")
+		if strings.trim_space(file) == "" || strings.trim_space(title) == "" ||
+		!utf8.is_valid_string(title, reject_controls = true) do return
+	}
+
+	licences = memory.make_slice(Bundle_Licence, json.array_len(&array), allocator) or { return }
+
+	for declaration, index in json.array_slice(&array) {
+		licences[index] = {title = json.text(declaration, "title"), file = json.text(declaration, "file")}
+	}
+
+	return licences, true
+}
+
+// Pass a separate budget for embedded notices. The reader retains the original text bytes.
+read_licence_texts :: proc(index: ^archive.Index, declarations: []Bundle_Licence, remaining: ^i64,
+	embedded: []string = nil) -> (texts: []string, failed_notice: Maybe(int), ok: bool) {
+	count := len(declarations)
+	if count > CATALOGUE_LICENCE_COUNT_LIMIT || (index == nil && len(embedded) != count) do return
+	if count == 0 do return nil, nil, true
+	program\ _remaining := i64(CATALOGUE_PROGRAM_LICENCE_LIMIT)
+	bundle\  _remaining := remaining^
+
+	for licence, position in declarations {
+		size: i64
+		if index == nil {
+			size = i64(len(embedded[position]))
+		} else {
+			source := archive.find(index, licence.file)
+			if source == nil || source.dir || source.packed <= 0 || source.packed > CATALOGUE_LICENCE_LIMIT {
+				return nil, position, false
+			}
+			size = source.size
+		}
+		if !catalogue_reserve_licence(size, &program_remaining, &bundle_remaining) do return nil, position, false
+	}
+
+	loaded := memory.make_slice(string, count) or { return }
+	defer if !ok { free_licence_texts(loaded) }
+
+	for &text, position in loaded {
+		if index == nil {
+			text = strings.clone(embedded[position]) or { return }
+		} else {
+			data, problem := archive.read(index, declarations[position].file, CATALOGUE_LICENCE_LIMIT)
+			text = string(data)
+			if problem != .None do return nil, position, false
+		}
+		if !catalogue_licence_ok(text) do return nil, position, false
+	}
+
+	remaining^ = bundle_remaining
+	return loaded, nil, true
+}
+
+free_licence_texts :: proc(texts: []string) {
+	for text in texts { memory.free(text) }
+
+	memory.free(texts)
+}

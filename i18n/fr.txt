@@ -31,9 +31,6 @@ fr Réglages
 en Atelier
 fr Atelier
 
-en View releases
-fr Voir les versions
-
 en Check for updates
 fr Rechercher des mises à jour
 
@@ -559,3 +556,12 @@ fr L’installation des programmes est indisponible. Vous pouvez consulter les p
 
 en When installation is available, approved programs go in Applications → Froment Software in your home folder.
 fr Quand l’installation est disponible, les programmes approuvés sont installés dans Applications → Froment Software, dans votre dossier personnel.
+
+en View releases
+fr Voir les versions
+
+en Cannot start the updater.
+fr Impossible de démarrer la mise à jour.
+
+en Install Atelier in an Applications folder you can write to.
+fr Installez Atelier dans un dossier Applications où vous pouvez écrire.

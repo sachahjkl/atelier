@@ -104,8 +104,7 @@ run :: proc(all_args: []string) -> int {
 	if opts.after_update && !step_asked { opts.step = .Programs }
 	files := prefs_page.program_files(APP_FOLDER, memory = opts.demo)
 	defer prefs_page.program_files_destroy(&files)
-	opts.files = files
-	defs      := [1][]config.Def {PREF_DEFS[:]}
+	defs := [1][]config.Def {PREF_DEFS[:]}
 	prefs: config.Prefs
 	rest, problems := prefs_page.prefs_open(&prefs, files, prefs_page.STANDARD_ALL, standard_defaults(), defs, collections.to_slice(&args))
 	defer config.prefs_destroy(&prefs)
@@ -120,7 +119,7 @@ run :: proc(all_args: []string) -> int {
 	verb := len(words) > 0 ?words[0]: ""
 	switch verb {
 	case "":
-		return app_run_kept(opts, &prefs, cmd == .Setup)
+		return app_run_kept(opts, &prefs, &files, cmd == .Setup)
 	case "list":
 		if len(words) > 1 do break
 		return list_run(opts.bundle)
@@ -498,7 +497,7 @@ indent :: proc(text: string) -> string {
 // bar and the log of the next start say. Nothing is sent anywhere. One atelier at a time: a second start hands its
 // launcher's token to the first, whose window comes to the front, and ends (the demo owns nothing: its pictures run
 // beside a real atelier).
-app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool) -> int {
+app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, files: ^prefs_page.Program_Files, setup_asked: bool) -> int {
 	o := opts
 	if !o.demo {
 		message := instance.launch_encode({token = platform.activation_token_from_env(context.temp_allocator)})
@@ -507,13 +506,12 @@ app_run_kept :: proc(opts: Run_Options, prefs: ^config.Prefs, setup_asked: bool)
 		if outcome == .Forwarded do return 0
 	}
 	// (the files keep the technical name; their folders are the vendor's)
-	p := host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
-	defer host.program_end(&p)
+	p         := host.program_start({name = APP_NAME, folder = APP_FOLDER, version = APP_VERSION})
 	ctx       := context
 	ctx.logger = p.logger
 	context    = ctx
 	o.start    = &p
-	return app_run(o, prefs, setup_asked)
+	return app_run(o, prefs, files, setup_asked)
 }
 
 // `atelier prefs`: each preference, its value, and what it does.

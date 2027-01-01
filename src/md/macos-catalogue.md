@@ -67,6 +67,8 @@ application, editing and window commands. A queued step command expires when its
 The downloads view has no Go menu or wizard commands. It sends link requests through a worker and reports refusals.
 The wizard Host delivers each menu choice between complete builds. Earlier input can open Settings or change the wizard
 step before the choice runs. Later input sees the action's result. An accepted close retires the remaining menu choices.
+The native Settings command must commit the focused field and cancel an unfinished import just like the Back button.
+Test this path on macOS because headless keyboard input alone does not dispatch an AppKit menu choice.
 The loop closes the Host after delivery returns.
 The licence view builds one page of the expanded notice.
 
@@ -79,18 +81,33 @@ chore either transfers the instance owner to the service or leaves it for shutdo
 Keep the instance service independent of DevTools. An inspection session owns no instance service and still needs
 the same window capture and shutdown path.
 
-Trame's shutdown pump lets AppKit deliver native completions without dispatching more wizard actions. Its independent
-deadline covers the whole worker, including joins and storage writes. Budget for a full catalogue of transactions at
-the install tool timeout and reap limit, with time for filesystem work. This covers queued jobs without relying on
-their running in parallel. On timeout, Trame exits before it releases storage that a worker still uses.
+### Interface shutdown
 
-The program log outlives the window and its workers. Close the log and free the profile paths in a second
-shutdown call. This phase only has local files to close. Give it a separate deadline and report a failed launch
-of its worker as an unsuccessful exit. An unbounded join here can hang even after the wizard has closed.
+The [shared shutdown](README.md#the-steps-of-the-window) withdraws all windows on the main thread after the last
+frame. The native pump can then complete platform work without building another frame.
 
-The Linux and Windows updater replaces an executable. It cannot replace a signed application bundle. macOS uses a
-new signed Atelier package as the source of new program versions. It offers the release page instead of running the
-single-executable updater. The Installation page explains the application-bundle destination and trust decisions.
+One Trame deadline covers the shutdown worker, including local installs, the last profile write and the log close.
+Keep the window and worker inputs alive until the worker returns. A startup that never opened a window uses the
+same deadline. Budget for a full Mac catalogue at the install tool timeout and reap limit, with time for local
+filesystem work. On expiry, Trame exits while the worker still owns its inputs.
+
+Stop Atelier's updater before draining the chores. Do not join the network thread. Trame controls active placement
+and its atomic replacement. On Linux and Windows, preserve the installed version even if the updater publishes it
+after the last frame. Restart only for the exact install the person requested. Release the instance before restarting.
+The unsigned suite manifest only informs the banner. Its fetch owns its inputs and an independent post link, so
+shutdown can discard the result without joining the fetch. The fetch never borrows the catalogue, window or log.
+
+### Atelier updates on macOS
+
+The public Downloads window checks Atelier's own update feed on request. The private catalogue and its inspection
+profile have no updater. The nine product rows keep their separate download links and do not use Atelier's update key.
+Check for updates is a window command. It stays disabled when there is no updater.
+
+The Mac updater authenticates Atelier's DMG with Atelier's existing manifest key. Trame checks the installation and
+replaces the full application bundle on a worker. An installed update only takes effect when the person restarts
+Atelier. Release the instance before opening the same installed app through LaunchServices. Do not start its inner
+executable or request a handoff. An installation does not require Developer ID, and the updater does not change
+quarantine or grant Gatekeeper approval.
 
 ## Approved installation
 
@@ -119,9 +136,8 @@ Atelier keeps the staging directory and reports its path. A recursive cleanup st
 is gone. Removal rechecks the identity before using Trash. It restores the app to a vacant destination if Trash
 fails. Atelier refuses to change an open application. A person can close it and retry.
 
-Atelier itself uses the standard Finder installation from its signed disk image. Trame's executable installer and
-updater cannot install or replace the signed outer application bundle. The Installation settings page gives the Finder
-instructions and opens release information. It does not expose the executable setup choices.
+The first installation of Atelier still uses Finder. Its updater handles later installs of Atelier only.
+The private catalogue's Installation settings give the Finder instructions and link to release information.
 
 ## Local production
 
@@ -159,8 +175,9 @@ exercising the real replacement and rollback code. It checks signatures, status 
 approval or modifying system trust settings. These fixtures never enter the CI package.
 Check layout, signature and version on the source, mounted app and detached copy. Test that a valid signature
 fails a different inline requirement. Report native signature errors only for these synthetic apps.
-The shutdown fixture closes an offscreen wizard with a queued reply and an accepted chore. It checks that shutdown
-discards the replies while the window state is alive and saves the open view before returning.
+The shutdown fixture closes an offscreen wizard with an accepted chore and a reply queued on a detached view.
+It checks that shutdown withdraws both windows, discards the replies before destruction and saves the view state.
+The offscreen preferences fixture checks that a large settings batch resumes without input and saves before shutdown.
 Also close a prepared server before a window exists. Run file fixtures on workers because a previous
 offscreen window can leave the test runner marked as the interface thread.
 Developer ID, Gatekeeper acceptance, notarization and redistribution rights need separate review.
@@ -179,3 +196,7 @@ Use the source commit's download pins as the reference for the CLI. Require exac
 check each program's release URL, checksum URL and digest. Verify the app version against the same source commit.
 The installed launch test observes the downloads window with a fresh profile. The window capture and disk
 image are separate artifacts, so the public release can take only the disk image from a successful build.
+
+The manual Release run on the exact source commit checks the tested Apple Silicon DMG without signing it.
+Tag publication uses that commit's verified Darwin push artifact. After verification, the signing step creates and
+checks the Darwin update manifest against the staged DMG. Publication verifies it again with Atelier's public key.

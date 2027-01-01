@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag_object:
+        description: Full object ID of the local signed annotated tag
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -26,12 +31,13 @@ jobs:
     permissions:
       contents: read
       actions: read
-      checks: read
     outputs:
       snapshot: ${{ steps.upload.outputs.artifact-id }}
       commit: ${{ steps.version.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
       tag-object: ${{ steps.version.outputs.tag-object }}
+      darwin-artifact: ${{ steps.qualification.outputs.darwin-artifact }}
+      macos-digest: ${{ steps.qualification.outputs.macos-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +48,7 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          MANUAL_TAG_OBJECT: ${{ inputs.tag_object }}
         shell: bash
         run: |
           version=$(sed -n 's/^APP_VERSION :: "\([^"]*\)"$/\1/p' src/main.fm)
@@ -51,7 +58,14 @@ jobs:
           test "$commit" = "$GITHUB_SHA"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ -z "$TAG" ]]; then exit 0; fi
+          if [[ -z "$TAG" ]]; then
+            if [[ ! "$MANUAL_TAG_OBJECT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "The tag_object input must be the full lowercase object ID of the signed annotated tag." >&2
+              exit 1
+            fi
+            echo "tag-object=$MANUAL_TAG_OBJECT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           test "$TAG" = "v$version"
           object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
           [[ "$object" =~ ^[0-9a-f]{40}$ ]]
@@ -61,8 +75,79 @@ jobs:
           test "$signed" = "$TAG"$'\ttrue\tcommit\t'"$GITHUB_SHA"
           echo "tag-object=$object" >> "$GITHUB_OUTPUT"
 
-      - uses: ./ext/trame/.github/actions/require-branch-ci
+      - name: Require Linux and Windows branch CI before the initial tag run
+        id: deadline
         if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_COMMIT: ${{ steps.version.outputs.commit }}
+        shell: bash
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          # A rerun has the same run ID. Read the initial attempt for its deadline.
+          initial=$(
+            gh api "$actions/runs/$GITHUB_RUN_ID/attempts/1" |
+              jq -cer --argjson id "$GITHUB_RUN_ID" --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" \
+                --arg tag "$TAG" '
+                  select(.id == $id and .run_attempt == 1 and .event == "push" and .head_sha == $commit
+                    and .head_branch == $tag and .path == ".github/workflows/release.yml"
+                    and .repository.full_name == $repository and .head_repository.full_name == $repository
+                    and (.repository.id | type == "number" and . > 0) and .head_repository.id == .repository.id) |
+                  {cutoff: (.created_at | fromdateiso8601), repository_id: .repository.id}
+                '
+          )
+          candidates=$(
+            gh api "$actions/workflows/ci.yml/runs?event=push&branch=master&head_sha=$SELECTED_COMMIT&per_page=100" --paginate --slurp |
+              jq -r --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" --argjson initial "$initial" '
+                def positive_integer: type == "number" and . > 0 and . == floor;
+                if length == 0 or any(.[]; (.workflow_runs | type) != "array")
+                then error("Invalid branch CI run list")
+                else .[].workflow_runs[] end |
+                select(.event == "push" and .head_branch == "master" and .head_sha == $commit
+                  and .path == ".github/workflows/ci.yml"
+                  and .repository.full_name == $repository and .head_repository.full_name == $repository
+                  and .repository.id == $initial.repository_id and .head_repository.id == $initial.repository_id
+                  and (.id | positive_integer) and (.run_attempt | positive_integer)
+                  and (.created_at | fromdateiso8601) < $initial.cutoff) |
+                [.id, .run_attempt] | @tsv
+              '
+          )
+          while IFS=$'\t' read -r run_id attempt; do
+            [[ -n "$run_id" ]] || continue
+            for (( ; attempt > 0; attempt-- )); do
+              candidate=$(
+                gh api "$actions/runs/$run_id/attempts/$attempt" |
+                  jq -c --argjson id "$run_id" --argjson attempt "$attempt" --argjson initial "$initial" \
+                    --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" '
+                      select(.id == $id and .run_attempt == $attempt
+                        and .event == "push" and .head_branch == "master" and .head_sha == $commit
+                        and .path == ".github/workflows/ci.yml"
+                        and .repository.full_name == $repository and .head_repository.full_name == $repository
+                        and .repository.id == $initial.repository_id and .head_repository.id == $initial.repository_id
+                        and .status == "completed" and .conclusion == "success"
+                        and (.run_started_at | fromdateiso8601) < $initial.cutoff)
+                    '
+              )
+              [[ -n "$candidate" ]] || continue
+              if gh api "$actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" |
+                jq -e --argjson id "$run_id" --argjson attempt "$attempt" --argjson initial "$initial" \
+                  --arg commit "$SELECTED_COMMIT" '
+                    def verified:
+                      .run_id == $id and (.run_attempt == null or .run_attempt == $attempt)
+                      and .head_sha == $commit and .status == "completed" and .conclusion == "success"
+                      and (.completed_at | fromdateiso8601) < $initial.cutoff;
+                    (.jobs | type) == "array" and .total_count == (.jobs | length)
+                      and ([.jobs[] | select(.name == "Linux x64" or .name == "Windows x64")]
+                        | map(.name) | sort) == ["Linux x64", "Windows x64"]
+                      and all(.jobs[] | select(.name == "Linux x64" or .name == "Windows x64"); verified)
+                  ' > /dev/null; then
+                echo "initial=$initial" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          done <<< "$candidates"
+          echo "Both master CI jobs must succeed for $SELECTED_COMMIT before the initial tag run." >&2
+          exit 1
 
       - &setup-nix
         uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
@@ -81,6 +166,156 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./build/ateliertool snapshot build/snapshot.json
 
+      - name: Require the qualified snapshot for this commit
+        id: qualification
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_COMMIT: ${{ steps.version.outputs.commit }}
+          TAG_OBJECT: ${{ steps.version.outputs.tag-object }}
+          INITIAL: ${{ steps.deadline.outputs.initial }}
+        shell: bash
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          initial=${INITIAL:?Missing initial tag deadline}
+          qualified_runs() {
+            local candidates run_id attempt candidate job
+            candidates=$(
+              gh api "$actions/workflows/release.yml/runs?event=workflow_dispatch&branch=master&head_sha=$SELECTED_COMMIT&per_page=100" --paginate --slurp |
+                jq -r --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" --argjson initial "$initial" '
+                  def positive_integer: type == "number" and . > 0 and . == floor;
+                  if length == 0 or any(.[]; (.workflow_runs | type) != "array")
+                  then error("Invalid manual workflow run list")
+                  else .[].workflow_runs[] end |
+                  select(.event == "workflow_dispatch" and .head_branch == "master" and .head_sha == $commit
+                    and .path == ".github/workflows/release.yml"
+                    and .repository.full_name == $repository and .head_repository.full_name == $repository
+                    and .repository.id == $initial.repository_id and .head_repository.id == $initial.repository_id
+                    and (.id | positive_integer) and (.run_attempt | positive_integer)
+                    and (.created_at | fromdateiso8601) < $initial.cutoff) |
+                  [.id, .run_attempt] | @tsv
+                '
+            ) || return 1
+            while IFS=$'\t' read -r run_id attempt; do
+              [[ -n "$run_id" ]] || continue
+              # A later manual retry does not erase a successful earlier attempt.
+              for (( ; attempt > 0; attempt-- )); do
+                candidate=$(
+                  gh api "$actions/runs/$run_id/attempts/$attempt" |
+                    jq -c --argjson id "$run_id" --argjson attempt "$attempt" --argjson initial "$initial" \
+                      --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" '
+                        select(.id == $id and .run_attempt == $attempt
+                          and .event == "workflow_dispatch" and .head_branch == "master" and .head_sha == $commit
+                          and .path == ".github/workflows/release.yml"
+                          and .repository.full_name == $repository and .head_repository.full_name == $repository
+                          and .repository.id == $initial.repository_id and .head_repository.id == $initial.repository_id
+                          and .status == "completed" and .conclusion == "success"
+                          and (.run_started_at | fromdateiso8601) < $initial.cutoff) |
+                        {id, run_attempt, run_started_at, repository_id: .repository.id}
+                      '
+                ) || return 1
+                [[ -n "$candidate" ]] || continue
+                # The jobs endpoint is scoped to the verified attempt.
+                job=$(
+                  gh api "$actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" |
+                    jq -c --argjson run "$candidate" --argjson initial "$initial" --arg commit "$SELECTED_COMMIT" '
+                      if (.jobs | type) != "array" or .total_count != (.jobs | length)
+                      then error("Invalid qualification job list")
+                      else [.jobs[] | select(.name == "Verify all downloads and current stables")] end |
+                      select(length == 1) | .[0] |
+                      select(.run_id == $run.id and (.run_attempt == null or .run_attempt == $run.run_attempt)
+                        and .head_sha == $commit and (.id | type == "number" and . > 0 and . == floor)
+                        and .status == "completed" and .conclusion == "success"
+                        and any(.steps[]; .name == "Record the successful manual qualification"
+                          and .status == "completed" and .conclusion == "success")
+                        and (.completed_at | fromdateiso8601) < $initial.cutoff
+                        and (.completed_at | fromdateiso8601) >= ($run.run_started_at | fromdateiso8601)) |
+                      $run + {completed_at, job_id: .id}
+                    '
+                ) || return 1
+                if [[ -n "$job" ]]; then
+                  printf '%s\n' "$job"
+                fi
+              done
+            done <<< "$candidates" |
+              jq -ces 'sort_by([.completed_at, .id, .run_attempt]) | reverse'
+          }
+          # An incomplete lookup cannot establish which qualification is the newest match.
+          candidates=$(qualified_runs) || {
+            echo "Cannot list the successful manual Release qualifications for $SELECTED_COMMIT." >&2
+            exit 1
+          }
+          runs=$(jq -c '.[]' <<< "$candidates")
+          # Allow a 1 MiB snapshot, its proof fields, and ZIP overhead.
+          readonly proof_limit=$((2 * 1024 * 1024))
+          # check-snapshot uses this status only for two valid, different snapshots.
+          readonly snapshot_mismatch=3
+          scratch=$(mktemp -d "$RUNNER_TEMP/atelier-qualification.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          archive="$scratch/proof.zip"
+          unset UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
+          while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            run_id=$(jq -er '.id' <<< "$run")
+            attempt=$(jq -er '.run_attempt' <<< "$run")
+            name="atelier-qualification-$attempt"
+            metadata=$(
+              gh api "$actions/runs/$run_id/artifacts?name=$name&per_page=100" |
+                jq -er --arg name "$name" --arg commit "$SELECTED_COMMIT" --argjson run "$run" --argjson limit "$proof_limit" '
+                  select((.artifacts | type) == "array" and .total_count == (.artifacts | length)) |
+                  [.artifacts[] | select(.name == $name)] | select(length == 1) | .[0] |
+                  select(.expired == false and (.expires_at | fromdateiso8601) > now
+                    and (.id | type == "number" and . > 0 and . == floor)
+                    and (.size_in_bytes | type == "number" and . > 0 and . <= $limit and . == floor)
+                    and (.digest | test("\\Asha256:[0-9a-f]{64}\\z"))
+                    and .workflow_run.id == $run.id and .workflow_run.head_sha == $commit
+                    and .workflow_run.head_branch == "master"
+                    and .workflow_run.repository_id == $run.repository_id
+                    and .workflow_run.head_repository_id == $run.repository_id
+                    and ((.created_at | fromdateiso8601) >= ($run.run_started_at | fromdateiso8601))
+                    and ((.created_at | fromdateiso8601) <= ($run.completed_at | fromdateiso8601))) |
+                  [.id, .size_in_bytes, (.digest | ltrimstr("sha256:"))] | @tsv
+                '
+            ) || {
+              echo "Missing or invalid qualification artifact for run $run_id, attempt $attempt." >&2
+              exit 1
+            }
+            read -r artifact size digest <<< "$metadata"
+            # A failed redirected API request can contain a signed storage URL.
+            gh api "$actions/artifacts/$artifact/zip" 2>/dev/null | head -c "$((size + 1))" > "$archive"
+            test "$(stat -c %s -- "$archive")" = "$size"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+            unzip -Z -1 "$archive" | cmp - <(printf '%s\n' qualification.json)
+            unzip -p "$archive" qualification.json | head -c "$((proof_limit + 1))" > "$scratch/qualification.json"
+            test "$(stat -c %s -- "$scratch/qualification.json")" -le "$proof_limit"
+
+            proof=$(jq -ces --arg repository "$GITHUB_REPOSITORY" --arg commit "$SELECTED_COMMIT" \
+              --argjson run "$run_id" --argjson attempt "$attempt" '
+                select(length == 1) | .[0] |
+                select(.repository == $repository and .commit == $commit and .run_id == $run and .attempt == $attempt
+                  and (.tag_object | type == "string" and test("\\A[0-9a-f]{40}\\z"))
+                  and (.darwin_artifact | type == "string" and test("\\A[1-9][0-9]*\\z"))
+                  and (.dmg_sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z"))
+                  and .snapshot != null)
+              ' "$scratch/qualification.json") || {
+              echo "Invalid manual proof for run $run_id, attempt $attempt." >&2
+              exit 1
+            }
+            object=$(jq -er '.tag_object' <<< "$proof")
+            [[ "$object" == "$TAG_OBJECT" ]] || continue
+            jq -ce '.snapshot' <<< "$proof" > "$scratch/snapshot.json"
+            if ./build/ateliertool check-snapshot build/snapshot.json "$scratch/snapshot.json"; then
+              fresh_candidates=$(qualified_runs)
+              test "$fresh_candidates" = "$candidates"
+              jq -er '"darwin-artifact=\(.darwin_artifact)\nmacos-digest=\(.dmg_sha256)"' <<< "$proof" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              status=$?
+              [[ "$status" == "$snapshot_mismatch" ]] || exit "$status"
+            fi
+          done <<< "$runs"
+          echo "No matching manual Release qualification for $SELECTED_COMMIT and tag object $TAG_OBJECT before the initial tag run." >&2
+          exit 1
       - uses: actions/upload-artifact@v4
         id: upload
         with:
@@ -148,6 +383,11 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: nix develop --command ./build/ateliertool package "$TAG" --snapshot build/snapshot.json
+
+      - name: Read the installer licences
+        env:
+          VERSION: ${{ needs.select.outputs.version }}
+        run: nix develop --command "./build/dist/atelier-$VERSION-linux-x64" licences all > /dev/null
 
       - name: Prepare release notes
         if: github.event_name == 'push'
@@ -229,6 +469,14 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: ./build/ateliertool.exe package $env:TAG --snapshot build/snapshot.json
 
+      - name: Read the installer licences
+        env:
+          VERSION: ${{ needs.select.outputs.version }}
+        shell: pwsh
+        run: |
+          & "./build/dist/atelier-$env:VERSION-windows-x64.exe" licences all | Out-Null
+          exit $LASTEXITCODE
+
       - name: Save D3D12 runtime cache
         if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -252,7 +500,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      checks: read
     env:
       SNAPSHOT_ARTIFACT_ID: ${{ needs.select.outputs.snapshot }}
       LINUX_ARTIFACT_ID: ${{ needs.release.outputs.package }}
@@ -271,7 +518,7 @@ jobs:
       - *check-checkout
       - *check-downloads
       - name: Prepare the tested Apple Silicon download
-        id: apple
+        id: macos
         if: github.event_name == 'push' || github.ref == 'refs/heads/master'
         uses: ./ext/trame/.github/actions/prepare-macos-download
         with:
@@ -305,7 +552,10 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          MACOS_DIRECTORY: ${{ steps.apple.outputs.directory }}
+          MACOS_DIRECTORY: ${{ steps.macos.outputs.directory }}
+          DARWIN_ARTIFACT: ${{ steps.macos.outputs.artifact-id }}
+          QUALIFIED_DARWIN_ARTIFACT: ${{ needs.select.outputs.darwin-artifact }}
+          QUALIFIED_MACOS_DIGEST: ${{ needs.select.outputs.macos-digest }}
           VERSION: ${{ needs.select.outputs.version }}
         shell: bash
         run: |
@@ -318,17 +568,58 @@ jobs:
               image="atelier-$VERSION-macos-arm64.dmg"
               checksum=$(sha256sum -- "$image")
               printf '%s\n' "$checksum" | cmp - "$image.sha256"
-              echo "macos-digest=${checksum%% *}" >> "$GITHUB_OUTPUT"
+              digest=${checksum%% *}
+              [[ "$DARWIN_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+              if [[ -n "$TAG" && ( "$DARWIN_ARTIFACT" != "$QUALIFIED_DARWIN_ARTIFACT" || "$digest" != "$QUALIFIED_MACOS_DIGEST" ) ]]; then
+                echo "The Apple Silicon artifact changed since manual qualification." >&2
+                exit 1
+              fi
+              echo "macos-digest=$digest" >> "$GITHUB_OUTPUT"
             )
           fi
           ./build/ateliertool check-release build/snapshot.json dist/linux dist/windows ${TAG:+"$TAG"}
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Record the successful manual qualification
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+        env:
+          DARWIN_ARTIFACT: ${{ steps.macos.outputs.artifact-id }}
+          MACOS_DIGEST: ${{ steps.verify.outputs.macos-digest }}
+          TAG_OBJECT: ${{ needs.select.outputs.tag-object }}
+        shell: bash
+        run: |
+          jq -cen --arg repository "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" \
+            --argjson run_id "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg darwin_artifact "$DARWIN_ARTIFACT" --arg dmg_sha256 "$MACOS_DIGEST" \
+            --arg tag_object "$TAG_OBJECT" \
+            --slurpfile selection build/snapshot.json '
+              { $repository, $commit, $run_id, $attempt, $tag_object, $darwin_artifact, $dmg_sha256, snapshot: $selection[0] }
+            ' > build/qualification.json
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+        with:
+          name: atelier-qualification-${{ github.run_attempt }}
+          path: build/qualification.json
+          if-no-files-found: error
+
+      - name: Sign and verify the Apple Silicon update
+        if: github.event_name == 'push'
+        uses: ./ext/trame/.github/actions/sign-macos-update
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        with:
+          tool: ./build/ateliertool
+          directory: ${{ steps.macos.outputs.directory }}
+          version: ${{ needs.select.outputs.version }}
+          channel: "-"
+
       - uses: actions/upload-artifact@v4
         id: apple-upload
         if: github.event_name == 'push'
         with:
           name: atelier-macos-arm64-${{ github.run_attempt }}
-          path: ${{ steps.apple.outputs.directory }}/*
+          path: ${{ steps.macos.outputs.directory }}/*
           compression-level: 0
           if-no-files-found: error
 
@@ -341,11 +632,12 @@ jobs:
     permissions:
       contents: write
     env:
+      SNAPSHOT_ARTIFACT_ID: ${{ needs.select.outputs.snapshot }}
       LINUX_ARTIFACT_ID: ${{ needs.verify.outputs.linux }}
       WINDOWS_ARTIFACT_ID: ${{ needs.verify.outputs.windows }}
       NOTES_ARTIFACT_ID: ${{ needs.verify.outputs.notes }}
       MACOS_ARTIFACT_ID: ${{ needs.verify.outputs.macos }}
-      REQUIRED_ARTIFACT_IDS: LINUX_ARTIFACT_ID WINDOWS_ARTIFACT_ID NOTES_ARTIFACT_ID MACOS_ARTIFACT_ID
+      REQUIRED_ARTIFACT_IDS: SNAPSHOT_ARTIFACT_ID LINUX_ARTIFACT_ID WINDOWS_ARTIFACT_ID NOTES_ARTIFACT_ID MACOS_ARTIFACT_ID
       MACOS_DIGEST: ${{ needs.verify.outputs.macos-digest }}
     steps:
       # A retry of this job alone must not reuse a stale approval.
@@ -356,7 +648,12 @@ jobs:
         run: |
           test "$VERIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
           [[ "$MACOS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+      - *checkout
+      - *check-checkout
       - *check-downloads
+      - *setup-nix
+      - *build-tool
+      - *selection
       - *linux-package
       - *windows-package
       - *release-notes
@@ -366,35 +663,186 @@ jobs:
           artifact-ids: ${{ env.MACOS_ARTIFACT_ID }}
           merge-multiple: true
           path: dist/macos
-      - name: Create only, with the verified artifacts
+      - name: Verify the transferred draft and publish it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_OBJECT: ${{ needs.select.outputs.tag-object }}
         shell: bash
         run: |
-          image="atelier-${TAG#v}-macos-arm64.dmg"
+          version=${TAG#v}
+          linux="atelier-$version-linux-x64"
+          windows="atelier-$version-windows-x64"
+          image="atelier-$version-macos-arm64.dmg"
           (
-            cd dist/macos
+            cd dist/macos || exit
             printf '%s  %s\n' "$MACOS_DIGEST" "$image" | cmp - "$image.sha256"
             sha256sum --check --strict "$image.sha256"
           )
-          if ! exists=$(
-            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate |
-              jq -ser --arg tag "$TAG" '
+          manifest="dist/macos/update-macos-arm64.json"
+          ./build/ateliertool update verify-dmg "$manifest" "dist/macos/$image" "$version" -
+          files=(
+            "dist/linux/$linux" "dist/linux/$linux.sha256" "dist/linux/$linux.json"
+            dist/linux/update-linux-x64.json dist/linux/update-linux-x64.json.sig
+            "dist/windows/$windows.exe" "dist/windows/$windows.exe.sha256" "dist/windows/$windows.json"
+            dist/windows/update-windows-x64.json dist/windows/update-windows-x64.json.sig
+            dist/windows/LICENSE-Agility-SDK.txt
+            "dist/macos/$image" "dist/macos/$image.sha256" "$manifest" "$manifest.sig"
+          )
+          notes=dist/notes/notes.md
+          for file in "${files[@]}" "$notes"; do
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]] || {
+              echo "Missing or invalid verified file: $file." >&2
+              exit 1
+            }
+          done
+
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          releases_for_tag() {
+            gh api "$releases?per_page=100" --paginate --slurp |
+              jq -ce --arg tag "$TAG" '
                 if length == 0 or any(.[]; type != "array") or any(.[][]; (.tag_name | type) != "string")
                 then error("Invalid release list")
-                else any(.[][]; .tag_name == $tag) | tostring
+                else [.[][] | select(.tag_name == $tag) | .id]
                 end
               '
-          ); then
-            echo "Cannot confirm that no release exists for $TAG." >&2
+          }
+          require_tag_releases() {
+            local actual
+            actual=$(releases_for_tag) || {
+              echo "Cannot read the complete release list for $TAG." >&2
+              return 1
+            }
+            if [[ "$actual" != "$1" ]]; then
+              echo "Unexpected release or draft for $TAG." >&2
+              return 1
+            fi
+          }
+          verify_tag() {
+            local object signed
+            if ! { object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha') &&
+              [[ "$object" =~ ^[0-9a-f]{40}$ && "$object" == "${TAG_OBJECT:?Missing verified tag}" ]] &&
+              signed=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq '[.tag,.verification.verified,.object.type,.object.sha] | @tsv') &&
+              [[ "$signed" == "$TAG"$'\ttrue\tcommit\t'"$GITHUB_SHA" ]]; }; then
+              echo "The remote signed tag does not match the qualified object and commit." >&2
+              return 1
+            fi
+          }
+          scratch=$(mktemp -d "$RUNNER_TEMP/atelier-publication.XXXXXXXX")
+          draft_id=
+          publishing=false
+          preserve_draft=false
+          draft_matches() {
+            jq -e --arg tag "$TAG" --rawfile notes "$scratch/draft.md" '
+              (.id | type == "number" and . > 0 and . == floor)
+                and .tag_name == $tag
+                and .draft == true and .prerelease == false and .published_at == null
+                and .body == $notes
+            '
+          }
+          owned_draft() {
+            gh api "$releases/$draft_id" |
+              jq -ce --argjson id "$draft_id" 'select(.id == $id)' |
+              draft_matches > /dev/null
+          }
+          draft_assets_match() {
+            local uploaded
+            uploaded=$(
+              gh api "$releases/$draft_id/assets?per_page=100" --paginate --slurp |
+                jq -ce 'if length == 0 or any(.[]; type != "array") then error("Invalid asset list")
+                        else [.[][] | {id, name, size, digest, state}] | sort_by(.name) end'
+            ) || {
+              echo "Cannot read the complete asset list for draft $draft_id." >&2
+              return 1
+            }
+            if [[ "$uploaded" != "$expected" ]]; then
+              echo "The draft asset list differs from the verified uploads." >&2
+              return 1
+            fi
+          }
+          cleanup() {
+            local result=$?
+            trap - EXIT INT TERM
+            if [[ "$preserve_draft" == true ]]; then
+              echo "Final verification failed for draft $draft_id; leaving it in place for review." >&2
+            elif [[ -n "$draft_id" && "$publishing" == false ]]; then
+              if owned_draft; then
+                if ! gh api --method DELETE "$releases/$draft_id" --silent; then
+                  echo "Could not delete technical draft $draft_id." >&2
+                fi
+              else
+                echo "Technical draft $draft_id no longer has a confirmed private identity; leaving it in place." >&2
+              fi
+            elif [[ "$result" != 0 && "$publishing" == true ]]; then
+              echo "Publication result for release $draft_id needs review; leaving it in place." >&2
+            fi
+            rm -rf -- "$scratch"
+            exit "$result"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          nonce=$(cat /proc/sys/kernel/random/uuid)
+          cat "$notes" > "$scratch/draft.md"
+          printf '\n\n<!-- Atelier draft %s:%s:%s:%s -->\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$nonce" >> "$scratch/draft.md"
+          require_tag_releases '[]'
+          ./build/ateliertool check-release-version "$TAG"
+          verify_tag
+          gh api --method POST "$releases" -f "tag_name=$TAG" -f "target_commitish=$GITHUB_SHA" \
+            -f "name=Atelier $version" -F "body=@$scratch/draft.md" -F draft=true -F prerelease=false \
+            -f make_latest=false > "$scratch/draft.json"
+          draft_matches < "$scratch/draft.json" > /dev/null
+          created_id=$(jq -er '.id | tostring' "$scratch/draft.json")
+          [[ "$created_id" =~ ^[1-9][0-9]*$ ]]
+          draft_id=$created_id
+
+          for file in "${files[@]}"; do
+            name=${file##*/}
+            [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]
+            size=$(stat -c %s -- "$file")
+            digest=$(sha256sum -- "$file")
+            digest="sha256:${digest%% *}"
+            if ! curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" --header 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" --url "https://uploads.github.com/$releases/$draft_id/assets?name=$name" |
+              jq -ce --arg name "$name" --arg digest "$digest" --argjson size "$size" '
+                select((.id | type == "number" and . > 0 and . == floor)
+                  and .name == $name and .size == $size and .digest == $digest and .state == "uploaded")
+                | {id, name, size, digest, state}
+              ' >> "$scratch/assets.jsonl"; then
+              echo "GitHub did not confirm the verified size and digest for $name." >&2
+              exit 1
+            fi
+          done
+          expected=$(jq -cs 'sort_by(.name)' "$scratch/assets.jsonl")
+          draft_assets_match
+          jq -cn --rawfile body "$notes" '{ $body, draft: false, prerelease: false, make_latest: "true" }' > "$scratch/publish.json"
+
+          # Keep the mutable source checks next to the transition that makes the draft public.
+          ./build/ateliertool check-snapshot build/snapshot.json
+          require_tag_releases "[$draft_id]"
+          ./build/ateliertool check-release-version "$TAG"
+          verify_tag
+          if ! owned_draft || ! draft_assets_match; then
+            preserve_draft=true
             exit 1
           fi
-          if [[ "$exists" != false ]]; then
-            echo "A release already exists for $TAG." >&2
-            exit 1
-          fi
-          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
-          test "$object" = "${TAG_OBJECT:?Missing verified tag}"
-          gh release create "$TAG" dist/linux/* dist/windows/* "dist/macos/$image" "dist/macos/$image.sha256" \
-            --verify-tag --title "Atelier ${TAG#v}" --notes-file dist/notes/notes.md --repo "$GITHUB_REPOSITORY"
+          publishing=true
+          status=$(curl --silent --show-error --max-time 60 --request PATCH \
+            --header "Authorization: Bearer $GH_TOKEN" --header 'Content-Type: application/json' \
+            --header 'Accept: application/vnd.github+json' --data-binary "@$scratch/publish.json" \
+            --output "$scratch/published.json" --write-out '%{http_code}' \
+            --url "https://api.github.com/$releases/$draft_id")
+          case "$status" in
+            200) ;;
+            400|401|403|404|409|422)
+              publishing=false
+              echo "GitHub refused publication of draft $draft_id (HTTP $status)." >&2
+              exit 1
+              ;;
+            *) exit 1 ;;
+          esac
+          jq -e --argjson id "$draft_id" --arg tag "$TAG" '
+            .id == $id and .tag_name == $tag and .draft == false and .prerelease == false
+              and (.published_at | type == "string")
+          ' "$scratch/published.json" > /dev/null

@@ -9,7 +9,6 @@ bundle_format :: #import "bundle_format"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
-#import "std:text/utf8"
 time :: #import "std:temporal"
 archive :: #import "trame:archive"
 fsx :: #import "trame:fsx"
@@ -25,10 +24,7 @@ SMALL_FILE_LIMIT :: 16 << 20
 // Windows currently carries a toolkit DLL and a console launcher beside a program.
 @(private) BUNDLE_BESIDE_LIMIT :: 16
 
-Licence :: struct {
-	title: string,
-	file:  string, // its path in the zip
-}
+Licence :: bundle_format.Bundle_Licence
 
 // A file of a program's release that goes beside it (Windows: the toolkit's trame_webp.dll, the console launcher
 // <slug>.com): taken out with the program into its folder, so that its install copies it and the program loads it.
@@ -138,35 +134,21 @@ bundle_parse :: proc(b: ^Bundle, data: []u8) -> bool {
 	for elem in json.array_slice(&progs_arr) {
 		if _, elem_obj := elem.(json.Object); !elem_obj { return false }
 		licence_declarations_invalid := false
-		licence_array: json.Array
-		if declared, found := json.get(elem, "licences"); found {
-			array, valid := declared.(json.Array)
-			if valid {
-				licence_array = array
-			} else {
-				#if MACOS { return false }
-				licence_declarations_invalid = true
-			}
-		}
-		#if !MACOS {
-			if json.array_len(&licence_array) > bundle_format.CATALOGUE_LICENCE_COUNT_LIMIT { licence_declarations_invalid = true }
-		}
 		licences: []Licence
-		if !licence_declarations_invalid {
-			licences = memory.make_slice(Licence, json.array_len(&licence_array), arena_alloc) or { return false }
+		#if MACOS {
+			if declared, found := json.get(elem, "licences"); found {
+				array, valid := declared.(json.Array)
+				if !valid do return false
+				licences = memory.make_slice(Licence, json.array_len(&array), arena_alloc) or { return false }
 
-			for declaration, index in json.array_slice(&licence_array) {
-				licence := Licence {title = json.text(declaration, "title"), file = json.text(declaration, "file")}
-				#if !MACOS {
-					if strings.trim_space(licence.file) == "" || strings.trim_space(licence.title) == "" ||
-					!utf8.is_valid_string(licence.title, reject_controls = true) {
-						licence_declarations_invalid = true
-						licences = nil
-						break
-					}
+				for declaration, index in json.array_slice(&array) {
+					licences[index] = {title = json.text(declaration, "title"), file = json.text(declaration, "file")}
 				}
-				licences[index] = licence
 			}
+		} else {
+			valid: bool
+			licences, valid = bundle_format.licence_declarations(elem, arena_alloc)
+			licence_declarations_invalid = !valid
 		}
 
 		bes_arr := json.array(elem, "beside")

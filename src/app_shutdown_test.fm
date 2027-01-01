@@ -1,19 +1,29 @@
 #module atelier
 
+fmt :: #import "std:format"
+#import "base:target"
 #import "std:memory"
+net :: #import "std:net/address"
+#import "std:net/socket"
 #import "std:os"
 #import "std:path"
 #import "std:strings"
 #import "std:testing"
+#import "std:threads"
 time :: #import "std:temporal"
 base :: #import "trame:base"
 config :: #import "trame:config"
 devtools :: #import "trame:devtools"
 #import "trame:host"
+instance :: #import "trame:instance"
 #import "trame:platform"
 prefs_page :: #import "trame:prefs_page"
 testkit :: #import "trame:testkit"
 #import "trame:ui"
+update :: #import "trame:update"
+
+// Keep the probes eligible for admission even on slow test hosts. They never wait for expiry.
+@(private = "file") SHUTDOWN_PROBE_BUDGET :: 30 * time.Second
 
 @(test)
 wizard_shutdown_retires_an_unopened_window :: proc(t: ^testing.T) {
@@ -30,15 +40,280 @@ wizard_shutdown_retires_an_unopened_window :: proc(t: ^testing.T) {
 	}
 	// An unsuccessful host_open leaves no UI state to detach.
 	blocking_before := base.blocking_count_here()
-	app_shutdown_wait(&app, nil)
+	server   := app.devtools
+	deadline := time.monotonic_advance(time.monotonic_now(), SHUTDOWN_PROBE_BUDGET)
+	testing.expect(t, !app_stop_before(&app, time.monotonic_now()), "an expired deadline must refuse admission")
+	if !testing.expect(t, platform.shutdown_begin(deadline)) do return
+	{
+		defer platform.shutdown_end()
+		testing.expect(t, !app_stop_before(&app, deadline), "nested shutdown must refuse before detaching anything")
+		testing.expect(t, !app.closing && app.devtools == server)
+	}
+	if !testing.expect(t, app_stop_before(&app, deadline), "retry must use the original deadline") do return
 	testing.expect_value(t, base.blocking_count_here(), blocking_before)
 	testing.expect(t, app.devtools == nil)
+}
+
+@(test)
+wizard_shutdown_restarts_after_retiring_the_host :: proc(t: ^testing.T) {
+	shutdown_restart_fixture(t, .Saved)
+	shutdown_restart_fixture(t, .Memory_Only)
+}
+
+@(test)
+wizard_shutdown_refuses_restart_after_a_save_failure :: proc(t: ^testing.T) {
+	shutdown_restart_fixture(t, .Write_Fails)
+	shutdown_restart_fixture(t, .Missing_Path)
+}
+
+@(test)
+wizard_preferences_retry_a_large_batch_while_idle :: proc(t: ^testing.T) {
+	preference :: "fixture.large"
+	Fixture :: struct {
+		app:   App,
+		saved: bool,
+	}
+	folder  := testkit.temp_folder(t, "atelier-large-preferences")
+	fixture := Fixture {app = {demo = true, save_prefs = true}}
+	app     := &fixture.app
+	app.files.prefs = path.join(folder, prefs_page.PREFS_FILE, allocator = context.temp_allocator)
+	defer config.prefs_destroy(&app.prefs)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			app := (^App)(data)
+			app_views_open(app)
+			prefs_page.prefs_open(&app.prefs, app.files, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			config.register(&app.prefs, []config.Def {{name = preference, kind = .String}})
+			config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs)
+		}, app) do return
+	defer app_stop(app)
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{ title = APP_TITLE, size = WINDOW_SIZE, headless = true }, proc(_: ^host.Host, _: host.Vec2) {}, app)) do return
+	app_attach_window(app)
+	_ = platform.poll_events(app.main.win, false)
+	_ = platform.take_wake(app.main.win)
+	_ = platform.take_paint_request(app.main.win)
+
+	// Exceed the journal's inline buffer so the worker must reserve a larger batch.
+	PAYLOAD_BYTES :: 1024
+	payload: [PAYLOAD_BYTES]u8
+
+	for &byte in payload { byte = 'a' }
+
+	if !testing.expect_value(t, config.set_string(&app.prefs, preference, string(payload[:])), config.Set_Error.None) do return
+	app_save_settings(app)
+	if !testing.expect(t, app.prefs_writer.version != app.prefs.user_version,
+		"the first large batch must wait for the worker to reserve its buffer") do return
+	if !testing.expect(t, shutdown_wait_for_preferences(app.main.win),
+		"the writer must wake the idle window without input or another frame") do return
+	app_save_settings(app)
+	if !testing.expect_value(t, app.prefs_writer.version, app.prefs.user_version) do return
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			fixture      := (^Fixture)(data)
+			fixture.saved = config.user_writer_verify(&fixture.app.prefs_writer)
+		}, &fixture) do return
+	testing.expect(t, fixture.saved, "the live writer must save the complete batch before shutdown")
+}
+
+@(private = "file")
+shutdown_wait_for_preferences :: proc(window: ^platform.Window) -> bool {
+	// Bound the wait for the worker even if the native wake is lost.
+	wake_limit_ms :: 5000
+	#if target.OS == .Linux {
+		// The offscreen Linux pump drains the descriptor without setting take_wake.
+		ready := platform.wait_handle(window, platform.wake_handle(window), wake_limit_ms)
+		_      = platform.poll_events(window, false)
+		return ready
+	} else {
+		_ = platform.poll_events(window, true, wake_limit_ms)
+		return platform.take_wake(window)
+	}
+}
+
+@(private = "file") SHUTDOWN_INSTANCE :: "atelier-shutdown-test"
+@(private = "file") SHUTDOWN_PREFS_SUFFIX :: ".prefs"
+@(private = "file") SHUTDOWN_AFTER_UPDATE :: "--after-update"
+@(private = "file") SHUTDOWN_LAUNCH_READY :: "closed and saved"
+@(private = "file") SHUTDOWN_NO_WAIT :: -1
+
+@(private = "file")
+Shutdown_Preferences :: enum { Saved, Write_Fails, Missing_Path, Memory_Only }
+
+@(private = "file")
+shutdown_restart_fixture :: proc(t: ^testing.T, preferences: Shutdown_Preferences) {
+	folder     := testkit.temp_folder(t, "atelier-restart")
+	marker     := path.join(folder, "restarted", allocator = context.temp_allocator)
+	allocator  := os.heap_allocator()
+	prefs_path := strings.concatenate({ marker, SHUTDOWN_PREFS_SUFFIX }, context.temp_allocator) or { return }
+	files      := prefs_page.program_files(APP_FOLDER, memory = true, allocator = allocator)
+	if preferences == .Saved || preferences == .Write_Fails {
+		files.prefs = strings.clone(preferences == .Write_Fails ?folder: prefs_path, allocator) or { return }
+	}
+	defer prefs_page.program_files_destroy(&files)
+	start := host.Program_Start {
+		.allocator,
+		executable = strings.clone(marker, allocator) or_else "",
+		launch     = shutdown_restart_launch,
+	}
+	app := App {demo = true, save_prefs = preferences != .Memory_Only, start = &start, .files, run_files = &files}
+	defer config.prefs_destroy(&app.prefs)
+	previous_app := the_app
+	the_app       = &app
+	defer the_app = previous_app
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			app := (^App)(data)
+			app_views_open(app)
+			prefs_page.prefs_open(&app.prefs, app.files, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			if app.save_prefs { config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs) }
+			name := instance.key(SHUTDOWN_INSTANCE, app.start.executable)
+			_, app.instance_owner = instance.acquire({.name, wait_ms = SHUTDOWN_NO_WAIT}, nil)
+		}, &app) do return
+	defer if app.main.win == nil && start.executable != "" { app_stop(&app) }
+	if !testing.expect_value(t, app.instance_owner.state, instance.Owner_State.Claimed) do return
+	if !testing.expect(t, host.host_open(&app.main, &app.shared,
+			{ title = APP_TITLE, size = WINDOW_SIZE, headless = true }, proc(_: ^host.Host, _: host.Vec2) {}, &app)) do return
+	defer if app.main.win != nil { app_stop(&app) }
+	app_attach_window(&app)
+	app.announcer = {mode = .Window, state = &app.main.state}
+	if !testing.expect_value(t, config.set_bool(&app.prefs, TICKED_PREF, false), config.Set_Error.None) do return
+	if preferences == .Write_Fails {
+		_ = platform.poll_events(app.main.win, false)
+		_ = platform.take_wake(app.main.win)
+		_ = platform.take_paint_request(app.main.win)
+		app_save_settings(&app)
+		if !testing.expect(t, shutdown_wait_for_preferences(app.main.win),
+			"a write failure must wake the idle window") do return
+		if !testing.expect(t, app.prefs_writer.failed.load(.Acquire)) do return
+		app_save_settings(&app)
+		if !testing.expect(t, !app.prefs_writer.failed.load(.Acquire), "the interface must consume the write failure") do return
+		app_save_settings(&app)
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				_ = config.user_writer_verify((^config.User_Writer)(data))
+			}, &app.prefs_writer) do return
+		testing.expect(t, !app.prefs_writer.failed.load(.Acquire), "the failure must not trigger another attempt while idle")
+	}
+	host.restart_after_exit(&start, {SHUTDOWN_AFTER_UPDATE})
+	destruction := Shutdown_Destruction {deadline = time.monotonic_advance(time.monotonic_now(), SHUTDOWN_PROBE_BUDGET)}
+	// This Host never builds a frame, so it has no UI post hook to replace.
+	_ = platform.window_on_destroy(app.main.win, proc(_: ^platform.Window, data: rawptr) {
+			destruction       := (^Shutdown_Destruction)(data)
+			destruction.called = true
+			destruction.nested = platform.shutdown_begin(destruction.deadline)
+			if destruction.nested { platform.shutdown_end() }
+		}, &destruction)
+	app_stop(&app)
+	testing.expect(t, destruction.called && !destruction.nested, "the watchdog must stay armed during window destruction")
+	if testing.expect(t, platform.shutdown_begin(destruction.deadline), "shutdown must release the watchdog on return") {
+		platform.shutdown_end()
+	}
+	if preferences == .Write_Fails || preferences == .Missing_Path {
+		probe := Shutdown_Launch_Probe {.marker}
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				probe         := (^Shutdown_Launch_Probe)(data)
+				probe.launched = os.exists(probe.marker)
+			}, &probe) do return
+		testing.expectf(t, !probe.launched, "{}: unsaved preferences must prevent the launch", preferences)
+		return
+	}
+	contents := testkit.read_fixture(t, marker)
+	defer memory.free(contents, allocator)
+	testing.expect_value(t, string(contents), SHUTDOWN_LAUNCH_READY)
+}
+
+@(private = "file")
+Shutdown_Destruction :: struct {
+	deadline:       time.Monotonic_Instant,
+	called, nested: bool,
+}
+
+@(private = "file")
+Shutdown_Launch_Probe :: struct {
+	marker:   string,
+	launched: bool,
+}
+
+@(private = "file")
+shutdown_restart_launch :: proc(executable: string, arguments: []string) -> bool {
+	name := instance.key(SHUTDOWN_INSTANCE, executable)
+	outcome, owner := instance.acquire({.name, wait_ms = SHUTDOWN_NO_WAIT}, nil)
+	defer instance.owner_stop(&owner)
+	prefs_path := strings.concatenate({executable, SHUTDOWN_PREFS_SUFFIX}, context.temp_allocator) or_else ""
+	prefs: config.Prefs
+	defer config.prefs_destroy(&prefs)
+	preference_kept := !config.bool_of(&the_app.prefs, TICKED_PREF)
+	if the_app.save_prefs {
+		prefs_page.prefs_open(&prefs, {prefs = prefs_path}, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+		preference_kept = !config.bool_of(&prefs, TICKED_PREF)
+	}
+	ready := the_app.main.win == nil && the_app.run_files.prefs == "" && outcome == .First &&
+	len(arguments) == 1 && arguments[0] == SHUTDOWN_AFTER_UPDATE && preference_kept
+	result := ready ?SHUTDOWN_LAUNCH_READY: "launched before shutdown finished"
+	return os.write_entire_file(executable, transmute([]u8) result) == .None
+}
+
+@(test)
+wizard_shutdown_restarts_only_the_requested_install :: proc(t: ^testing.T) {
+	status := update.Status {phase = .Installed, version = "1.2.3", asked = true, install = true}
+	testing.expect(t, suite_restart_ready("1.2.3", status))
+	testing.expect(t, !suite_restart_ready("1.2.4", status))
+	testing.expect(t, !suite_restart_ready("", status))
+	status.asked = false
+	testing.expect(t, !suite_restart_ready("1.2.3", status))
+	status.asked, status.phase = true, .Downloading
+	testing.expect(t, !suite_restart_ready("1.2.3", status))
 }
 
 #if !MACOS {
 	@(test)
 	wizard_shutdown_drains_work_and_discards_replies :: proc(t: ^testing.T) {
 		wizard_shutdown_fixture(t)
+	}
+
+	@(test)
+	wizard_shutdown_does_not_wait_for_suite_manifest :: proc(t: ^testing.T) {
+		Server :: struct {
+			listener: socket.Tcp_Listener,
+			accepted, release, waited_too_long: Atomic(bool),
+		}
+		limit :: 5 * time.Second
+		listener, err := socket.tcp_listen(net.Socket_Address {address = net.IP4_LOOPBACK})
+		if !testing.expect_value(t, err, socket.Socket_Error.None) do return
+		defer socket.listener_close(&listener)
+		address, address_error := socket.tcp_local_address(listener)
+		if !testing.expect_value(t, address_error, socket.Socket_Error.None) do return
+		server := Server {.listener}
+		worker := threads.create_and_start_with_poly_data(&server, proc(server: ^Server) {
+				ready, err := socket.poll_readable(server.listener.handle, limit)
+				if err != .None || !ready do return
+				stream, _, accept_error := socket.tcp_accept(server.listener)
+				if accept_error != .None do return
+				defer socket.tcp_close(&stream)
+				server.accepted.store(true, .Release)
+				released := testkit.await(server, proc(server: ^Server) -> bool {
+						return server.release.load(.Acquire)
+					}, limit)
+				server.waited_too_long.store(!released, .Release)
+			})
+		if !testing.expect(t, worker != nil) do return
+		defer {
+			server.release.store(true, .Release)
+			threads.join(worker)
+			threads.destroy(worker)
+		}
+
+		app := App {demo = true}
+		if !testing.expect(t, host.host_open(&app.main, &app.shared,
+				{ title = APP_TITLE, size = WINDOW_SIZE, headless = true }, proc(_: ^host.Host, _: host.Vec2) {}, &app)) do return
+		defer if app.main.win != nil { app_stop(&app) }
+		defer memory.free(app.suite_version)
+		app.updates.folder = fmt.to_string("http://127.0.0.1:{}/", address.port)
+		suite_read(&app, "1.2.3")
+		if !testing.expect(t, testkit.await(&server, proc(server: ^Server) -> bool {
+					return server.accepted.load(.Acquire)
+				}, limit), "the server must accept the request before closing") do return
+		app_stop(&app)
+		returned_before_reply := !server.waited_too_long.load(.Acquire)
+		server.release.store(true, .Release)
+		testing.expect(t, returned_before_reply, "the window must close before the server replies")
 	}
 
 	@(test)
@@ -74,7 +349,7 @@ profile_window_fixture :: proc(t: ^testing.T, files: prefs_page.Program_Files, p
 					}
 				}
 			}, &app)) {
-		app_shutdown_wait(&app, nil)
+		app_stop(&app)
 		return false
 	}
 	defer app_stop(&app)
@@ -104,26 +379,34 @@ profile_window_fixture :: proc(t: ^testing.T, files: prefs_page.Program_Files, p
 }
 
 @(private = "file") SHUTDOWN_FIXTURE_VIEW :: "shutdown_fixture_confirmation"
+@(private = "file") SHUTDOWN_DETACHED_VIEW :: "shutdown_fixture_detached"
 
 wizard_shutdown_fixture :: proc(t: ^testing.T) {
 	Fixture :: struct {
-		app: ^App,
+		app:      ^App,
+		detached: ^ui.State,
 		work_finished:     bool,
 		work_reply_ran:    bool,
 		work_reply_lost:   bool,
 		queued_reply_ran:  bool,
 		queued_reply_lost: bool,
 		view_saved:        bool,
+		pref_saved:        bool,
 	}
-	app    := App {demo = true}
-	folder := testkit.temp_folder(t, "atelier-shutdown")
-	app.files.views = path.join(folder, prefs_page.VIEWS_FILE, allocator = context.temp_allocator)
-	fixture        := Fixture {app = &app}
+	app       := App {demo = true, save_prefs = true}
+	folder    := testkit.temp_folder(t, "atelier-shutdown")
+	allocator := os.heap_allocator()
+	app.files.views = path.join(folder, prefs_page.VIEWS_FILE, allocator = allocator)
+	app.files.prefs = path.join(folder, prefs_page.PREFS_FILE, allocator = allocator)
+	defer memory.free(app.files.views, allocator)
+	defer memory.free(app.files.prefs, allocator)
+	fixture := Fixture {app = &app}
 	defer config.prefs_destroy(&app.prefs)
 	if !testkit.run_worker(t, proc(data: rawptr) {
 			app := (^App)(data)
 			app_views_open(app)
-			prefs_page.prefs_open(&app.prefs, {}, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			prefs_page.prefs_open(&app.prefs, app.files, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			config.user_writer_start(&app.prefs_writer, &app.prefs, app.files.prefs)
 			if ui.chores() != nil { app.devtools, _ = devtools.start_prepare(APP_NAME) }
 		}, &app) do return
 	if !testing.expect(t, host.host_open(&app.main, &app.shared, { title = APP_TITLE, size = WINDOW_SIZE, headless = true },
@@ -131,11 +414,14 @@ wizard_shutdown_fixture :: proc(t: ^testing.T) {
 				setup_build((^App)(h.user))
 				ui.confirm_open(SHUTDOWN_FIXTURE_VIEW, {title = "Fixture confirmation", act = "Confirm"})
 			}, &app)) {
-		app_shutdown_wait(&app, nil)
+		app_stop(&app)
 		return
 	}
 	defer if app.main.win != nil { app_stop(&app) }
-	ui.set_views(&app.main.state, &app.views)
+	app_attach_window(&app)
+	ui.views_set_windows(&app.views, host.view_windows(&app.shared))
+	ui.view_register(&app.views, SHUTDOWN_DETACHED_VIEW, proc(_: ^ui.View, _: ^App) { ui.label("Detached fixture") },
+		ui.View_Options {title = "Detached fixture", first = .External})
 	#if devtools.TRAME_DEVTOOLS { testing.expect_value(t, devtools.start_status(app.devtools), .Pending) }
 	_ = devtools.start_from_env_async(app.devtools, app.main.win)
 	#if !MACOS {
@@ -146,16 +432,26 @@ wizard_shutdown_fixture :: proc(t: ^testing.T) {
 	}
 	host.host_build(&app.main, {f32(WINDOW_SIZE.x), f32(WINDOW_SIZE.y)}, {}, 0)
 	#if !MACOS { testing.expect(t, !app.setup_due && app.install.dialog.open, "the first build opens Setup") }
-	link := ui.task_link(&app.main.state)
+	ui.view_open(&app.views, SHUTDOWN_DETACHED_VIEW, &app, owner = &app.main.state)
+	view_limit :: 5 * time.Second
+	if !testing.expect(t, testkit.await(&fixture, proc(fixture: ^Fixture) -> bool {
+				app := fixture.app
+				host.host_frame(&app.main)
+				fixture.detached = ui.view_window_state(&app.views, SHUTDOWN_DETACHED_VIEW)
+				return fixture.detached != nil
+			}, view_limit), "open an offscreen detached view before shutdown") do return
+	link := ui.task_link(fixture.detached)
 	if !testing.expect(t, link != nil) do return
 	defer ui.task_link_release(link)
 	ui.task_link_post(link, proc(data: rawptr, _: u64) {
 			(^Fixture)(data).queued_reply_ran = true
 		}, &fixture, proc(data: rawptr) {
 			fixture := (^Fixture)(data)
-			fixture.queued_reply_lost = fixture.app.main.win != nil && !base.on_interface_thread()
+			fixture.queued_reply_lost = fixture.app.shared.withdrawn && fixture.detached.destroy_started &&
+			fixture.app.main.state.destroy_started &&
+			fixture.app.main.win != nil && !base.on_interface_thread()
 		})
-	if !testing.expect(t, ui.posts_pending(&app.main.state), "the first reply must be queued before close") do return
+	if !testing.expect(t, ui.posts_pending(fixture.detached), "the detached reply must be queued before close") do return
 	if !testing.expect(t, ui.task(&app.main.state, proc(data: rawptr) {
 				fixture := (^Fixture)(data)
 				fixture.work_finished = fixture.app.main.win != nil
@@ -164,12 +460,15 @@ wizard_shutdown_fixture :: proc(t: ^testing.T) {
 			}, &fixture, proc(data: rawptr) {
 				(^Fixture)(data).work_reply_lost = true
 			})) do return
+	// This change never goes through the normal frame save.
+	if !testing.expect_value(t, config.set_bool(&app.prefs, TICKED_PREF, false), config.Set_Error.None) do return
 	blocking_before := base.blocking_count_here()
 	app_stop(&app)
 	testing.expect_value(t, base.blocking_count_here(), blocking_before)
 	testing.expect(t, app.devtools == nil)
 	testing.expect(t, fixture.work_finished && fixture.work_reply_lost && !fixture.work_reply_ran)
-	testing.expect(t, fixture.queued_reply_lost && !fixture.queued_reply_ran)
+	testing.expect(t, fixture.queued_reply_lost && !fixture.queued_reply_ran,
+		"the worker must discard the detached reply after withdrawal and before Host destruction")
 	#if MACOS { testing.expect(t, !app.install.ending) }
 	else { testing.expect(t, app.install.ending && app.install.watch == 0 && app.install.running == "") }
 
@@ -179,6 +478,10 @@ wizard_shutdown_fixture :: proc(t: ^testing.T) {
 			app_views_open(&reopened)
 			defer ui.views_destroy(&reopened.views)
 			fixture.view_saved = ui.view_was_open(&reopened.views, SHUTDOWN_FIXTURE_VIEW)
+			prefs_page.prefs_open(&reopened.prefs, reopened.files, prefs_page.STANDARD_ALL, standard_defaults(), {PREF_DEFS[:]}, nil)
+			defer config.prefs_destroy(&reopened.prefs)
+			fixture.pref_saved = !config.bool_of(&reopened.prefs, TICKED_PREF)
 		}, &fixture) do return
 	testing.expect(t, fixture.view_saved, "shutdown must persist the view before returning")
+	testing.expect(t, fixture.pref_saved, "shutdown must persist the last preference change")
 }
